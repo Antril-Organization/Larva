@@ -145,6 +145,81 @@ public sealed class QueenCommandTests
     }
 
     [Fact]
+    public void A_self_describing_binary_keeps_its_entries_without_the_profile()
+    {
+        string root = TestEnvironment.TempFolder("queen-read-self");
+        string profile = Path.Combine(root, ".larva", "profiles", "events");
+        Directory.CreateDirectory(profile);
+        string template = Path.Combine(profile, "template.tqueen");
+        File.WriteAllText(template, """
+            tqueen 1.0;
+            profile events: "Events"
+            chunk HEADER:
+               logo: BYTES
+            chunk EVENT many:
+               name: TEXT many
+            """);
+        File.WriteAllText(Path.Combine(root, "events.queen"), """
+            queen 1.0;
+
+            chunk HEADER:
+               logo: hex"0102"
+
+            chunk EVENT:
+               name: first,
+               name: second
+
+            chunk EVENT:
+               name: third
+            """);
+        var larva = new LarvaProcess { WorkingDirectory = root, Config = Path.Combine(root, "defaults.json"), UserLanguages = Path.Combine(root, "user-languages") };
+        var (code, output) = larva.Run("queen", "pack", "events.queen", "--self");
+        Assert.True(code == 0, output);
+        File.Delete(template);
+
+        (code, output) = larva.Run("queen", "read", "events.qbin");
+        Assert.True(code == 0, output);
+        var json = JsonNode.Parse(output[output.IndexOf('{')..])!;
+        Assert.Null(json["profile"]);
+        Assert.Empty(json["diagnostics"]!.AsArray());
+        var chunks = json["chunks"]!;
+        Assert.Equal("AQI=", (string?)chunks["HEADER"]!["logo"]);
+        var events = chunks["EVENT"]!.AsArray();
+        Assert.Equal(2, events.Count);
+        Assert.Equal(["first", "second"], events[0]!["name"]!.AsArray().Select(n => (string?)n));
+        Assert.Equal("third", (string?)events[1]!["name"]);
+    }
+
+    [Fact]
+    public void Generated_quoted_defaults_round_trip_literal_backslashes()
+    {
+        string root = TestEnvironment.TempFolder("queen-new-backslashes");
+        string profile = Path.Combine(root, ".larva", "profiles", "paths");
+        Directory.CreateDirectory(profile);
+        File.WriteAllText(Path.Combine(profile, "template.tqueen"), """
+            tqueen 1.0;
+            profile paths: "Paths"
+            chunk PATHS required:
+               windows: TEXT = "C:\Program Files\Larva"
+               beforeQuote: TEXT = "literal \\\"quote"
+            """);
+        var larva = new LarvaProcess { WorkingDirectory = root, Config = Path.Combine(root, "defaults.json"), UserLanguages = Path.Combine(root, "user-languages") };
+        var (code, output) = larva.Run("queen", "new", "paths");
+        Assert.True(code == 0, output);
+        string generated = File.ReadAllText(Path.Combine(root, "paths.queen"));
+        Assert.Contains("""windows: "C:\Program Files\Larva" """.TrimEnd(), generated);
+        Assert.Contains("""beforeQuote: "literal \\"quote" """.TrimEnd(), generated);
+
+        (code, output) = larva.Run("queen", "read", "paths.queen");
+        Assert.True(code == 0, output);
+        var json = JsonNode.Parse(output[output.IndexOf('{')..])!;
+        Assert.Empty(json["diagnostics"]!.AsArray());
+        var paths = json["chunks"]!["PATHS"]!;
+        Assert.Equal(@"C:\Program Files\Larva", (string?)paths["windows"]);
+        Assert.Equal("""literal \"quote""", (string?)paths["beforeQuote"]);
+    }
+
+    [Fact]
     public void A_binary_text_value_with_a_line_break_does_not_create_an_unpack_output()
     {
         string root = TestEnvironment.TempFolder("queen-unpack-line-break");

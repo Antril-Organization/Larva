@@ -13,8 +13,8 @@ using Larva.Build.Profiles;
 /// </code>
 /// Every key the profile declares is there, with the file's value or its default (a key without either is left out); a
 /// <c>many</c> key's values are a list, a list value is a list; other values are text as written. Keys an open chunk
-/// allows, and chunks an open profile allows, are there as written. The exit code is 1 when the file has errors (or
-/// no profile has its name, or it cannot be read), 0 otherwise.
+/// allows, and chunks an open profile allows, are there as written. A self-describing binary without its profile uses only
+/// the names and values in the file; repeated chunks or keys are arrays. The exit code is 1 when the file has errors.
 /// </summary>
 internal static class QueenCommand
 {
@@ -98,8 +98,20 @@ internal static class QueenCommand
         json["profile"] = profile?.Name;
         var chunks = new JsonObject();
         json["chunks"] = chunks;
-        if (document is not null && profile is not null)
-            Fill(chunks, document, profile, path);
+        if (document is not null)
+        {
+            if (profile is not null)
+                Fill(chunks, document, profile, path);
+            else
+            {
+                string folder = Path.GetDirectoryName(path)!;
+                foreach (var group in document.Chunks.GroupBy(c => c.Name))
+                {
+                    var instances = group.Select(c => WrittenEntries(c, folder)).ToArray();
+                    chunks[group.Key] = instances.Length == 1 ? instances[0] : new JsonArray(instances);
+                }
+            }
+        }
         json["diagnostics"] = Diagnostics(diagnostics);
         return (json, !diagnostics.Any(d => d.IsError));
     }
@@ -197,12 +209,7 @@ internal static class QueenCommand
                 chunks[spec.Name] = chunk;
         }
         foreach (var chunk in document.Chunks.Where(c => profile.Chunk(c.Name) is null))
-        {
-            var written = new JsonObject();
-            foreach (var entry in chunk.Entries.GroupBy(e => e.Key))
-                written[entry.Key] = entry.Count() > 1 ? new JsonArray([.. entry.Select(e => Value(e.Value, here))]) : Value(entry.Last().Value, here);
-            chunks[chunk.Name] = written;
-        }
+            chunks[chunk.Name] = WrittenEntries(chunk, here);
 
         JsonObject Object(ChunkSpec spec, List<QueenEntry> entries)
         {
@@ -219,6 +226,14 @@ internal static class QueenCommand
                 chunk[other.Key] = other.Count() > 1 ? new JsonArray([.. other.Select(e => Value(e.Value, here))]) : Value(other.Last().Value, here);
             return chunk;
         }
+    }
+
+    private static JsonObject WrittenEntries(QueenChunk chunk, string folder)
+    {
+        var written = new JsonObject();
+        foreach (var entry in chunk.Entries.GroupBy(e => e.Key))
+            written[entry.Key] = entry.Count() > 1 ? new JsonArray([.. entry.Select(e => Value(e.Value, folder))]) : Value(entry.First().Value, folder);
+        return written;
     }
 
     /// <summary>
@@ -307,7 +322,9 @@ internal static class QueenCommand
     private static string Quote(string value) =>
         value.StartsWith('[') || value.StartsWith('"') || System.Text.RegularExpressions.Regex.IsMatch(value, @"^[\w./\\:@*$-]+$")
             ? value
-            : "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            // Queen only consumes a backslash immediately before the delimiter. If one is already
+            // before a quote, it stays literal and the added backslash escapes the quote.
+            : "\"" + value.Replace("\"", "\\\"") + "\"";
 
     /// <summary>
     /// A value as JSON: a list as a list, bytes as base64 (a <c>@file</c>'s read from <paramref name="folder"/>), anything
