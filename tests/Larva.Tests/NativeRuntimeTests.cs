@@ -22,9 +22,12 @@ public sealed unsafe class NativeRuntimeTests : CheckedTest
 
     public override void Dispose()
     {
-        NativeRuntime.Output = null;
-        NativeRuntime.Input = null;
-        NativeRuntime.Arguments = [];
+        if (OperatingSystem.IsWindows()) // the in-process runtime is Windows only
+        {
+            NativeRuntime.Output = null;
+            NativeRuntime.Input = null;
+            NativeRuntime.Arguments = [];
+        }
         try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
         base.Dispose();
     }

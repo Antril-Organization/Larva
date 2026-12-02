@@ -105,8 +105,9 @@ public sealed class NewCommandTests : IDisposable
         Assert.Contains("into namespace _9lives.Parts\n", source.ReplaceLineEndings("\n"));
         Assert.Contains("Size() : i32 => 1;", source);
         Assert.DoesNotContain("Tiny", source);
-        // What was written builds.
-        Assert.Contains("no errors", bench.In(Path.Combine("work", "made")).Ok("build", "--check"));
+        // What was written builds (a library for C is built for Windows only yet).
+        if (OperatingSystem.IsWindows())
+            Assert.Contains("no errors", bench.In(Path.Combine("work", "made")).Ok("build", "--check"));
 
         var (code, again) = larva.Run("new", "Tiny-Lib", "9lives", "-o", "made", "--lang", "antril");
         Assert.Equal(1, code);

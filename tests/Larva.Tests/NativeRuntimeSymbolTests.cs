@@ -8,6 +8,7 @@ namespace Larva.Tests;
 /// no program of the other suites reaches. Handles to collected objects, a program's own collector, misuse that is
 /// counted rather than fatal, atomics, and the soft-float routines LLVM's code calls for f16 and f128.
 /// </summary>
+[Collection(nameof(NativeRuntimeAlone))]
 public sealed unsafe class NativeRuntimeSymbolTests : CheckedTest
 {
     public NativeRuntimeSymbolTests()
@@ -403,3 +404,10 @@ public sealed unsafe class NativeRuntimeSymbolTests : CheckedTest
         Check("i128 >> 4 keeps the sign", (Int128)Get() == -16);
     }
 }
+
+/// <summary>
+/// Tests that read the in-process runtime's counters (allocations since the last collection, polls, collections) and swap
+/// its collector: no other test may run compiled code meanwhile, so they run apart from the rest.
+/// </summary>
+[CollectionDefinition(nameof(NativeRuntimeAlone), DisableParallelization = true)]
+public sealed class NativeRuntimeAlone;

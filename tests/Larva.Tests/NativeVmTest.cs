@@ -17,8 +17,12 @@ public abstract unsafe class NativeVmTest : CheckedTest
 {
     public override void Dispose()
     {
-        NativeRuntime.Output = null;
-        NativeRuntime.StressGc = false;
+        // The in-process runtime is Windows only: elsewhere the tests skip, and nothing of it is touched.
+        if (OperatingSystem.IsWindows())
+        {
+            NativeRuntime.Output = null;
+            NativeRuntime.StressGc = false;
+        }
         base.Dispose();
     }
 

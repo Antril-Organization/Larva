@@ -75,6 +75,8 @@ public sealed class BuildTargetsTests
     [Fact]
     public void A_library_for_C_is_checked_like_a_program_and_nothing_is_written()
     {
+        if (!OperatingSystem.IsWindows())
+            return; // a library for C is built for Windows only yet
         var (folder, larva) = Sources();
         string output = larva.Ok("build", "--check", "--dll", "--timings", "lib.ant");
         Assert.Contains("no errors (1 file; System.Core (", output);
@@ -100,6 +102,8 @@ public sealed class BuildTargetsTests
     [Fact]
     public void A_Main_that_takes_an_array_of_numbers_is_refused()
     {
+        if (!OperatingSystem.IsWindows())
+            return; // the x64 back end writes Windows objects
         var (folder, larva) = Sources(("Numbers.ant", "import System;\nMain(i32[] numbers) : i32 { return 0; }\n"));
         var (code, output) = larva.Run("build", "--backend", "x64", "-o", "numbers.exe", "Numbers.ant");
         Assert.Equal(1, code);

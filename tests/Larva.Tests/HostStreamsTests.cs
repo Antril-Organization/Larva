@@ -16,8 +16,11 @@ public sealed unsafe class HostStreamsTests : CheckedTest
 
     public override void Dispose()
     {
-        NativeRuntime.Output = null;
-        NativeRuntime.Input = null;
+        if (OperatingSystem.IsWindows()) // the in-process runtime is Windows only
+        {
+            NativeRuntime.Output = null;
+            NativeRuntime.Input = null;
+        }
         try { Directory.Delete(folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         base.Dispose();
     }
