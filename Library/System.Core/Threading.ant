@@ -2,6 +2,11 @@
 // pool, Parallel.For and concurrent queues. Threads run in parallel in executables (in the interpreter and the test
 // host they take turns).
 
+import System.Collections;
+import System.Collections.Concurrent;
+import System.Runtime;
+import System.Threading;
+
 into namespace System.Threading
 {
 	/// A thread of its own running a function: `new Thread(() => …)`, Start, Join.
@@ -677,7 +682,10 @@ into namespace System.Threading
 			T Value;
 			new(T value) { Value = value; }
 	}
+}
 
+into namespace System.Collections.Concurrent
+{
 	/// A queue several threads use at once (a lock around a Queue).
 	public final class ConcurrentQueue<T>
 	{

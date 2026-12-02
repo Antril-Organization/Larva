@@ -2,8 +2,11 @@ using Larva.IR;
 
 namespace Larva.Build
 {
-    /// <summary>What a project builds: a program, a library, or a tool (a program larva installs and runs as `larva <command>`).</summary>
-    public enum ProjectKind : byte { Exe, Library, Tool }
+    /// <summary>
+    /// What a project builds: a program, a library, a tool (a program larva installs and runs as `larva <command>`), or
+    /// queen profiles (its <c>profiles/&lt;name&gt;/template.tqueen</c>: checked, and published for other projects).
+    /// </summary>
+    public enum ProjectKind : byte { Exe, Library, Tool, Profile, Plugin }
 
     public enum ProjectBackend : byte { Vm, Llvm, X64 }
 
@@ -73,7 +76,7 @@ namespace Larva.Build
         /// <summary><c>unsafe: deny</c> turns it off: the project's own code may not use pointers or <c>unsafe</c>.</summary>
         public bool AllowUnsafe { get; private set; } = true;
 
-        /// <summary><c>gc: custom</c>: the class that implements <c>System.IGarbageCollector</c> (<c>gc.collector</c>).</summary>
+        /// <summary><c>gc: custom</c>: the class that implements <c>System.Runtime.IGarbageCollector</c> (<c>gc.collector</c>).</summary>
         public string? GcCollector { get; private set; }
 
         /// <summary>Whether <c>gc: custom</c> was chosen.</summary>
@@ -123,7 +126,7 @@ namespace Larva.Build
 
         /// <summary>Where a build goes when <c>output</c> is not set: <c>bin/NAME.exe</c> or <c>bin/NAME.lvo</c>.</summary>
         public string DefaultOutput(bool native) =>
-            Output ?? Path.Combine(Folder, "bin", Name + (native && Kind != ProjectKind.Library ? Target == ProjectTarget.Wasm ? ".wasm" : ExecutableExtension : ".lvo"));
+            Output ?? Path.Combine(Folder, "bin", Name + (native && Kind == ProjectKind.Plugin ? ".dll" : native && Kind != ProjectKind.Library ? Target == ProjectTarget.Wasm ? ".wasm" : ExecutableExtension : ".lvo"));
 
         private string ExecutableExtension => (Platform ?? (OperatingSystem.IsWindows() ? "windows" : "unix")).StartsWith("windows", StringComparison.Ordinal) ? ".exe" : "";
 
@@ -148,6 +151,20 @@ namespace Larva.Build
                 var head = new byte[Math.Min(file.Length, 1024)];
                 file.ReadExactly(head);
                 return head.Length > 2 && head[0] == 'M' && head[1] == 'Z' && head.AsSpan().IndexOf(".lva\0\0\0\0"u8) >= 0;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Whether <paramref name="path"/> is a Windows image (`MZ`) that carries no Larva library: a native DLL.</summary>
+        private static bool IsNativeImage(string path)
+        {
+            try
+            {
+                using var file = System.IO.File.OpenRead(path);
+                return file.Length > 2 && file.ReadByte() == 'M' && file.ReadByte() == 'Z';
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -417,7 +434,11 @@ namespace Larva.Build
                         if (System.IO.File.Exists(target) && IsAssembly(target))
                             project.Libraries.Add(target);
                         else
-                            project.Report(diagnostics, "QN108", $"`assembly` names a Larva library (`.dll` or `.lva`), not `{relative}`", entry.Value);
+                            project.Report(diagnostics, "QN108", !System.IO.File.Exists(target)
+                                ? $"`assembly`: `{relative}` not found (a Larva library, `.dll` or `.lva`, as `larva lib` writes)"
+                                : IsNativeImage(target)
+                                ? $"`assembly`: `{relative}` is a native DLL, not a Larva library: build it with `larva lib`, or name its project with `proj:` (a `type: library` project builds a DLL for other languages)"
+                                : $"`assembly` names a Larva library (`.dll` or `.lva`), not `{relative}`", entry.Value);
                         continue;
                     case "larvaobj":
                         if (IsCompiled(target))
@@ -470,8 +491,9 @@ namespace Larva.Build
                 return;
             if (Load(file, evaluator, diagnostics, loading, packages) is not { } dependency)
                 return;
-            if (dependency.Kind != ProjectKind.Library && at is not null)
-                Report(diagnostics, "QN103", $"dependency `{key}` is `type: exe`: a project depends on libraries", at);
+            // A project depends on libraries, and on profiles (their files are checked here; nothing is compiled).
+            if (dependency.Kind is ProjectKind.Exe or ProjectKind.Tool && at is not null)
+                Report(diagnostics, "QN103", $"dependency `{key}` is `type: {dependency.Kind.ToString().ToLowerInvariant()}`: a project depends on libraries (or profiles)", at);
             Dependencies.Add(dependency);
         }
 
@@ -553,6 +575,8 @@ namespace Larva.Build
                 {
                     "library" => ProjectKind.Library,
                     "tool" => ProjectKind.Tool,
+                    "profile" => ProjectKind.Profile,
+                    "plugin" => ProjectKind.Plugin,
                     _ => ProjectKind.Exe,
                 };
             }

@@ -725,7 +725,7 @@ namespace Larva.Hir.Lowering
             lambda = index;
             var scan = closures.Scan;
             var hir = scan.Lambdas[index];
-            var type = (H.FuncType)hir.Type;
+            var type = hir.Type as H.FuncType ?? throw new LoweringException($"a lambda of type {H.Text.HirPrinter.Print(hir.Type, lowerer.Assembly)}");
             result = Lower(type.Result);
             b = new FunctionBuilder($"{plan.Name}$lambda{index}", result) { Linkage = Linkage.Internal };
             HirLowerer.DeclareGenerics(b, plan.Generics);

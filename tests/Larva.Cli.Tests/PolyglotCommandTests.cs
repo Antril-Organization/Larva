@@ -1,0 +1,322 @@
+namespace Larva.Cli.Tests;
+
+/// <summary>
+/// <c>larva polyglot</c>: a library's names in other languages (<c>names</c>) and the library built for them
+/// (<c>build</c>: a folder per language).
+/// </summary>
+public sealed class PolyglotCommandTests
+{
+    private const string Geo = """
+        into namespace Geo
+        {
+        	public enum Color { Red, Green }
+
+        	public class Point
+        	{
+        		public i32 X;
+        		public i32 Y;
+
+        		public Sum() : i32 { return X + Y; }
+        		public ToXML() : i32 { return 1; }
+        	}
+
+        	public Twice(i32 v) : i32 { return v * 2; }
+        }
+
+        """;
+
+    private const string UsageStart = "usage: larva polyglot names <Lib.dll>";
+
+    private static readonly Lazy<(string Folder, LarvaProcess Larva)> library = new(() =>
+    {
+        var (folder, larva) = Folder("geo", ("geo.ant", Geo));
+        larva.Ok("lib", "-o", "Geo.dll", "geo.ant");
+        return (folder, larva);
+    });
+
+    /// <summary>A folder with <c>Geo.dll</c> (the library compiled once for every test of names), and larva run there.</summary>
+    private static (string Folder, LarvaProcess Larva) Library => library.Value;
+
+    /// <summary>A folder of the shared world with the files given, and larva run there.</summary>
+    private static (string Folder, LarvaProcess Larva) Folder(string name, params (string File, string Text)[] files)
+    {
+        var world = ProjectWorld.Shared;
+        string folder = Path.Combine(world.World.Root, name + "-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(folder);
+        foreach (var (file, text) in files)
+            File.WriteAllText(Path.Combine(folder, file), text);
+        return (folder, world.In(folder));
+    }
+
+    private static string[] Lines(string output) => output.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>The cells of the table's row whose first cell is <paramref name="declaration"/> (columns are two spaces apart or more).</summary>
+    private static string[] Row(string output, string declaration) =>
+        Lines(output).Select(l => l.Split("  ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).Single(cells => cells[0] == declaration);
+
+    [Fact]
+    public void Polyglot_without_a_command_or_a_library_shows_its_usage()
+    {
+        var larva = Library.Larva;
+        foreach (string[] arguments in new string[][] { ["polyglot"], ["polyglot", "translate"], ["polyglot", "names"], ["polyglot", "names", "Geo.dll", "Geo", "more"], ["polyglot", "names", "Geo.dll", "--verbose"] })
+        {
+            var (code, output) = larva.Run(arguments);
+            Assert.True(code == 2, $"larva {string.Join(" ", arguments)} exited {code}");
+            Assert.StartsWith(UsageStart, output);
+        }
+    }
+
+    [Fact]
+    public void Names_writes_every_public_declaration_with_its_name_in_each_language()
+    {
+        string table = Library.Larva.Ok("polyglot", "names", "Geo.dll");
+        Assert.Equal(["kind", "c", "csharp", "python", "java", "typescript"], Lines(table)[0].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal(["Geo.Color", "enum", "geo_color_t", "Color", "Color", "Color", "Color"], Row(table, "Geo.Color"));
+        Assert.Equal(["Geo.Color.Red", "enum value", "GEO_COLOR_RED", "Red", "RED", "RED", "Red"], Row(table, "Geo.Color.Red"));
+        Assert.Equal(["Geo.Point.X", "field", "geo_point_get_x/geo_point_set_x", "X", "x", "getX/setX", "x"], Row(table, "Geo.Point.X"));
+        Assert.Equal(["Geo.Point.ToXML()", "method", "geo_point_to_xml", "ToXML", "to_xml", "toXML", "toXML"], Row(table, "Geo.Point.ToXML()"));
+        Assert.Equal(["Geo.Twice(i32)", "method", "geo_twice", "Twice", "twice", "twice", "twice"], Row(table, "Geo.Twice(i32)"));
+    }
+
+    [Fact]
+    public void Names_takes_the_languages_asked_and_a_filter()
+    {
+        var larva = Library.Larva;
+        // Two languages, and only what starts with the filter.
+        string table = larva.Ok("polyglot", "names", "Geo.dll", "--lang", "c, python", "Geo.Point");
+        Assert.Equal(["kind", "c", "python"], Lines(table)[0].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal(["Geo.Point.Sum()", "method", "geo_point_sum", "sum"], Row(table, "Geo.Point.Sum()"));
+        Assert.DoesNotContain("Geo.Color", table);
+        Assert.DoesNotContain("Twice", table);
+
+        // `all` is every language; a language named twice is one column.
+        string all = larva.Ok("polyglot", "names", "Geo.dll", "--lang", "all,c");
+        Assert.Equal(["kind", "c", "csharp", "python", "java", "typescript"], Lines(all)[0].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+        // A filter nothing starts with: the heading alone.
+        Assert.Single(Lines(larva.Ok("polyglot", "names", "Geo.dll", "--lang", "c", "Nothing")));
+    }
+
+    [Fact]
+    public void Names_takes_a_java_package_root()
+    {
+        string table = Library.Larva.Ok("polyglot", "names", "Geo.dll", "--lang", "java", "--java-package", "com.acme");
+        Assert.Equal(["Geo", "namespace", "com.acme.geo (GeoFunctions)"], Row(table, "Geo"));
+    }
+
+    [Fact]
+    public void Names_takes_an_acronym_policy_for_a_language()
+    {
+        var larva = Library.Larva;
+        string words = larva.Ok("polyglot", "names", "Geo.dll", "--lang", "java", "--acronyms", "java=words", "Geo.Point.ToXML");
+        Assert.Equal(["Geo.Point.ToXML()", "method", "toXml"], Row(words, "Geo.Point.ToXML()"));
+        string keep = larva.Ok("polyglot", "names", "Geo.dll", "--lang", "java", "--acronyms", "java=keep", "Geo.Point.ToXML");
+        Assert.Equal(["Geo.Point.ToXML()", "method", "toXML"], Row(keep, "Geo.Point.ToXML()"));
+        larva.Ok("polyglot", "names", "Geo.dll", "--lang", "java", "--acronyms", "java=short-upper");
+
+        foreach (string wrong in new[] { "java=loud", "java", "klingon=keep" })
+        {
+            var (code, output) = larva.Run("polyglot", "names", "Geo.dll", "--acronyms", wrong);
+            Assert.Equal(2, code);
+            Assert.Contains($"larva polyglot: --acronyms takes <language>=keep|short-upper|words, not `{wrong}`", output);
+        }
+    }
+
+    [Fact]
+    public void Names_of_a_language_that_is_not_known_says_which_are()
+    {
+        var (code, output) = Library.Larva.Run("polyglot", "names", "Geo.dll", "--lang", "c,cobol");
+        Assert.Equal(2, code);
+        Assert.Contains("larva polyglot: no language `cobol` (known: c, csharp, python, java, typescript)", output);
+    }
+
+    [Fact]
+    public void Two_declarations_with_one_name_in_a_language_are_an_error()
+    {
+        var (folder, larva) = Folder("clash", ("clash.ant", "into namespace Clash\n{\n\tpublic class Box\n\t{\n\t\tpublic GetValue() : i32 { return 1; }\n\t\tpublic getValue() : i32 { return 2; }\n\t}\n}\n"));
+        larva.Ok("lib", "-o", "Clash.dll", "clash.ant");
+        var (code, output) = larva.Run("polyglot", "names", "Clash.dll", "--lang", "python");
+        Assert.Equal(1, code);
+        // The table is written all the same; the error names both and the library.
+        Assert.Equal(["Clash.Box.getValue()", "method", "get_value"], Row(output, "Clash.Box.getValue()"));
+        Assert.Contains("Clash.dll: error PG0101: `Clash.Box.GetValue()` and `Clash.Box.getValue()` both become `get_value` in python", output);
+
+        // Where the names do not meet (C numbers the second one), there is no error.
+        Assert.Equal(["Clash.Box.getValue()", "method", "clash_box_get_value_0"], Row(larva.Ok("polyglot", "names", "Clash.dll", "--lang", "c"), "Clash.Box.getValue()"));
+
+        // Nothing is built for a language in which they meet.
+        (code, output) = larva.Run("polyglot", "build", "Clash.dll", "--lang", "csharp");
+        Assert.Equal(1, code);
+        Assert.Contains("Clash.dll: error PG0101: `Clash.Box.GetValue()` and `Clash.Box.getValue()` both become `GetValue` in csharp", output);
+        Assert.False(Directory.Exists(Path.Combine(folder, "polyglot")));
+    }
+
+    [Fact]
+    public void A_library_that_cannot_be_read_is_an_error()
+    {
+        var (folder, larva) = Folder("unreadable");
+        var (code, output) = larva.Run("polyglot", "names", "Missing.lva");
+        Assert.Equal(1, code);
+        Assert.Contains("larva polyglot: cannot read Missing.lva: ", output);
+
+        File.WriteAllText(Path.Combine(folder, "Junk.lva"), "junk");
+        (code, output) = larva.Run("polyglot", "names", "Junk.lva");
+        Assert.Equal(1, code);
+        Assert.Contains("larva polyglot: cannot read Junk.lva: not a Larva HIR assembly (.lva)", output);
+
+        (code, output) = larva.Run("polyglot", "build", "Junk.lva");
+        Assert.Equal(1, code);
+        Assert.Contains("larva polyglot: cannot read Junk.lva: not a Larva HIR assembly (.lva)", output);
+        Assert.False(Directory.Exists(Path.Combine(folder, "polyglot")), "nothing is built");
+    }
+
+    [Fact]
+    public void Build_writes_a_folder_for_c_beside_the_library()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // the folder for C is built with MSVC
+        var (folder, larva) = Folder("build-c", ("geo.ant", Geo));
+        larva.Ok("lib", "-o", "Geo.dll", "geo.ant");
+        string output = larva.Ok("polyglot", "build", "Geo.dll");
+        string c = Path.Combine(folder, "polyglot", "c");
+        Assert.Contains($"geo.dll, geo.lib, geo.h: Geo for C (", output);
+        Assert.Contains($"1 handle types, 1 enums) in {c}", output);
+        Assert.True(File.Exists(Path.Combine(c, "geo.dll")), "the native library");
+        string header = File.ReadAllText(Path.Combine(c, "geo.h"));
+        Assert.Contains("geo_twice", header);
+        Assert.Contains("geo_point_sum", header);
+        Assert.Contains("GEO_COLOR_RED", header);
+        Assert.False(Directory.Exists(Path.Combine(folder, "polyglot", "csharp")), "only C was asked");
+    }
+
+    [Fact]
+    public void Build_takes_the_languages_the_folder_and_what_to_leave_out()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // the folder for C is built with MSVC
+        var (folder, larva) = Folder("build-both", ("geo.ant", Geo));
+        larva.Ok("lib", "-o", "Geo.dll", "geo.ant");
+        string output = larva.Ok("polyglot", "build", "Geo.dll", "--lang", "c,csharp", "-o", "out", "--exclude", "Geo.Color", "--exclude", "Geo.Point.ToXML",
+            "--csharp-root", "Acme", "--csharp-framework", "net9.0", "-O1");
+        string c = Path.Combine(folder, "out", "c"), csharp = Path.Combine(folder, "out", "csharp");
+        Assert.Contains("1 handle types, 0 enums) in " + c, output);
+        Assert.Contains($"geo_native.dll, Geo.cs, Geo.csproj: Geo for C# (net9.0) in {csharp}", output);
+
+        string header = File.ReadAllText(Path.Combine(c, "geo.h"));
+        Assert.Contains("geo_point_sum", header);
+        Assert.DoesNotContain("GEO_COLOR_RED", header);
+        Assert.DoesNotContain("geo_point_to_xml", header);
+
+        // The other language's folder is whole by itself: its own copy of the native library, named apart from the assembly.
+        Assert.True(File.Exists(Path.Combine(csharp, "geo_native.dll")));
+        Assert.Contains("net9.0", File.ReadAllText(Path.Combine(csharp, "Geo.csproj")));
+        string source = File.ReadAllText(Path.Combine(csharp, "Geo.cs"));
+        Assert.Contains("namespace Acme", source);
+        Assert.Contains("geo_native", source);
+        Assert.DoesNotContain("ToXML", source);
+    }
+
+    [Fact]
+    public void Build_for_the_other_language_alone_leaves_no_folder_for_c()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // the x64 back end writes Windows objects
+        var (folder, larva) = Folder("build-one", ("geo.ant", Geo));
+        larva.Ok("lib", "-o", "Geo.dll", "geo.ant");
+        string output = larva.Ok("polyglot", "build", "Geo.dll", "--lang", "csharp", "--backend", "x64");
+        string polyglot = Path.Combine(folder, "polyglot");
+        Assert.Contains("Geo for C# (net8.0) in " + Path.Combine(polyglot, "csharp"), output);
+        Assert.DoesNotContain("Geo for C (", output);
+        Assert.Equal(["csharp"], Directory.GetDirectories(polyglot).Select(Path.GetFileName));
+        Assert.Equal(["Geo.cs", "Geo.csproj", "geo_native.dll"], Directory.GetFiles(Path.Combine(polyglot, "csharp")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Build_does_not_build_the_languages_that_only_have_names()
+    {
+        var (folder, larva) = Library;
+        var (code, output) = larva.Run("polyglot", "build", "Geo.dll", "--lang", "c,python");
+        Assert.Equal(2, code);
+        Assert.Contains("larva polyglot build: `python` is not built yet (c and csharp are; larva polyglot names shows the others' names)", output);
+        Assert.False(Directory.Exists(Path.Combine(folder, "polyglot")));
+
+        // A second library, or something that is neither a library nor a project.
+        (code, output) = larva.Run("polyglot", "build", "Geo.dll", "Geo.dll");
+        Assert.Equal(2, code);
+        Assert.StartsWith(UsageStart, output);
+        (code, output) = larva.Run("polyglot", "build", "--fast");
+        Assert.Equal(2, code);
+        Assert.StartsWith(UsageStart, output);
+    }
+
+    [Fact]
+    public void Build_without_a_library_builds_the_library_project_of_the_folder()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // the folder for C is built with MSVC
+        var world = ProjectWorld.Shared;
+        string queen = world.Project("geo-project", "queen 1.0;\n\nchunk PROJ:\n   name: Geo,\n   type: library\n", ("geo.ant", Geo));
+        string folder = Path.GetDirectoryName(queen)!;
+        string output = world.In(folder).Ok("polyglot", "build");
+        // The project compiled into a library first (under obj), then its folder for C under bin.
+        Assert.Contains(Path.Combine(folder, "obj", "polyglot", "Geo.lva") + ": 3 types", output);
+        string c = Path.Combine(folder, "bin", "polyglot", "c");
+        Assert.Contains("geo.dll, geo.lib, geo.h: Geo for C (", output);
+        Assert.Contains(" in " + c, output);
+        Assert.True(File.Exists(Path.Combine(c, "geo.h")));
+        Assert.True(File.Exists(Path.Combine(c, "geo.dll")));
+    }
+
+    [Fact]
+    public void Build_of_a_folder_without_a_project_shows_the_usage()
+    {
+        var (_, larva) = Folder("no-project");
+        var (code, output) = larva.Run("polyglot", "build");
+        Assert.Equal(2, code);
+        Assert.StartsWith(UsageStart, output);
+    }
+
+    [Fact]
+    public void Build_of_a_project_that_is_not_a_library_is_an_error()
+    {
+        var world = ProjectWorld.Shared;
+        string queen = world.Project("not-a-library", "queen 1.0;\n\nchunk PROJ:\n   name: app,\n   type: exe\n", ("Program.ant", ProjectWorld.Program()));
+        string folder = Path.GetDirectoryName(queen)!;
+        // The project named by its file, by its folder, or not at all.
+        foreach (string[] arguments in new string[][] { ["polyglot", "build", "project.queen"], ["polyglot", "build", folder], ["polyglot", "build"] })
+        {
+            var (code, output) = world.In(folder).Run(arguments);
+            Assert.Equal(1, code);
+            Assert.Contains("larva polyglot build: project.queen is not a library project", output);
+        }
+        Assert.False(Directory.Exists(Path.Combine(folder, "bin")));
+    }
+
+    [Fact]
+    public void Build_of_a_project_with_errors_shows_them()
+    {
+        var world = ProjectWorld.Shared;
+        // The project file's own errors.
+        string wrong = world.Project("wrong-project", "queen 1.0;\n\nchunk PROJ:\n   name: Geo,\n   type: nonsense\n", ("geo.ant", Geo));
+        var (code, output) = world.In(Path.GetDirectoryName(wrong)!).Run("polyglot", "build");
+        Assert.Equal(1, code);
+        Assert.Contains("project.queen(5,10): error QN124", output);
+
+        // Its sources' errors: no library, nothing built.
+        string broken = world.Project("broken-project", "queen 1.0;\n\nchunk PROJ:\n   name: Geo,\n   type: library\n", ("geo.ant", "into namespace Geo { public F() : i32 { return nope; } }\n"));
+        (code, output) = world.In(Path.GetDirectoryName(broken)!).Run("polyglot", "build");
+        Assert.Equal(1, code);
+        Assert.Contains("geo.ant(1,48): error AN2033: unknown name `nope`", output);
+        Assert.False(Directory.Exists(Path.Combine(Path.GetDirectoryName(broken)!, "bin")));
+    }
+
+    [Fact]
+    public void Build_with_a_core_library_that_is_not_there_is_an_error()
+    {
+        var world = ProjectWorld.Shared;
+        string queen = world.Project("coreless", "queen 1.0;\n\nchunk PROJ:\n   name: Geo,\n   type: library\n", ("geo.ant", Geo));
+        var (code, output) = world.In(Path.GetDirectoryName(queen)!).Run("polyglot", "build", "--core", "nowhere");
+        Assert.Equal(1, code);
+        Assert.Contains("larva: System.Core not found", output);
+    }
+}

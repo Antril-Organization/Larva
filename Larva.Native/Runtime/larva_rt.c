@@ -1705,6 +1705,29 @@ static void rt_abort(void) { rt_exit(3); }
 #pragma comment(linker, "/EXPORT:memmove")
 #pragma comment(linker, "/EXPORT:memset")
 #pragma comment(linker, "/EXPORT:memcmp")
+/* The math functions LLVM calls for its intrinsics (llvm.floor, frem…) when the processor has no instruction for them
+   (`cpu: generic` has no roundsd): a closed-world program finds them in its own runtime, a program on this one here. */
+#pragma comment(linker, "/EXPORT:floor")
+#pragma comment(linker, "/EXPORT:ceil")
+#pragma comment(linker, "/EXPORT:floorf")
+#pragma comment(linker, "/EXPORT:ceilf")
+#pragma comment(linker, "/EXPORT:sqrt")
+#pragma comment(linker, "/EXPORT:sqrtf")
+#pragma comment(linker, "/EXPORT:trunc")
+#pragma comment(linker, "/EXPORT:round")
+#pragma comment(linker, "/EXPORT:fmod")
+#pragma comment(linker, "/EXPORT:fmodf")
+#pragma comment(linker, "/EXPORT:sin")
+#pragma comment(linker, "/EXPORT:cos")
+#pragma comment(linker, "/EXPORT:tan")
+#pragma comment(linker, "/EXPORT:asin")
+#pragma comment(linker, "/EXPORT:acos")
+#pragma comment(linker, "/EXPORT:atan")
+#pragma comment(linker, "/EXPORT:atan2")
+#pragma comment(linker, "/EXPORT:exp")
+#pragma comment(linker, "/EXPORT:log")
+#pragma comment(linker, "/EXPORT:log10")
+#pragma comment(linker, "/EXPORT:pow")
 #else
 #define LARVA_API
 #endif
@@ -3272,9 +3295,10 @@ static void close_innermost_region(void) {
     regions[depth].objects = NULL;
     regions[depth].count = regions[depth].capacity = 0;
     update_fast();
-    /* By index: a finalizer may open and close regions of its own (both arrays may move). */
-    for (size_t i = 0; i < closing_regions[at].count; i++)
-        if (region_member(closing_regions[at].objects[i], closing_regions[at].id))
+    /* By index: a finalizer may open and close regions of its own (both arrays may move). The last made is finalized
+       first, as a block's locals go: what was made later may use what was made before it. */
+    for (size_t i = closing_regions[at].count; i-- > 0;)
+        if (i < closing_regions[at].count && region_member(closing_regions[at].objects[i], closing_regions[at].id))
             finalize(closing_regions[at].objects[i]);
     for (size_t i = 0; i < closing_regions[at].count; i++)
         if (region_member(closing_regions[at].objects[i], closing_regions[at].id))
@@ -4905,6 +4929,387 @@ LARVA_API int64_t larva_native_symbol(const int64_t *library, const int64_t *nam
 }
 
 #pragma optimize("", on)
+
+/* ── Code loaded at run time (Assembly.Load) ───────────────────────────
+ * A program built for an open world (it calls Assembly.Load) runs on larva_rt.dll and publishes its ids at start: for
+ * each type it numbered its typeid, for each class its class id and the end of its range, by portable name. A plugin
+ * (a DLL built for that program's runtime) asks for the ids its code uses by the same names: what the program has, it
+ * gets; what only the plugin has (its own types and classes) gets new ids, past LOADED_BASE, and each new class keeps
+ * its base so `is` goes up from it (larva_class_is). The plugin's statics of the program's types are the program's: its
+ * exported slots (`larva.shared.SIZE.HASH`) are set to the program's cells before it starts. */
+
+#define LOADED_BASE (1 << 24)
+#define LOADED_CLASSES 65536
+
+typedef struct {
+    char *name;
+    int32_t kind;
+    int32_t value;
+} IdName;
+
+static IdName *id_names;
+static size_t id_name_count, id_name_capacity;
+static int32_t loaded_parents[LOADED_CLASSES];
+static int32_t loaded_class_count;
+static int32_t next_loaded_type = LOADED_BASE;
+static char *id_identity;
+#ifdef _WIN32
+static SRWLOCK id_lock = SRWLOCK_INIT;
+#define ID_LOCK() AcquireSRWLockExclusive(&id_lock)
+#define ID_UNLOCK() ReleaseSRWLockExclusive(&id_lock)
+#else
+static pthread_mutex_t id_lock = PTHREAD_MUTEX_INITIALIZER;
+#define ID_LOCK() pthread_mutex_lock(&id_lock)
+#define ID_UNLOCK() pthread_mutex_unlock(&id_lock)
+#endif
+
+/* What this needs of a C library, without one (programs link only Windows): a decimal number (a `-` first, then digits,
+   after spaces) and the first of a byte. */
+static int64_t id_number(const char *text, char **end) {
+    while (*text == ' ')
+        text++;
+    int negative = *text == '-';
+    if (negative)
+        text++;
+    int64_t value = 0;
+    while (*text >= '0' && *text <= '9')
+        value = value * 10 + (*text++ - '0');
+    if (end)
+        *end = (char *)text;
+    return negative ? -value : value;
+}
+
+static const char *id_char(const char *text, char c, size_t length) {
+    for (size_t i = 0; i < length; i++)
+        if (text[i] == c)
+            return text + i;
+    return NULL;
+}
+
+static uint64_t id_hash(int32_t kind, const char *name, size_t length) {
+    uint64_t hash = 1469598103934665603ULL ^ (uint64_t)kind;
+    for (size_t i = 0; i < length; i++)
+        hash = (hash ^ (uint8_t)name[i]) * 1099511628211ULL;
+    return hash ? hash : 1;
+}
+
+/* The id of a name (open addressing over id_names; -1 when it is not there). */
+static int32_t id_find(int32_t kind, const char *name, size_t length) {
+    if (!id_name_capacity)
+        return -1;
+    size_t mask = id_name_capacity - 1;
+    for (size_t i = (size_t)id_hash(kind, name, length) & mask;; i = (i + 1) & mask) {
+        IdName *slot = &id_names[i];
+        if (!slot->name)
+            return -1;
+        if (slot->kind == kind && strlen(slot->name) == length && memcmp(slot->name, name, length) == 0)
+            return slot->value;
+    }
+}
+
+static void id_put(int32_t kind, const char *name, size_t length, int32_t value) {
+    if ((id_name_count + 1) * 2 > id_name_capacity) {
+        size_t capacity = id_name_capacity ? id_name_capacity * 2 : 1024;
+        IdName *old = id_names;
+        size_t old_capacity = id_name_capacity;
+        id_names = (IdName *)calloc(capacity, sizeof(IdName));
+        id_name_capacity = capacity;
+        id_name_count = 0;
+        for (size_t i = 0; i < old_capacity; i++)
+            if (old[i].name) {
+                size_t mask = capacity - 1;
+                size_t at = (size_t)id_hash(old[i].kind, old[i].name, strlen(old[i].name)) & mask;
+                while (id_names[at].name)
+                    at = (at + 1) & mask;
+                id_names[at] = old[i];
+                id_name_count++;
+            }
+        free(old);
+    }
+    size_t mask = id_name_capacity - 1;
+    size_t at = (size_t)id_hash(kind, name, length) & mask;
+    while (id_names[at].name) {
+        if (id_names[at].kind == kind && strlen(id_names[at].name) == length && memcmp(id_names[at].name, name, length) == 0) {
+            id_names[at].value = value;
+            return;
+        }
+        at = (at + 1) & mask;
+    }
+    char *copy = (char *)malloc(length + 1);
+    memcpy(copy, name, length);
+    copy[length] = 0;
+    id_names[at].name = copy;
+    id_names[at].kind = kind;
+    id_names[at].value = value;
+    id_name_count++;
+}
+
+/* Whether class `id` (one the runtime gave a loaded class) is in [low, high): it, or a base of it. */
+LARVA_API int64_t larva_class_is(int32_t id, int32_t low, int32_t high) {
+    for (int steps = 0; steps < LOADED_CLASSES + 1; steps++) {
+        if (id >= low && id < high)
+            return 1;
+        if (id < LOADED_BASE || id - LOADED_BASE >= loaded_class_count)
+            return 0;
+        id = loaded_parents[id - LOADED_BASE];
+    }
+    return 0;
+}
+
+/* The next line of a table (`text`: length, then UTF-8 bytes): its start and length, or 0 at the end. */
+static int next_line(const char *text, size_t size, size_t *at, const char **line, size_t *length) {
+    while (*at < size && (text[*at] == '\n' || text[*at] == '\r'))
+        (*at)++;
+    if (*at >= size)
+        return 0;
+    size_t start = *at;
+    while (*at < size && text[*at] != '\n')
+        (*at)++;
+    *line = text + start;
+    *length = *at - start;
+    while (*length > 0 && (*line)[*length - 1] == '\r')
+        (*length)--;
+    return 1;
+}
+
+#ifdef _WIN32
+/* The image a plugin's start runs for (set by larva_plugin_load around it), whose initial values its manifest gives. */
+static HMODULE loading_plugin;
+#endif
+
+static int hex_digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* A line `= larva.shared.SIZE.HASH HEX` of a table: a shared static's initial value (its bytes, little end first). Its
+   cell, `image`'s, is made and set to it. A program's run before its entry; a plugin's only when the program has no
+   such static (otherwise the plugin's slot is the program's cell, set already). */
+static void shared_initial(const char *line, size_t length, int plugin) {
+#ifdef _WIN32
+    const char *symbol = line + 1;
+    while (symbol < line + length && *symbol == ' ')
+        symbol++;
+    const char *space = id_char(symbol, ' ', length - (size_t)(symbol - line));
+    if (!space || space - symbol >= 128)
+        return;
+    char name[128];
+    memcpy(name, symbol, (size_t)(space - symbol));
+    name[space - symbol] = 0;
+    if (strlen(name) < 13 || memcmp(name, "larva.shared.", 13) != 0)
+        return;
+    int64_t size = id_number(name + 13, NULL);
+    HMODULE program = GetModuleHandleW(NULL);
+    HMODULE image = plugin ? loading_plugin : program;
+    if (!image || size <= 0 || plugin && GetProcAddress(program, name))
+        return;
+    void **slot = (void **)GetProcAddress(image, name);
+    if (!slot)
+        return;
+    uint8_t *cell = (uint8_t *)larva_global(slot, size);
+    const char *hex = space + 1;
+    size_t digits = length - (size_t)(hex - line);
+    for (int64_t i = 0; i < size && (size_t)i * 2 + 1 < digits; i++) {
+        int high = hex_digit(hex[i * 2]), low = hex_digit(hex[i * 2 + 1]);
+        if (high < 0 || low < 0)
+            break;
+        cell[i] = (uint8_t)(high << 4 | low);
+    }
+#else
+    (void)line; (void)length; (void)plugin;
+#endif
+}
+
+/* The `=` lines of a table (see shared_initial), outside the ids' lock: making a cell takes the runtime's. */
+static void shared_initials(const char *text, size_t size, int plugin) {
+    size_t at = 0, length;
+    const char *line;
+    while (next_line(text, size, &at, &line, &length))
+        if (line[0] == '=')
+            shared_initial(line, length, plugin);
+}
+
+/* The program's ids (lines `kind id name`; a first line `# identity` names the runtime and library they are for), and
+   the initial values of its shared statics (lines `= symbol bytes`). */
+LARVA_API void larva_ids_publish(const int64_t *table) {
+    const char *text = (const char *)(table + 1);
+    size_t size = (size_t)table[0], at = 0, length;
+    const char *line;
+    shared_initials(text, size, 0);
+    ID_LOCK();
+    while (next_line(text, size, &at, &line, &length)) {
+        if (line[0] == '=')
+            continue;
+        if (line[0] == '#') {
+            size_t skip = length > 1 && line[1] == ' ' ? 2 : 1;
+            free(id_identity);
+            id_identity = (char *)malloc(length - skip + 1);
+            memcpy(id_identity, line + skip, length - skip);
+            id_identity[length - skip] = 0;
+            continue;
+        }
+        char *end;
+        int32_t kind = (int32_t)id_number(line, &end);
+        int32_t value = (int32_t)id_number(end, &end);
+        if (*end == ' ')
+            end++;
+        id_put(kind, end, length - (size_t)(end - line), value);
+    }
+    ID_UNLOCK();
+}
+
+/* A loaded class's id: the program's when it has that class, else a new one (its base first, named after `|`). */
+static int32_t resolve_class(const char *name, size_t length) {
+    const char *bar = id_char(name, '|', length);
+    size_t own = bar ? (size_t)(bar - name) : length;
+    int32_t id = id_find(1, name, own);
+    if (id >= 0)
+        return id;
+    int32_t parent = bar ? id_find(1, bar + 1, length - own - 1) : 0;
+    if (loaded_class_count >= LOADED_CLASSES)
+        return 0;
+    id = LOADED_BASE + loaded_class_count;
+    loaded_parents[loaded_class_count++] = parent > 0 ? parent : 0;
+    id_put(1, name, own, id);
+    id_put(2, name, own, id + 1);
+    return id;
+}
+
+/* A plugin's ids by its manifest (lines `slot kind name`, a class's `slot 1 name|base`, its bases' lines first with slot
+   -1; a first line `# identity`), into `values` by slot: 0, or 3 when it was built for another runtime or library. */
+LARVA_API int64_t larva_ids_resolve(const int64_t *manifest, int64_t *values) {
+    const char *text = (const char *)(manifest + 1);
+    size_t size = (size_t)manifest[0], at = 0, length;
+    int32_t *out = (int32_t *)(values + 1);
+    int64_t count = values[0];
+    const char *line;
+    int64_t result = 0;
+    ID_LOCK();
+    while (next_line(text, size, &at, &line, &length)) {
+        if (line[0] == '=')
+            continue;
+        if (line[0] == '#') {
+            size_t skip = length > 1 && line[1] == ' ' ? 2 : 1;
+            if (!id_identity || strlen(id_identity) != length - skip || memcmp(id_identity, line + skip, length - skip) != 0) {
+                result = 3;
+                break;
+            }
+            continue;
+        }
+        char *end;
+        int64_t slot = id_number(line, &end);
+        int32_t kind = (int32_t)id_number(end, &end);
+        if (*end == ' ')
+            end++;
+        const char *name = end;
+        size_t name_length = length - (size_t)(end - line);
+        int32_t id;
+        if (kind == 1) {
+            id = resolve_class(name, name_length);
+        } else if (kind == 2) {
+            const char *bar = id_char(name, '|', name_length);
+            size_t own = bar ? (size_t)(bar - name) : name_length;
+            id = id_find(2, name, own);
+            if (id < 0)
+                id = resolve_class(name, name_length) + 1;
+        } else {
+            id = id_find(0, name, name_length);
+            if (id < 0) {
+                id = next_loaded_type++;
+                id_put(0, name, name_length, id);
+            }
+        }
+        if (slot >= 0 && slot < count)
+            out[slot] = id;
+    }
+    ID_UNLOCK();
+    if (result == 0)
+        shared_initials(text, size, 1);
+    return result;
+}
+
+#ifdef _WIN32
+/* Sets each slot a plugin exports for a static it shares with the program (`larva.shared.SIZE.HASH`) to the program's
+   cell of that static (made now when the program has not used it yet). Statics the program does not have stay the
+   plugin's own. */
+static void bind_shared(HMODULE plugin) {
+    uint8_t *base = (uint8_t *)plugin;
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS64 *nt = (IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+    IMAGE_DATA_DIRECTORY directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!directory.VirtualAddress)
+        return;
+    IMAGE_EXPORT_DIRECTORY *exports = (IMAGE_EXPORT_DIRECTORY *)(base + directory.VirtualAddress);
+    DWORD *names = (DWORD *)(base + exports->AddressOfNames);
+    HMODULE program = GetModuleHandleW(NULL);
+    for (DWORD i = 0; i < exports->NumberOfNames; i++) {
+        const char *name = (const char *)(base + names[i]);
+        if (strlen(name) < 13 || memcmp(name, "larva.shared.", 13) != 0)
+            continue;
+        int64_t size = id_number(name + 13, NULL);
+        void **mine = (void **)GetProcAddress(plugin, name);
+        void **theirs = (void **)GetProcAddress(program, name);
+        if (mine && theirs && size > 0)
+            *mine = larva_global(theirs, size);
+    }
+}
+#endif
+
+/* Loads the plugin at `path` (length, then UTF-8 bytes) into this program: 0, or 1 it cannot be loaded, 2 it is not a
+   Larva plugin, 3 it was built for another runtime or library, 4 its start failed. */
+LARVA_API int64_t larva_plugin_load(const int64_t *path) {
+#ifdef _WIN32
+    int length = MultiByteToWideChar(CP_UTF8, 0, (const char *)(path + 1), (int)path[0], NULL, 0);
+    wchar_t *file = (wchar_t *)calloc((size_t)length + 1, sizeof(wchar_t));
+    if (!file)
+        return 1;
+    MultiByteToWideChar(CP_UTF8, 0, (const char *)(path + 1), (int)path[0], file, length);
+    /* Searched from the plugin's own folder too (what it needs next to it): that takes its full path. */
+    DWORD full_length = GetFullPathNameW(file, 0, NULL, NULL);
+    wchar_t *full = full_length ? (wchar_t *)calloc(full_length + 1, sizeof(wchar_t)) : NULL;
+    if (full && GetFullPathNameW(file, full_length + 1, full, NULL)) {
+        free(file);
+        file = full;
+    } else {
+        free(full);
+    }
+    BLOCKING_ENTER();
+    HMODULE plugin = LoadLibraryExW(file, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    blocking_leave();
+    free(file);
+    if (!plugin)
+        return 1;
+    /* A plugin loaded before has started: its assembly is the program's already. */
+    static HMODULE started[256];
+    static int started_count;
+    for (int i = 0; i < started_count; i++)
+        if (started[i] == plugin) {
+            FreeLibrary(plugin);
+            return 0;
+        }
+    int64_t (*start)(void) = (int64_t (*)(void))GetProcAddress(plugin, "larva_plugin_start");
+    if (!start) {
+        FreeLibrary(plugin);
+        return 2;
+    }
+    bind_shared(plugin);
+    loading_plugin = plugin;
+    int64_t result = start();
+    loading_plugin = NULL;
+    if (result == 3) {
+        /* Nothing of it ran: it can go. A start that failed later may have left objects of its classes. */
+        FreeLibrary(plugin);
+        return 3;
+    }
+    if (result != 0)
+        return 4;
+    if (started_count < 256)
+        started[started_count++] = plugin;
+    return 0;
+#else
+    (void)path;
+    return 1;
+#endif
+}
 /* ── Output (the print intrinsics) ─────────────────────────────────── */
 
 LARVA_API void larva_print_i64(int64_t value) { printf("%lld", (long long)value); }
@@ -7666,14 +8071,27 @@ LARVA_API void larva_float_conv(const uint64_t *src, uint64_t *dst, int from, in
         fl_value v;
         fl_unpack(&v, src, fl_format_of(from_bits));
         if (to_float) { fl_repack(dst, fl_format_of(to_bits), &v); return; }
-        if (v.cls == 1) {
-            mag = v.sig;
-            negative = v.negative;
-            if (v.exponent >= 0) {
-                if (v.exponent >= to_bits) fl_clear(&mag);
-                else fl_shl(&mag, v.exponent);
-            } else {
-                fl_shr(&mag, -v.exponent);
+        /* Saturating, as every float to integer conversion of Larva: out of the integer's range gives its nearest
+           limit, NaN gives 0. `limit` is the bits of magnitude the integer holds (one less for a signed one). */
+        {
+            int limit = to_signed ? to_bits - 1 : to_bits, over = v.cls == 2;
+            negative = v.cls == 1 || v.cls == 2 ? v.negative : 0;
+            if (v.cls == 1) {
+                mag = v.sig;
+                if (v.exponent >= 0) {
+                    if (fl_msb(&mag) + v.exponent >= limit) over = 1;
+                    else fl_shl(&mag, v.exponent);
+                } else {
+                    fl_shr(&mag, -v.exponent);
+                    if (fl_msb(&mag) >= limit) over = 1;
+                }
+            }
+            if (negative && !to_signed) { fl_clear(&mag); over = 0; }
+            if (over) {
+                /* The largest magnitude: 2^limit - 1, or 2^limit for the least value of a signed integer. */
+                fl_clear(&mag);
+                if (negative) mag.w[limit / 64] = (uint64_t)1 << (limit % 64);
+                else for (i = 0; i < limit; i++) mag.w[i / 64] |= (uint64_t)1 << (i % 64);
             }
         }
         /* Wrapped to the width, in two's complement; then the canonical form of a narrow integer. */

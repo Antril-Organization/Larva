@@ -5,10 +5,11 @@ namespace Larva.Build.Profiles
     /// <c>.queen</c> file is read with the profile its own name says (<c>project.queen</c>: <c>project</c>,
     /// <c>nest.queen</c>: <c>nest</c>). Where a file is decides which profiles it sees, searched in this order:
     /// <list type="number">
-    /// <item>the profiles its project's tools bring, then the user's tools' (<see cref="ToolFolders"/>, which larva sets: a
-    /// tool package carries <c>profiles/&lt;name&gt;/template.tqueen</c>);</item>
+    /// <item>the profiles its project's tools and packages bring, then the user's tools' (<see cref="ToolFolders"/>, which
+    /// larva sets: a package carries <c>profiles/&lt;name&gt;/template.tqueen</c>);</item>
+    /// <item>its project's own (<c>profiles/</c> next to its project.queen: a <c>type: profile</c> project's);</item>
     /// <item>the repository's own, in <c>.larva/profiles/</c> (from the file's folder up to the repository's top);</item>
-    /// <item><c>LARVA_PROFILES</c> (folders separated by the system's path separator), then <c>Profiles/</c> next to larva;</item>
+    /// <item><c>LARVA_PROFILES</c> (folders separated by the system's path separator), then <c>profiles/</c> next to larva;</item>
     /// <item>larva's built-in profiles (<c>project</c>, <c>package</c>).</item>
     /// </list>
     /// A built-in profile's name is larva's: only the folders of step 3 may replace it (a tool or a repository cannot say
@@ -19,6 +20,9 @@ namespace Larva.Build.Profiles
         public const string TemplateFile = "template.tqueen";
         public const string Extension = ".queen";
         public const string TemplateExtension = ".tqueen";
+
+        /// <summary>A project's own profiles (what a <c>type: profile</c> project publishes): <c>profiles/&lt;name&gt;/template.tqueen</c> next to its project.queen.</summary>
+        public const string ProjectFolder = "profiles";
 
         /// <summary>A repository's own profiles: <c>.larva/profiles/&lt;name&gt;/template.tqueen</c>.</summary>
         public const string RepositoryFolder = ".larva/profiles";
@@ -34,7 +38,7 @@ namespace Larva.Build.Profiles
         /// </summary>
         public static Func<string, IEnumerable<string>>? ToolFolders { get; set; }
 
-        /// <summary>The folders searched before the built-in profiles everywhere: <c>LARVA_PROFILES</c>, then <c>Profiles/</c> next to larva.</summary>
+        /// <summary>The folders searched before the built-in profiles everywhere: <c>LARVA_PROFILES</c>, then <c>profiles/</c> next to larva.</summary>
         public static IReadOnlyList<string> Folders
         {
             get
@@ -42,7 +46,7 @@ namespace Larva.Build.Profiles
                 var folders = new List<string>();
                 if (Environment.GetEnvironmentVariable("LARVA_PROFILES") is { Length: > 0 } list)
                     folders.AddRange(list.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-                folders.Add(Path.Combine(AppContext.BaseDirectory, "Profiles"));
+                folders.Add(LarvaFolders.Beside("profiles"));
                 return folders;
             }
         }
@@ -51,9 +55,11 @@ namespace Larva.Build.Profiles
         /// The folders searched for a file or folder at <paramref name="near"/> (none: only the global ones), in order:
         /// its tools', its repository's, the global ones.
         /// </summary>
-        public static IReadOnlyList<string> FoldersFor(string? near)
+        public static IReadOnlyList<string> FoldersFor(string? near) => [.. SearchFolders(near).Select(f => f.Folder)];
+
+        private static List<(string Folder, string Kind)> SearchFolders(string? near)
         {
-            var folders = new List<string>();
+            var folders = new List<(string Folder, string Kind)>();
             if (near is not null)
             {
                 string start = Path.GetFullPath(near);
@@ -61,23 +67,26 @@ namespace Larva.Build.Profiles
                 {
                     try
                     {
-                        folders.AddRange(tools(start));
+                        folders.AddRange(tools(start).Select(folder => (folder, "tool")).ToList());
                     }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
                     {
                         // A tool store that cannot be read brings nothing.
                     }
                 }
+                // The nearest project's own profiles (a `type: profile` project, or a tool's while it is written).
+                if (QueenProject.Nearest(start) is { } project && Path.Combine(Path.GetDirectoryName(project)!, ProjectFolder) is var own && Directory.Exists(own))
+                    folders.Add((own, "project"));
                 for (string? folder = Directory.Exists(start) ? start : Path.GetDirectoryName(start); folder is not null; folder = Path.GetDirectoryName(folder))
                 {
                     string repository = Path.Combine(folder, RepositoryFolder);
                     if (Directory.Exists(repository))
-                        folders.Add(repository);
+                        folders.Add((repository, "repository"));
                     if (Directory.Exists(Path.Combine(folder, ".git")) || File.Exists(Path.Combine(folder, ".git")))
                         break;
                 }
             }
-            folders.AddRange(Folders);
+            folders.AddRange(Folders.Select(folder => (folder, "global")));
             return folders;
         }
 
@@ -130,6 +139,12 @@ namespace Larva.Build.Profiles
         /// <summary>Where the profile <paramref name="name"/> comes from for <paramref name="near"/>: its template's path, or <c>builtin:name</c>; null when there is none.</summary>
         public static string? SourceOf(string name, string? near = null) => Locate(name, near)?.File;
 
+        /// <summary>The text of the template of profile <paramref name="name"/> as <paramref name="near"/> sees it (a built-in one's too), or null.</summary>
+        public static string? TextOf(string name, string? near = null) => Locate(name, near) is var (file, _, _) ? Read(name, file) : null;
+
+        /// <summary>Where a profile comes from for <paramref name="near"/>: <c>builtin</c>, <c>project</c>, <c>tool</c>, <c>repository</c> or <c>global</c>; null when there is none.</summary>
+        public static string? KindOf(string name, string? near = null) => Locate(name, near)?.Kind;
+
         /// <summary>Forgets what was read (a <c>.tqueen</c> was saved): profiles are read again when asked for.</summary>
         public static void Invalidate()
         {
@@ -141,7 +156,7 @@ namespace Larva.Build.Profiles
         {
             if (name.Length == 0 || name.IndexOfAny(['/', '\\', '.']) >= 0)
                 return null;
-            if (Locate(name, near) is not var (file, stamp))
+            if (Locate(name, near) is not var (file, stamp, _))
                 return null;
             lock (gate)
             {
@@ -162,23 +177,23 @@ namespace Larva.Build.Profiles
         }
 
         /// <summary>Where a profile's template is for <paramref name="near"/>, and what tells a change, without reading it; null when there is none.</summary>
-        private static (string File, string Stamp)? Locate(string name, string? near)
+        private static (string File, string Stamp, string Kind)? Locate(string name, string? near)
         {
             // Larva's own names: only the global folders may replace them (not a tool's or a repository's).
             bool own = BuiltIn.Contains(name);
-            foreach (string folder in own ? Folders : FoldersFor(near))
+            foreach (var (folder, kind) in own ? SearchFolders(null) : SearchFolders(near))
             {
                 string file = Path.Combine(folder, name, TemplateFile);
                 try
                 {
                     if (File.Exists(file))
-                        return (Path.GetFullPath(file), File.GetLastWriteTimeUtc(file).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        return (Path.GetFullPath(file), File.GetLastWriteTimeUtc(file).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture), kind);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                 }
             }
-            return own ? ($"builtin:{name}", "builtin") : null;
+            return own ? ($"builtin:{name}", "builtin", "builtin") : null;
         }
 
         private static string? Read(string name, string file)

@@ -81,6 +81,21 @@ namespace Hive
             }
             using (zip)
             {
+                try
+                {
+                    return Opening(zip, publicKey, requireSignature);
+                }
+                catch (InvalidDataException e)
+                {
+                    // Damage past the archive's directory: found when an entry is read.
+                    throw new HiveException($"not a Hive package: {e.Message}");
+                }
+            }
+        }
+
+        private static Opened Opening(ZipArchive zip, string? publicKey, bool requireSignature)
+        {
+            {
                 if (zip.Entries.Count > MaxFiles + 2)
                     throw new HiveException($"the package has more than {MaxFiles} files");
                 var manifestEntry = zip.GetEntry(ManifestEntry) ?? throw new HiveException("the package has no hive.json");

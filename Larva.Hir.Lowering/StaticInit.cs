@@ -44,7 +44,7 @@ namespace Larva.Hir.Lowering
             var state = new Dictionary<int, int>(); // 1 visiting, 2 done
             void Visit(int type)
             {
-                if (state.ContainsKey(type))
+                if (state.ContainsKey(type) || Options.Plugin && Assembly.OriginOf(type) is { } origin && origin != Assembly.Name)
                     return;
                 state[type] = 1;
                 var uses = new UsedTypes(Assembly);
@@ -57,7 +57,9 @@ namespace Larva.Hir.Lowering
                 state[type] = 2;
                 order.Add(MethodFunctions[H.MemberToken.Def(type, constructors[type])]);
             }
-            var reachable = Options.StaticConstructorsFromEntry ? ReachableTypes() : null;
+            // In an open world every static constructor runs (a plugin may use any type of the program's assemblies); a
+            // plugin runs only its own types' (the program that loads it ran the others, whose statics it shares).
+            var reachable = Options.StaticConstructorsFromEntry && !Options.OpenWorld ? ReachableTypes() : null;
             foreach (int type in constructors.Keys.Order())
             {
                 if (reachable is null || reachable.Contains(type))

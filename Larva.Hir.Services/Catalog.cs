@@ -174,7 +174,7 @@ namespace Larva.Hir.Services
 
         public CatalogType? Find(string ns, string name, int arity) => byName.TryGetValue((ns, name, arity), out var type) ? type : null;
 
-        /// <summary>A type by full name (<c>System.List</c>, <c>System.List`1</c>, <c>List</c> when one namespace has it).</summary>
+        /// <summary>A type by full name (<c>System.Collections.List</c>, <c>System.Collections.List`1</c>, <c>List</c> when one namespace has it).</summary>
         public CatalogType? Find(string fullName)
         {
             int arity = -1;

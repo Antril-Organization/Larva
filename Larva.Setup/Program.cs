@@ -5,7 +5,7 @@ using static Larva.Setup.Native;
 
 /// <summary>
 /// The Larva toolchain's installer. With no options it is a wizard that installs for the current user (no administrator
-/// rights): larva.exe, its LLVM libraries and System.Core's source into %LOCALAPPDATA%\Programs\Larva, that folder on
+/// rights): larva.exe, its LLVM libraries and System.Core's source into %LOCALAPPDATA%\Programs\larva, that folder on
 /// the user's PATH, and an entry in Settings > Apps whose uninstaller (uninstall.exe, this same program) takes it all back.
 /// <code>
 /// LarvaSetup.exe [--dir &lt;folder&gt;] [--no-path] [--no-registry] [--no-hive] [--no-types]              the wizard
@@ -43,10 +43,10 @@ internal static class Program
                           LarvaSetup.exe --silent [--dir <folder>] [--no-path] [--no-registry] [--no-hive] [--no-types]     no questions
                           LarvaSetup.exe --uninstall [--silent] [--dir <folder>] [--no-path] [--no-registry]
 
-                        Installs larva for the current user into %LOCALAPPDATA%\Programs\Larva (or --dir), puts that folder on
+                        Installs larva for the current user into %LOCALAPPDATA%\Programs\larva (or --dir), puts that folder on
                         the user's PATH (not with --no-path), registers it in Settings > Apps (not with --no-registry) and
                         makes https://www.antril.org/hive-api larva's default package registry (not with --no-hive) and
-                        shows larva's files (.lva, .lvo, .queen, .hive, source files) with their icons (not with --no-types).
+                        shows larva's files (.lva, .lvo, .queen, .tqueen, .qbin, .hive, source files) with their icons (not with --no-types).
                         """);
                     return 0;
                 default:
@@ -55,6 +55,10 @@ internal static class Program
                     return 2;
             }
         }
+        // The installed copy (uninstall.exe, opened from the folder) uninstalls: the name is the option.
+        if (!uninstall && test is null && Path.GetFileNameWithoutExtension(Environment.ProcessPath) is { } name
+            && name.Equals(Installer.UninstallerName, StringComparison.OrdinalIgnoreCase))
+            uninstall = true;
         if (silent)
             AttachConsole(-1);
         if (uninstall)
@@ -123,6 +127,11 @@ internal static class Program
         // Someone else's extension, which larva must offer itself for and leave as it was.
         using (var taken = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\.bind"))
             taken.SetValue("", "Other.Program");
+        // An extension Windows gave a class with no icon (a file opened with a program): it gets larva's icon, then loses it.
+        using (var opened = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\.lvm"))
+            opened.SetValue("", "lvm_auto_file");
+        using (var auto = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\lvm_auto_file\shell\open\command"))
+            auto.SetValue("", "notepad.exe %1");
         Installer.RegisterFileTypes(folder);
         Console.WriteLine("registered:");
         Dump();

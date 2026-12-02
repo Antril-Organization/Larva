@@ -1,0 +1,7 @@
+{
+  "name": "Queen Profile",
+  "description": "Queen profiles: a template (.tqueen) and an example file of it, checked by larva build and published with Hive",
+  "author": "Larva",
+  "version": "1.0.0",
+  "type": "profile"
+}

@@ -113,6 +113,25 @@ namespace Larva.Runtime.Vm
                     return true;
                 case 106 or 107:
                     return true; // a call out: the interpreter's threads are its own
+                case 108:
+                {
+                    // Code loaded at run time is for native programs: here a class is in a range by its own id only.
+                    long high = PopLong(stack), low = PopLong(stack), classId = PopLong(stack);
+                    stack.Add(Value.FromInt(classId >= low && classId < high ? 1 : 0, IrType.I64));
+                    return true;
+                }
+                case 109:
+                    Pop(stack);
+                    return true;
+                case 110:
+                    Pop(stack);
+                    Pop(stack);
+                    stack.Add(Value.FromInt(3, IrType.I64));
+                    return true;
+                case 111:
+                    Pop(stack);
+                    stack.Add(Value.FromInt(1, IrType.I64)); // the interpreter loads no plugins
+                    return true;
                 default:
                     return false;
             }

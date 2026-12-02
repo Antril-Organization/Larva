@@ -13,7 +13,7 @@ using Larva.Hir.Encoding;
 internal sealed class LanguagePackException(string message) : Exception(message);
 
 /// <summary>
-/// A language Larva can compile: a folder <c>Languages/&lt;Name&gt;/</c> with everything that turns the language's
+/// A language Larva can compile: a folder <c>languages/a folder <c>Languages/&lt;Name&gt;/</c>lt;namea folder <c>Languages/&lt;Name&gt;/</c>gt;/</c> with everything that turns the language's
 /// source into Larva HIR (its frontend, a library with the entry points of <see cref="Abi"/>) and its manifest,
 /// <c>language.json</c>:
 /// <list type="bullet">
@@ -151,10 +151,20 @@ internal sealed unsafe class LanguagePack
         {
             if (Text("publicKey") is not { } key || Manifest["signature"]?.GetValue<string>() is not { } signature)
                 return "its signature has no `publicKey`";
-            string fingerprint = Convert.ToHexStringLower(SHA256.HashData(Convert.FromBase64String(key)));
+            byte[] keyBytes, signatureBytes;
+            try
+            {
+                keyBytes = Convert.FromBase64String(key);
+                signatureBytes = Convert.FromBase64String(signature);
+            }
+            catch (FormatException)
+            {
+                return "its `publicKey` or its `signature` is not base64";
+            }
+            string fingerprint = Convert.ToHexStringLower(SHA256.HashData(keyBytes));
             if (!string.Equals(fingerprint, Fingerprint, StringComparison.OrdinalIgnoreCase))
                 return "its `fingerprint` is not its key's";
-            if (!VerifySignature(Canonical(Manifest), Convert.FromBase64String(signature), key))
+            if (!VerifySignature(Canonical(Manifest), signatureBytes, key))
                 return "its signature does not match its manifest (changed since it was signed)";
         }
         if (FromRegistry && LanguageTrust.Problem(this) is { } untrusted)
@@ -337,7 +347,7 @@ internal sealed unsafe class LanguagePack
 
 /// <summary>
 /// The language packs installed: every folder with a <c>language.json</c> in <c>LARVA_LANGUAGES</c> (folders separated
-/// by <c>;</c>), <c>Languages/</c> next to larva and <c>%LOCALAPPDATA%/Larva/Languages</c>; the first of an id wins.
+/// by <c>;</c>), <c>languages/</c> next to larva and <c>%LOCALAPPDATA%/larva/languages</c>; the first of an id wins.
 /// </summary>
 internal static class LanguageRegistry
 {
@@ -351,7 +361,7 @@ internal static class LanguageRegistry
             var folders = new List<string>();
             if (Environment.GetEnvironmentVariable("LARVA_LANGUAGES") is { Length: > 0 } list)
                 folders.AddRange(list.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
-            folders.Add(Path.Combine(AppContext.BaseDirectory, "Languages"));
+            folders.Add(global::Larva.Build.LarvaFolders.Beside("languages"));
             folders.Add(UserFolder);
             return folders;
         }
@@ -359,13 +369,13 @@ internal static class LanguageRegistry
 
     /// <summary>
     /// Where <c>larva languages install</c> puts languages: <c>LARVA_USER_LANGUAGES</c>, else
-    /// <c>%LOCALAPPDATA%/Larva/Languages</c>. Its packs come from a registry and are checked as such
+    /// <c>%LOCALAPPDATA%/larva/languages</c>. Its packs come from a registry and are checked as such
     /// (<see cref="LanguagePack.FromRegistry"/>).
     /// </summary>
     public static string UserFolder => Path.TrimEndingDirectorySeparator(Path.GetFullPath(
         Environment.GetEnvironmentVariable("LARVA_USER_LANGUAGES") is { Length: > 0 } given
             ? given
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "Languages")));
+            : global::Larva.Build.LarvaFolders.DataOf("languages")));
 
     private static bool IsUserFolder(string folder) =>
         string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), UserFolder,

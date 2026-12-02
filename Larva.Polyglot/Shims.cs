@@ -192,7 +192,7 @@ namespace Larva.Polyglot
             api = new CLibrary { Prefix = c.Namespace(model.Assembly.Name) };
             exposed = model.Types.Where(t => !t.IsModule).ToDictionary(t => t.Source);
 
-            listType = Core("System.List");
+            listType = Core("System.Collections.List");
             any = Named(Core("System.Any"));
             exception = Named(Core("System.Exception"));
             var marshal = Core("System.Runtime.InteropServices.Marshal");

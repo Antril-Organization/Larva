@@ -13,5 +13,13 @@ namespace Larva.IR.Lowering
         public List<(IdKind Kind, IrType Type, int Global)> Entries { get; } = [];
 
         internal Dictionary<(IdKind, IrType), int> Globals { get; } = [];
+
+        /// <summary>
+        /// The other way round, for a program that loads plugins: no slots, the program numbers everything as usual, and
+        /// <see cref="Published"/> gets each id it gave (types before monomorphization), for the plugins to share.
+        /// </summary>
+        public bool Publish { get; init; }
+
+        public List<(IdKind Kind, IrType Type, int Value)> Published { get; } = [];
     }
 }

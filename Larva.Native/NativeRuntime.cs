@@ -21,7 +21,10 @@ namespace Larva.Native
 
         private static readonly Dictionary<nint, AllocationKind> live = [];
         private static readonly Dictionary<nint, long> sizes = [];
-        private static readonly Dictionary<nint, int> regionOf = [];
+        /// <summary>The region each object of one was made in, and when (a region frees the last made first).</summary>
+        private static readonly Dictionary<nint, (int Region, long Made)> regionOf = [];
+
+        private static long regionMade;
         private static readonly Stack<int> regions = new();
         /// <summary>Objects with a finalizer that has not run yet → the function (<c>fn(gc T)</c>).</summary>
         private static readonly Dictionary<nint, nint> finalizers = [];
@@ -496,7 +499,7 @@ namespace Larva.Native
             sizes[payload] = size;
             sinceCollection++;
             if (regions.Count > 0)
-                regionOf[payload] = regions.Peek();
+                regionOf[payload] = (regions.Peek(), ++regionMade);
             Allocations++;
             return (void*)payload;
         }
@@ -516,7 +519,7 @@ namespace Larva.Native
             Frees++;
         }
 
-        // ── The program's own collector (`gc: custom`, System.GC.Install) ──
+        // ── The program's own collector (`gc: custom`, System.Runtime.GC.Install) ──
         // Where objects' memory comes from and goes back to, and when to collect. Its functions are the program's own code: while one
         // runs, objects it allocates take memory from the runtime and no collection starts; memory freed during a
         // collection goes back once the collection is done.
@@ -845,7 +848,7 @@ namespace Larva.Native
         /// <summary>Closes a region: finalizers first (everything in it is still there for them), then frees.</summary>
         private static void FreeRegion(int region)
         {
-            var dying = regionOf.Where(kv => kv.Value == region).Select(kv => kv.Key).ToList();
+            var dying = regionOf.Where(kv => kv.Value.Region == region).OrderByDescending(kv => kv.Value.Made).Select(kv => kv.Key).ToList();
             foreach (var payload in dying)
                 Finalize(payload);
             foreach (var payload in dying)

@@ -106,9 +106,10 @@ namespace Larva.Runtime
 
         private static void WriteBits(Span<byte> memory, BigInteger value, int bytes)
         {
+            // The value's low bytes, in two's complement: an unsigned one with its top bit set fills them all.
             var target = memory[..bytes];
-            target.Fill(value.Sign < 0 ? (byte)0xFF : (byte)0);
-            value.TryWriteBytes(target, out _, isUnsigned: false, isBigEndian: false);
+            target.Clear();
+            (value & ((BigInteger.One << (bytes * 8)) - 1)).TryWriteBytes(target, out _, isUnsigned: true, isBigEndian: false);
         }
 
         private static BigInteger? ToBigInteger(object value) => value switch

@@ -26,13 +26,13 @@ cp "$root/artifacts/larva/larva" "$stage/"
 for file in "$root"/artifacts/larva/*.so* "$root"/artifacts/larva/*.dylib; do
     if [ -f "$file" ]; then cp "$file" "$stage/"; fi
 done
-cp -R "$root/artifacts/larva/Languages" "$stage/Languages"
+cp -R "$root/artifacts/larva/languages" "$stage/languages"
 "$stage/larva" lib -o "$stage/System.Core.dll" --borrowcheck enforce "$root"/Library/System.Core/*.ant
 "$stage/larva" lib -o "$stage/System.Bindings.dll" "$root"/Library/System.Bindings/*.ant
 for template in "$root"/Templates/*/; do
-    "$stage/larva" new --pack "${template%/}" -o "$stage/Templates"
+    "$stage/larva" new --pack "${template%/}" -o "$stage/templates"
 done
-for name in lva lvo lvm bind queen hive; do
+for name in lva lvo lvm bind queen tqueen qbin hive; do
     cp "$root/brand/file-$name.svg" "$root/brand/file-$name.icns" "$stage/icons/"
 done
 cp "$root/brand/larva-app.svg" "$root/brand/larva-app.icns" "$stage/icons/"
@@ -46,10 +46,10 @@ larva              the toolchain: larva new, larva build, larva lsp (the editor'
                    (packages), larva types
 System.Core.dll    the standard library programs are built with (compiled)
 System.Bindings.dll  what binding profiles are written against (larva bind --profile Profile.<ext> [library] [headers])
-Languages/         the languages larva compiles: one folder each, with its frontend and its manifest
+languages/         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
-Templates/         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)
-icons/             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .hive)
+templates/         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)
+icons/             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .qbin, .hive)
 
 Native executables are linked by the system's C compiler (cc: clang or gcc; on macOS, the Xcode command line tools).
 larva bind preprocesses C headers with clang when it is installed.

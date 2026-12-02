@@ -17,7 +17,7 @@ namespace Hive
 
         /// <summary>The user's cache: <c>HIVE_CACHE</c>, else <c>Larva/hive</c> in the local application data.</summary>
         public static HiveCache Default() => new(Environment.GetEnvironmentVariable("HIVE_CACHE")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "hive"));
+            ?? global::Larva.Build.LarvaFolders.DataOf("hive"));
 
         public static HiveCache For(HiveSettings settings) => settings.Cache is { } cache ? new HiveCache(cache) : Default();
 
@@ -111,8 +111,17 @@ namespace Hive
 
         private string KeysFile => Path.Combine(Root, "keys.json");
 
-        private Dictionary<string, List<string>> LoadKeys() =>
-            File.Exists(KeysFile) ? JsonSerializer.Deserialize<Dictionary<string, List<string>>>(File.ReadAllBytes(KeysFile), HiveManifest.Json) ?? [] : [];
+        private Dictionary<string, List<string>> LoadKeys()
+        {
+            try
+            {
+                return File.Exists(KeysFile) ? JsonSerializer.Deserialize<Dictionary<string, List<string>>>(File.ReadAllBytes(KeysFile), HiveManifest.Json) ?? [] : [];
+            }
+            catch (JsonException e)
+            {
+                throw new HiveException($"{KeysFile} (the keys trusted on this machine) cannot be read: {e.Message}");
+            }
+        }
 
         /// <summary>
         /// Checks that <paramref name="fingerprint"/> may sign <paramref name="package"/>: the first key a package is

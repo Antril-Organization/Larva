@@ -102,7 +102,7 @@ export async function run(options = {}) {
     // a count of them, or while a region is open (its objects belong to it).
     const share = () => {
         if (shared < 0) return;
-        const open = !tracing ? Number.MAX_SAFE_INTEGER : stress || threshold || regions.length ? 0 : budget;
+        const open = regions.length ? 0 : !tracing ? Number.MAX_SAFE_INTEGER : stress || threshold ? 0 : budget;
         write64(shared + 16, sinceBytes);
         write64(shared + 24, open);
     };
@@ -300,7 +300,8 @@ export async function run(options = {}) {
         takeLog();
         const dying = [];
         for (let j = 0; j < objectCount; j++) { const at = objects[j]; if (isObject(at) && owners[at >>> 4] === region + 1) dying.push(at); }
-        dying.forEach(at => finalize(at));
+        // The last made first (the table keeps the order objects were made in).
+        for (let j = dying.length - 1; j >= 0; j--) finalize(dying[j]);
         dying.forEach(at => isObject(at) && release(at));
     };
 
@@ -467,7 +468,10 @@ export async function run(options = {}) {
         if (from & 0x2000) {
             const f = fmt(fromBits), bits = limbsRead(source, fromLimbs, false) & f.mask;
             if (to & 0x2000) { limbsWrite(target, toLimbs, repack(unpack(bits, f), fmt(toBits))); return; }
-            const wrapped = toSigned ? BigInt.asIntN(toBits, toInteger(bits, f)) : BigInt.asUintN(toBits, toInteger(bits, f));
+            // Saturating, as every other back end converts: NaN is 0, beyond the range (an infinity too) the nearest end.
+            const min = toSigned ? -(1n << BigInt(toBits - 1)) : 0n, max = (1n << BigInt(toSigned ? toBits - 1 : toBits)) - 1n;
+            const whole = unpack(bits, f).cls === 2 ? ((bits & f.sign) !== 0n ? min : max) : toInteger(bits, f);
+            const wrapped = whole < min ? min : whole > max ? max : whole;
             if (toBits >= 64) limbsWrite(target, toLimbs, wrapped);
             else dv.setBigUint64(N(target), BigInt.asUintN(64, wrapped), true);
             return;
@@ -633,7 +637,7 @@ export async function run(options = {}) {
             larva_args_unit: (index, at) => unitOf(words[Number(index)] ?? null, at),
             larva_format_f64: bits => { formatted = general(bitsToFloat(bits), 15); return BigInt(formatted.length); },
             larva_format_unit: index => unitOf(formatted, index),
-            // System.GC: a collection now (not inside a finalizer), how many so far, and the gc objects alive.
+            // System.Runtime.GC: a collection now (not inside a finalizer), how many so far, and the gc objects alive.
             larva_gc_request: () => { if (tracing && finalizing === 0) collect(); },
             larva_gc_collections: () => BigInt(collections),
             larva_gc_objects: () => { takeLog(); let n = 0; for (let j = 0; j < objectCount; j++) if (isObject(objects[j])) n++; return BigInt(n); },
@@ -645,6 +649,13 @@ export async function run(options = {}) {
             __umodti3: (result, aLow, aHigh, bLow, bHigh) => write128(result, wide128(aLow, aHigh) % wide128(bLow, bHigh)),
             __divti3: (result, aLow, aHigh, bLow, bHigh) => write128(result, BigInt.asIntN(128, wide128(aLow, aHigh)) / BigInt.asIntN(128, wide128(bLow, bHigh))),
             __modti3: (result, aLow, aHigh, bLow, bHigh) => write128(result, BigInt.asIntN(128, wide128(aLow, aHigh)) % BigInt.asIntN(128, wide128(bLow, bHigh))),
+            // Shifts by an amount the code does not know (already masked to 0 … 127).
+            __ashlti3: (result, low, high, n) => write128(result, wide128(low, high) << BigInt(n)),
+            __lshrti3: (result, low, high, n) => write128(result, wide128(low, high) >> BigInt(n)),
+            __ashrti3: (result, low, high, n) => write128(result, BigInt.asIntN(128, wide128(low, high)) >> BigInt(n)),
+            // A float `%` (frem): JavaScript's % is fmod, exact; on two f32 its result is an f32.
+            fmod: (x, y) => x % y,
+            fmodf: (x, y) => Math.fround(x % y),
             // A monotonic clock, and waiting (blocking: WebAssembly code here runs to completion).
             larva_time_now: () => BigInt(Math.floor(performance.now())),
             // Threads: WebAssembly here runs on one thread, so a thread's function runs at once, to the end; locks are always

@@ -177,6 +177,7 @@ internal static class BindProfile
                 Console.Error.WriteLine($"larva: {refusal}");
                 return 1;
             }
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
             LvaFormat.Save(assembly, output);
             Mark("library written");
             Console.WriteLine($"{output}: {description.Functions.Count} function(s), {description.Structs.Count} struct(s), {description.Enums.Count} enum(s), {description.Constants.Count} constant(s)");
@@ -260,7 +261,7 @@ internal static class BindProfile
             hash.AppendData(File.ReadAllBytes(file));
         }
         string key = Convert.ToHexString(hash.GetHashAndReset())[..16];
-        string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "cache", $"{name}-{key}.lva");
+        string cache = global::Larva.Build.LarvaFolders.DataOf("cache", $"{name}-{key}.lva");
         if (File.Exists(cache))
         {
             path = cache;

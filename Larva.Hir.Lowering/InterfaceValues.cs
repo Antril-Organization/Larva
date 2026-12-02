@@ -104,6 +104,40 @@ namespace Larva.Hir.Lowering
             b.Assign(target, Rvalue.HandleCast(Operand.Copy(handle), targetType));
         }
 
+        /// <summary>
+        /// The System.Boxed&lt;T&gt; an array, a function value or a pointer is held in as an <c>any</c>; null for other
+        /// types (objects are themselves, values have boxes of their own) or without System.Boxed.
+        /// </summary>
+        private H.NamedType? OpaqueBox(H.HirType type) =>
+            type is H.ArrayType or H.InlineArrayType or H.FuncType or H.NativeFuncType or H.PointerType && lowerer.BoxedClass >= 0
+                ? new H.NamedType(H.TypeToken.Def(lowerer.BoxedClass), [type]) : null;
+
+        /// <summary>Whether a value of the type, read from a handle of <paramref name="subject"/>, is in a box (its own, or a System.Boxed).</summary>
+        private bool InBox(H.HirType type, IrType subject) => IsBoxable(type) && IsHandle(subject) || OpaqueBox(type) is not null && IsObjectHandle(subject);
+
+        /// <summary>A handle to an object (an <c>any</c>, a class, an interface), not to an array.</summary>
+        private static bool IsObjectHandle(IrType type) => type is GcType { Pointee: StructType } or IR.PointerType { Pointee: StructType }
+            or OptionalType { Inner: GcType { Pointee: StructType } or IR.PointerType { Pointee: StructType } };
+
+        /// <summary>Jumps to <paramref name="yes"/> when the object is the System.Boxed of exactly this type (a generic class test: exact).</summary>
+        private void OpaqueTest(Operand handle, IrType handleType, H.NamedType box, int yes, int no) => TypeTest(handle, handleType, Lower(box), yes, no);
+
+        /// <summary>The value in a System.Boxed (the object already known to be the one of its type), into <paramref name="target"/>.</summary>
+        private void OpaqueUnboxInto(Operand handle, IrType handleType, H.NamedType box, Place target)
+        {
+            var info = lowerer.Types[box.Type.Index];
+            int field = lowerer.Assembly.Types[box.Type.Index].Fields.FindIndex(f => f.Name == "Value");
+            if (field < 0 || info.FieldIndex[field] < 0)
+                throw Unsupported("System.Boxed without its Value");
+            var boxHandle = Lower(box);
+            int root = Temp(lowerer.RootHandle);
+            b.Assign(root, ToRoot(handle, handleType));
+            int boxed = Temp(boxHandle);
+            b.Unsafe = true;
+            b.Assign(boxed, Rvalue.HandleCast(Operand.Copy(root), boxHandle));
+            b.Assign(target, Copied(new Place(boxed).Deref().Field(info.FieldIndex[field]), box.Arguments[0]));
+        }
+
         private static bool IsHandle(IrType type) => type is GcType or IR.PointerType { Pointee: StructType } or OptionalType { Inner: GcType or IR.PointerType };
 
         /// <summary>The handle type of a value's box, and its struct (to test an object against it).</summary>
@@ -120,6 +154,11 @@ namespace Larva.Hir.Lowering
         /// <summary>The value in a box (the object already known to be one), into <paramref name="target"/>.</summary>
         private void UnboxInto(Operand handle, IrType handleType, H.HirType valueType, Place target)
         {
+            if (OpaqueBox(valueType) is { } opaque && IsObjectHandle(handleType))
+            {
+                OpaqueUnboxInto(handle, handleType, opaque, target);
+                return;
+            }
             var boxHandle = BoxHandle(valueType);
             int root = Temp(lowerer.RootHandle);
             b.Assign(root, ToRoot(handle, handleType));
@@ -152,6 +191,11 @@ namespace Larva.Hir.Lowering
                 int missing = Temp(IrType.Bool);
                 b.Assign(missing, Rvalue.IsNull(found)).If(Operand.Copy(missing), no, yes);
                 open = false;
+                return;
+            }
+            if (OpaqueBox(target) is { } opaque && IsObjectHandle(handleType))
+            {
+                OpaqueTest(handle, handleType, opaque, yes, no);
                 return;
             }
             if (IsBoxable(target))

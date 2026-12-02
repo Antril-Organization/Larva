@@ -83,6 +83,8 @@ internal static class LanguagePublisher
                     string stem = Path.GetFileNameWithoutExtension(zip);
                     string name = LanguagePlatform.Known.FirstOrDefault(p => stem == p || stem.EndsWith("-" + p, StringComparison.Ordinal))
                         ?? throw new LanguagePackException($"{zip}: not named after a platform ({string.Join(", ", LanguagePlatform.Known)})");
+                    if (inputs.Any(i => i.Platform == name))
+                        throw new LanguagePackException("the request has two packs for one platform");
                     PackArchive.Extract(File.ReadAllBytes(zip), Path.Combine(work, name));
                     inputs.Add((name, Path.Combine(work, name)));
                 }

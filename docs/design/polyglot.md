@@ -55,7 +55,7 @@ Que una librería escrita para Larva se publique y se use desde otros ecosistema
 | System.Bindings: `IBindingProfile` / `BindingProfile` / `BindingRunner` | Perfil como código: hooks `Configure`, `Start`, filtro por declaración, `Name(kind, cName, proposed)`, `Finish`; se ejecuta como código máquina en el proceso de larva (`NativeRuntime`, `Reset()` antes y después). | **`IPolyglotProfile`** con la misma forma y el mismo mecanismo de ejecución en proceso. |
 | `BindingGenerator.Reserved` (palabras reservadas que vienen del `info.keywords` del language pack) | Renombrar nombres C que chocan con el lenguaje fuente. | Misma idea, pero las listas de palabras reservadas de los destinos vienen incluidas en cada `TargetView` (los destinos no son packs). |
 | `Exports.Read` (`larva bind --list`) | Lee la tabla de exportaciones PE/ELF. | Verificación post-build: la DLL exporta la tabla Polyglot y los símbolos esperados. |
-| Dominios de GC (`gc-domains`), `System.Exchange` | Reglas de qué cruza entre dominios de GC: solo funciones estáticas no genéricas sobre números, `bool` y paquetes `u8*`. | El mismo problema con un GC ajeno. Polyglot reusa la disciplina (frontera explícita, copia para texto) y agrega **handles** para que los objetos sí crucen por referencia. |
+| Dominios de GC (`gc-domains`), `System.Runtime.Exchange` | Reglas de qué cruza entre dominios de GC: solo funciones estáticas no genéricas sobre números, `bool` y paquetes `u8*`. | El mismo problema con un GC ajeno. Polyglot reusa la disciplina (frontera explícita, copia para texto) y agrega **handles** para que los objetos sí crucen por referencia. |
 | `NativeLibraryBuilder` + `larva_rt.dll` compartido | Programa partido en DLLs con un runtime compartido (sin comando todavía). | Modo "runtime compartido" para varias librerías Polyglot en un mismo proceso (fase 5). |
 | Hive (`HiveManifest`: `Package`, `Version`, `Kind`, `Gc`, `Files`, firmas) | Paquetes compilados o con fuentes, firmados. | El paquete Hive puede declarar sus fachadas Polyglot y el hash de nombres; `larva polyglot pack` produce los paquetes de cada ecosistema. |
 
@@ -218,7 +218,7 @@ Java sin enteros sin signo: se ensancha donde se puede (`u8` → `short`, `u16` 
 
 - **Entrada** (destino → Larva): el shim recibe `(ptr, len)` en la **codificación nativa del destino** y construye el `str` en una pasada (transcodifica UTF-16→UTF-8 al copiar). Por eso los shims con texto se generan en dos familias: UTF-8 (C, Python, Rust, Go) y UTF-16 (C#, Java, JS). Una copia, ninguna intermedia.
 - **Salida** (Larva → destino): el shim devuelve `(ptr, len)` apuntando al payload del `str`, **fijado** en la ranura de pin de retorno del hilo (§11.4); el envoltorio copia inmediatamente al string nativo (`PyUnicode_DecodeUTF8`, `string.Create` con transcodificación, etc.) y el pin se libera en el siguiente cruce del hilo. Una copia, sin `malloc`/`free` por llamada.
-- `System.Exchange` (paquetes) no se usa en el camino rápido: implica un `alloc` y una copia extra.
+- `System.Runtime.Exchange` (paquetes) no se usa en el camino rápido: implica un `alloc` y una copia extra.
 
 ### 7.2 Clases, `value` y records
 

@@ -19,7 +19,7 @@ namespace Larva.Hir.Services
                 {
                     if (words.Count == 0)
                     {
-                        error.WriteLine("larva show: which type? (larva show System.List)");
+                        error.WriteLine("larva show: which type? (larva show System.Collections.List)");
                         return 2;
                     }
                     foreach (var name in words)

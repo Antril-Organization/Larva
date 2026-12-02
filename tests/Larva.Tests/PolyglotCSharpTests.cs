@@ -149,7 +149,7 @@ public sealed class PolyglotCSharpTests : CheckedTest
         thread.Start();
         thread.Join();
         Check("a Thread of the library runs the lambda", calls == 101);
-        L.GC.Collect();
+        L.Runtime.GC.Collect();
 
         Parallel.For(0, 4, n =>
         {
@@ -162,7 +162,7 @@ public sealed class PolyglotCSharpTests : CheckedTest
                 Check("DateTime.TryParse", L.DateTime.TryParse("2026-11-24") is L.DateTime d && d.Year == 2026);
                 Check("DateTime.TryParse of nonsense", L.DateTime.TryParse("not a date") is null);
                 // Arrays: out as an array, in as a span.
-                ushort[] units = L.Unicode.ToUtf16("año");
+                ushort[] units = L.Text.Unicode.ToUtf16("año");
                 Check("Unicode.ToUtf16", units.Length == 3 && units[1] == 0xF1);
                 Check("Array.Equals", L.Array.Equals(new byte[] { 1, 2, 3 }, new byte[] { 1, 2, 3 }) && !L.Array.Equals(new byte[] { 1 }, new byte[] { 2 }));
                 // Lists both ways, through the library's files.

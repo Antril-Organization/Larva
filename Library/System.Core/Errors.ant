@@ -13,7 +13,10 @@ into namespace System
 
 			str Message { get => message; }
 
-			override ToString() : str => message.Length == 0 ? "System.Exception" : "System.Exception: " + message;
+			/// The full name of the exception's class (`System.IndexError`): each exception class has its own.
+			virtual TypeName() : str => "System.Exception";
+
+			override ToString() : str => message.Length == 0 ? TypeName() : TypeName() + ": " + message;
 	}
 
 	/// An argument out of what the method takes.
@@ -35,6 +38,13 @@ into namespace System
 	{
 		public:
 			new() : base("the index is outside the collection") { }
+	}
+
+	/// A null where a value had to be: `x!` on a null `x`.
+	public class NullError : Exception
+	{
+		public:
+			new(str message) : base(message) { }
 	}
 
 	/// A key a dictionary does not have.
@@ -64,5 +74,33 @@ into namespace System
 	{
 		public:
 			new(str message) : base(message) { }
+	}
+
+	/// Throws the library's errors from one place, so the methods that check stay small (and are inlined).
+	public static class Fail
+	{
+		extern("stream.write") WriteRange(i64 handle, u8[] bytes, i64 offset, i64 count) : i64;
+		extern("stream.flush") FlushHandle(i64 handle) : i64;
+
+		public:
+			/// What a program's entry calls with the exception nothing caught: said on the standard error, before the
+			/// program ends.
+			[NoInline]
+			Unhandled(Exception e)
+			{
+				u8[] bytes = ("larva: " + e.ToString() + "\n").Units();
+				FlushHandle(1); // what the program wrote comes first
+				WriteRange(2, bytes, 0, bytes.Length);
+			}
+
+			[NoInline]
+			Index() { throw new IndexError(); }
+
+			[NoInline]
+			KeyNotFound() { throw new KeyNotFoundError(); }
+
+			/// What `checked` arithmetic calls when a result does not fit.
+			[NoInline]
+			Overflow() { throw new OverflowError(); }
 	}
 }

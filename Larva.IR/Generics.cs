@@ -101,6 +101,16 @@ namespace Larva.IR
     /// <summary>What a constraint check needs: the module (struct layouts) and the generic parameters in scope.</summary>
     public sealed record TypeContext(IrModule Module, IReadOnlyList<GenericParam> Generics)
     {
+        /// <summary>
+        /// Whether a struct that holds objects is copied bit for bit like any other: so it is wherever no reference is
+        /// counted (a tracing collector, manual memory, regions). Where they are counted it is not `copy` (a copy would
+        /// be an owner nothing counted), which is what the type checker asks without this.
+        /// </summary>
+        public bool HandlesCopyFreely { get; init; }
+
+        /// <summary>The context a check for <paramref name="gc"/> reads types in.</summary>
+        public TypeContext For(GcConfig gc) => this with { HandlesCopyFreely = (gc.Capabilities & GcCapabilities.RefCounting) == 0 };
+
         public static TypeContext For(IrFunction function, IrModule module) => new(module, function.Generics);
     }
 
@@ -258,7 +268,7 @@ namespace Larva.IR
                     ? fields.Any(f => InGroup(f, group, context, visiting))
                     : fields.All(f => InGroup(f, group, context, visiting));
                 // A struct holding objects is not copied bit for bit: reference counting would not see the new owners.
-                if (group == TypeGroup.Copy && result)
+                if (group == TypeGroup.Copy && result && !context.HandlesCopyFreely)
                     result = !fields.Any(f => InGroup(f, TypeGroup.Managed, context, visiting));
                 visiting.Remove(st);
                 return result;

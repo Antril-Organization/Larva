@@ -1,0 +1,25 @@
+tqueen 1.0;
+
+// The `{{name}}` profile: what a `{{name}}.queen` file may say. `larva build` checks this template and the project's
+// examples against it; `larva hive publish` publishes it, and a project that adds the package (`larva hive add`) gets
+// its `{{name}}.queen` checked and completed with it.
+
+profile {{name}}: "What a {{name}}.queen says."
+
+/// The settings of a {{name}}.queen.
+chunk SETTINGS required:
+   /// What it is called (by default, its folder's name).
+   name: TEXT = $folder
+   /// How it runs.
+   mode: [fast, safe] = safe
+   /// How many at once, 1 to 16.
+   workers: INT(1..16) = 4
+   /// Where it writes, under its folder.
+   output: RPATH  example "out"
+   /// The files it reads: files, folders or patterns under its folder.
+   include: LIST(GLOB)  example "[data/**]"
+   /// The type of the program that handles it (completed and checked with the program's types).
+   handler: TYPE  example "MyApp.Handler"
+
+rules:
+   warning when SETTINGS.mode == fast and SETTINGS.workers == 1: "`mode: fast` with one worker is not faster"

@@ -58,8 +58,11 @@ namespace Larva.Polyglot
                 text.Append($"typedef {(s.Union ? "union" : "struct")} {tag}\n{{\n");
                 foreach (var (type, name) in s.Fields)
                     text.Append($"    {(type.EndsWith('*') ? type + name : type + " " + name)};\n");
+                // The size the library gives it, when larger than its fields: a union member that long, or bytes after a struct's last field.
                 if (s.Union && s.Size > 0)
                     text.Append($"    uint8_t size_[{s.Size}];\n");
+                else if (!s.Union && s.Size > Fields(api, s).End)
+                    text.Append($"    uint8_t size_[{s.Size - Fields(api, s).End}];\n");
                 text.Append($"}} {s.Name};\n");
                 if (s.Pack > 0)
                     text.Append("#pragma pack(pop)\n");
@@ -106,6 +109,46 @@ namespace Larva.Polyglot
             text.Append("#ifdef __cplusplus\n}\n#endif\n\n");
             text.Append($"#endif /* {guard} */\n");
             return text.ToString();
+        }
+
+        /// <summary>Where a struct's last field ends (a union's longest member) and its alignment, as a 64-bit C compiler lays its fields out.</summary>
+        private static (int End, int Align) Fields(CLibrary api, CStruct s)
+        {
+            int end = 0, align = 1;
+            foreach (var (type, name) in s.Fields)
+            {
+                var (size, fieldAlign) = Layout(api, type);
+                // `name[N]`: N in a row.
+                if (name.IndexOf('[') is var bracket && bracket > 0 && int.TryParse(name[(bracket + 1)..^1], out int count))
+                    size *= count;
+                if (s.Pack > 0)
+                    fieldAlign = Math.Min(fieldAlign, s.Pack);
+                align = Math.Max(align, fieldAlign);
+                end = s.Union ? Math.Max(end, size) : (end + fieldAlign - 1) / fieldAlign * fieldAlign + size;
+            }
+            return (end, align);
+        }
+
+        /// <summary>Size and alignment of a field's C type: a number, a pointer, an enum (its integer type) or another struct of the library.</summary>
+        private static (int Size, int Align) Layout(CLibrary api, string type)
+        {
+            if (type.EndsWith('*'))
+                return (8, 8);
+            switch (type)
+            {
+                case "bool" or "int8_t" or "uint8_t": return (1, 1);
+                case "int16_t" or "uint16_t": return (2, 2);
+                case "int32_t" or "uint32_t" or "float": return (4, 4);
+                case "int64_t" or "uint64_t" or "double": return (8, 8);
+            }
+            if (api.Enums.FirstOrDefault(e => e.Name == type) is { } enumeration)
+                return Layout(api, enumeration.Underlying);
+            if (api.Structs.FirstOrDefault(x => x.Name == type) is { } held)
+            {
+                var (end, align) = Fields(api, held);
+                return ((Math.Max(end, held.Size) + align - 1) / align * align, align);
+            }
+            return (8, 8);
         }
 
         /// <summary>A callback's typedef: text it gives comes back as a handle to a string made with prefix_string_new.</summary>

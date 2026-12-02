@@ -1,6 +1,6 @@
 #!/bin/sh
 # Publishes the `larva` command line as a native (ahead-of-time compiled) program into artifacts/larva, on Linux or
-# macOS, with the language packs next to it (Languages/<Name>/), their manifests completed and signed: what
+# macOS, with the language packs next to it (languages/<name>/), their manifests completed and signed: what
 # tools/publish-larva.ps1 does on Windows. The packs come from LARVA_PACKS (folders separated by `:`), by default
 # ../Antril/artifacts/languages (what the Antril repository's tools/publish-pack.sh writes). NativeAOT compiles for the system it runs on only, so each
 # platform's larva is published on that platform (.github/workflows/installers.yml does all three).
@@ -30,7 +30,7 @@ if [ -z "$key" ]; then
 fi
 
 # The language packs, published natively by their own repositories: copied and signed.
-rm -rf "$out/Languages"
+rm -rf "$out/languages"
 found=0
 old_ifs=$IFS
 IFS=:
@@ -39,8 +39,8 @@ for folder in ${LARVA_PACKS:-$root/../Antril/artifacts/languages}; do
     [ -d "$folder" ] || { echo "publish-larva.sh: no language packs in $folder" >&2; continue; }
     for language in "$folder"/*/; do
         [ -f "$language/language.json" ] || continue
-        pack="$out/Languages/$(basename "$language")"
-        mkdir -p "$out/Languages"
+        pack="$out/languages/$(basename "$language" | tr "[:upper:]" "[:lower:]")"
+        mkdir -p "$out/languages"
         cp -R "${language%/}" "$pack"
         "$out/larva" languages pack "$pack" --key "$key"
         found=$((found + 1))

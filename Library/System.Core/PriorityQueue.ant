@@ -1,6 +1,6 @@
 // A priority queue: a 4-ary min-heap (as .NET's), elements and priorities in parallel arrays.
 
-into namespace System
+into namespace System.Collections
 {
 	/// Elements with priorities; Dequeue gives one with the smallest priority (among equals, in no set order).
 	public class PriorityQueue<E, P : IComparable<P>>

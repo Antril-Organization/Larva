@@ -109,11 +109,13 @@ namespace Larva.Runtime.Vm
                 }
                 case PrimitiveType { IsFloat: true } p:
                     double real = value.Kind == ValueKind.Float ? value.Float : (double)Heap.AsInteger(value);
-                    return p.Kind == Primitive.F32 ? (float)real : real;
+                    return p.Kind == Primitive.F32 ? (object)(float)real : real;
                 default:
                 {
+                    // What cannot cross (a struct by value) is said as that, before its value is read as a number.
+                    var code = Type.GetTypeCode(ClrType(type));
                     var bits = (ulong)(Heap.AsInteger(value) & ulong.MaxValue);
-                    return Type.GetTypeCode(ClrType(type)) switch
+                    return code switch
                     {
                         TypeCode.SByte => (sbyte)bits,
                         TypeCode.Byte => (byte)bits,

@@ -128,7 +128,7 @@ namespace Larva.IR
             if (options.BorrowCheck != BorrowCheckMode.Off)
             {
                 using (PhaseTimer.Start("borrow check"))
-                    diagnostics = BorrowChecker.Check(module);
+                    diagnostics = BorrowChecker.Check(module, options.Gc);
                 if (options.BorrowCheck == BorrowCheckMode.Enforce && diagnostics.Count > 0)
                     return ([], diagnostics, false);
                 diagnostics = [.. diagnostics.Select(d => d with { Severity = Severity.Warning })];

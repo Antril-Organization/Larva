@@ -85,7 +85,7 @@ namespace Larva.Hir.Lowering
             b.At(make);
             int table = b.Local(vtType, null, mutable: true);
             b.Assign(table, Rvalue.ZeroFiller(vtType));
-            FillInterfaces(b, new Place(table), ClassInterfaces(info));
+            FillInterfaces(b, new Place(table), ClassInterfaces(info), Lineage(info));
             for (int s = 0; s < info.Slots.Count; s++)
                 b.Assign(new Place(table).Field(s + SlotBase), Rvalue.FunctionRef(MethodFunctions[H.MemberToken.Def(info.Slots[s].Type, info.Slots[s].Method)], AncestorIrArguments(info, info.Slots[s].Type)));
             int made = b.Local(handle, null, mutable: true);
@@ -1104,17 +1104,74 @@ namespace Larva.Hir.Lowering
             b.Assign(root, ToRoot(Operand.Copy(obj), b.TypeOf(new Place(obj), Module)));
             int id = Temp(IrType.I32), low = Temp(IrType.I32), high = Temp(IrType.I32), test = Temp(IrType.Bool);
             int second = NewBlock();
+            // In an open world a class loaded later (a plugin's) has an id of its own past the program's: when the range
+            // test fails for such an id, the runtime walks up its bases (see LoweringOptions.OpenWorld).
+            int notIn = lowerer.Options.OpenWorld ? NewBlock() : no;
+            if (lowerer.Options.OpenWorld)
+                b.Assign(high, Rvalue.ClassId(targetStruct, end: true));
             b.Assign(id, Operand.Copy(new Place(root).Deref().Field(0)))
              .Assign(low, Rvalue.ClassId(targetStruct))
              .Assign(test, Rvalue.Binary(BinaryOp.Ge, Operand.Copy(id), Operand.Copy(low)))
-             .If(Operand.Copy(test), second, no);
+             .If(Operand.Copy(test), second, notIn);
             At(second);
             int test2 = Temp(IrType.Bool);
-            b.Assign(high, Rvalue.ClassId(targetStruct, end: true))
-             .Assign(test2, Rvalue.Binary(BinaryOp.Lt, Operand.Copy(id), Operand.Copy(high)))
-             .If(Operand.Copy(test2), yes, no);
+            if (!lowerer.Options.OpenWorld)
+                b.Assign(high, Rvalue.ClassId(targetStruct, end: true));
+            // A generic class's id is its definition's (a List<i32> is in List's range as a List<str> is): its instance is
+            // then looked for among the object's generic classes.
+            int pass = targetStruct.Arguments.Length > 0 ? NewBlock() : yes;
+            b.Assign(test2, Rvalue.Binary(BinaryOp.Lt, Operand.Copy(id), Operand.Copy(high)))
+             .If(Operand.Copy(test2), pass, notIn);
+            if (pass != yes)
+            {
+                At(pass);
+                Lineage(root, targetStruct, yes, no);
+            }
+            if (lowerer.Options.OpenWorld)
+            {
+                At(notIn);
+                int loaded = Temp(IrType.Bool), walk = NewBlock(), found = Temp(IrType.I64), test3 = Temp(IrType.Bool);
+                b.Assign(loaded, Rvalue.Binary(BinaryOp.Ge, Operand.Copy(id), Operand.Int(LoadedClassBase)))
+                 .If(Operand.Copy(loaded), walk, no);
+                At(walk);
+                b.Assign(found, new IntrinsicRvalue("class.is", [Operand.Copy(id), Operand.Copy(low), Operand.Copy(high)]))
+                 .Assign(test3, Rvalue.Binary(BinaryOp.Ne, Operand.Copy(found), Operand.Int(0, IrType.I64)))
+                 .If(Operand.Copy(test3), yes, no);
+            }
             open = false;
         }
+
+        /// <summary>Jumps to <paramref name="yes"/> when the object (<paramref name="root"/>) is the generic class instance <paramref name="instance"/>.</summary>
+        private void Lineage(int root, StructType instance, int yes, int no)
+        {
+            int vt = Temp(HirLowerer.VtablePointer(IrType.Struct(lowerer.ObjectVtable)));
+            int address = Temp(IrType.U64), list = Temp(lowerer.InterfaceList), count = Temp(IrType.U64), i = Temp(IrType.U64);
+            int want = Temp(IrType.I32), id = Temp(IrType.I32), test = Temp(IrType.Bool);
+            int search = NewBlock(), head = NewBlock(), body = NewBlock(), next = NewBlock();
+            b.Unsafe = true;
+            b.Assign(vt, Operand.Copy(new Place(root).Deref().Field(1)))
+             .Assign(address, Rvalue.Cast(Operand.Copy(vt), IrType.U64))
+             .Assign(test, Rvalue.Binary(BinaryOp.Eq, Operand.Copy(address), Operand.Const(0, IrType.U64)))
+             .If(Operand.Copy(test), no, search);
+            At(search);
+            b.Assign(list, Operand.Copy(new Place(vt).Deref().Field(0)))
+             .Assign(count, Rvalue.Len(new Place(list).Deref()))
+             .Assign(want, Rvalue.TypeId(instance))
+             .Assign(i, Operand.Const(0, IrType.U64))
+             .Goto(head);
+            At(head);
+            b.Assign(test, Rvalue.Binary(BinaryOp.Lt, Operand.Copy(i), Operand.Copy(count))).If(Operand.Copy(test), body, no);
+            At(body);
+            b.Assign(id, Operand.Copy(new Place(list).Deref().Index(i).Field(0)))
+             .Assign(test, Rvalue.Binary(BinaryOp.Eq, Operand.Copy(id), Operand.Copy(want)))
+             .If(Operand.Copy(test), yes, next);
+            At(next);
+            b.Assign(i, Rvalue.Binary(BinaryOp.Add, Operand.Copy(i), Operand.Const(1, IrType.U64))).Goto(head);
+            open = false;
+        }
+
+        /// <summary>The first id the runtime gives the classes and types of code loaded at run time (Assembly.Load).</summary>
+        internal const int LoadedClassBase = 1 << 24;
 
         /// <summary>Jumps to <paramref name="yes"/> when the value at <paramref name="value"/> matches.</summary>
         private void Match(Place value, H.HirType hirType, H.Pattern pattern, int yes, int no)
@@ -1164,7 +1221,7 @@ namespace Larva.Hir.Lowering
                     int bound = NewBlock();
                     Match(value, hirType, bind.Inner, bound, no);
                     At(bound);
-                    if (IsBoxable(hirLocals[bind.Local].Type) && IsHandle(type))
+                    if (InBox(hirLocals[bind.Local].Type, type))
                         UnboxInto(Operand.Copy(value), type, hirLocals[bind.Local].Type, LocalPlace(bind.Local));
                     else
                         b.Assign(LocalPlace(bind.Local), Convert(Operand.Copy(value), type, target));
@@ -1212,7 +1269,7 @@ namespace Larva.Hir.Lowering
             At(ok);
             var target = Lower(named);
             int cast = Temp(target);
-            if (IsBoxable(named) && IsHandle(type))
+            if (InBox(named, type))
                 UnboxInto(Operand.Copy(value), type, named, new Place(cast));
             else
                 b.Assign(cast, Convert(Operand.Copy(value), type, target));
@@ -1459,7 +1516,7 @@ namespace Larva.Hir.Lowering
             if (e is H.LiteralExpr literal && literal.Value is not (H.NullConstant or H.StringConstant))
                 return Constant(literal.Value, Lower(e.Type));
             if (AsPlace(e) is { } place && (settle == 0 || settle == 1 && place.Projections.Length == 0))
-                return Copied(place, e.Type);
+                return Read(place, e);
             var type = Lower(e.Type);
             int temp = Temp(type);
             Into(new Place(temp), e);
@@ -1643,7 +1700,8 @@ namespace Larva.Hir.Lowering
 
         private Place PlaceOrTemp(H.Expr e)
         {
-            if (AsPlace(e) is { } place)
+            // A field whose nullable has another shape than its expression's is read (into a temporary), not looked at in place.
+            if (AsPlace(e) is { } place && FieldShape(place, e) is null)
                 return place;
             int temp = Temp(Lower(e.Type));
             Into(new Place(temp), e);
@@ -1920,6 +1978,15 @@ namespace Larva.Hir.Lowering
                 case H.LiteralExpr { Value: H.NullConstant }:
                     b.Assign(target, lowerer.IsNullableValue(type) ? Rvalue.ZeroFiller(type) : Rvalue.Zero(type));
                     return;
+                case H.LiteralExpr { Value: H.StringConstant text } when e.Type is H.NullableType { Inner: var stringType }:
+                {
+                    // A string constant where a nullable string goes (`const str? S = "a"`): the string, then held by it.
+                    var made = Lower(stringType);
+                    int value = Temp(made);
+                    StringLiteral(text.Value, new Place(value), stringType);
+                    b.Assign(target, Convert(Operand.Copy(value), made, type));
+                    return;
+                }
                 case H.LiteralExpr { Value: H.StringConstant text }:
                     StringLiteral(text.Value, target, e.Type);
                     return;
@@ -1943,11 +2010,17 @@ namespace Larva.Hir.Lowering
                     b.Assign(target, type == IrType.U64 ? Rvalue.Use(Operand.Copy(count)) : Rvalue.Cast(Operand.Copy(count), type));
                     return;
                 }
+                case H.LiteralExpr literal when lowerer.IsNullableValue(type) && literal.Value is not H.NullConstant:
+                    // A constant of a nullable value (`const i32? N = 4`): one that has it.
+                    b.Assign(target, Rvalue.ZeroFiller(type))
+                     .Assign(target.Field(0), Operand.Bool(true))
+                     .Assign(target.Field(1), Constant(literal.Value, ((StructType)type).Arguments[0]));
+                    return;
                 case H.LiteralExpr literal:
                     b.Assign(target, Constant(literal.Value, type));
                     return;
                 case H.LocalExpr or H.ParamExpr or H.ThisExpr or H.ReceiverExpr or H.FieldExpr { Instance: not null } or H.ElementExpr or H.DerefExpr or PendingExpr or HeldExpr when AsPlace(e) is { } place:
-                    b.Assign(target, Copied(place, e.Type));
+                    b.Assign(target, Read(place, e));
                     return;
                 case H.FieldExpr f:
                 {
@@ -2326,6 +2399,13 @@ namespace Larva.Hir.Lowering
                 return;
             }
             if (bin.Op is H.BinaryOp.Equal or H.BinaryOp.NotEqual
+                && bin.Right is H.LiteralExpr { Value: H.NullConstant } && bin.Left is H.LiteralExpr { Value: H.NullConstant })
+            {
+                // `null == null`: known, and of no type to look at.
+                b.Assign(target, Operand.Bool(bin.Op == H.BinaryOp.Equal));
+                return;
+            }
+            if (bin.Op is H.BinaryOp.Equal or H.BinaryOp.NotEqual
                 && (bin.Right is H.LiteralExpr { Value: H.NullConstant } || bin.Left is H.LiteralExpr { Value: H.NullConstant }))
             {
                 var other = bin.Right is H.LiteralExpr { Value: H.NullConstant } ? bin.Left : bin.Right;
@@ -2432,6 +2512,15 @@ namespace Larva.Hir.Lowering
             }
             var place = TargetPlace(a.Target, a.Value) ?? throw new LoweringException("assigns a value that is not a place");
             WritesElement(a.Target);
+            if (a.Compound is null && FieldShape(place, a.Target) is { } held)
+            {
+                // The value as the expression has it, then as the field holds it.
+                var written = Lower(a.Target.Type);
+                int value = Temp(written);
+                Into(new Place(value), a.Value);
+                b.Assign(place, Reshaped(Operand.Copy(value), written, held));
+                return new Place(value);
+            }
             if (a.Compound is { } compound)
             {
                 // `x op= v`: x is read before v runs when v may change it (`x += x++`, `c.N += c.Bump()`).
@@ -2580,7 +2669,170 @@ namespace Larva.Hir.Lowering
 
         // ── Calls and objects ──────────────────────────────
 
+        /// <summary>
+        /// The two shapes a nullable has: an optional handle (a class's: `str?`) and a value with a flag (a value's, and
+        /// `T?` of a type parameter that may be either). Generic code keeps the second for its `T?` whatever T is, so
+        /// where it meets code that knows T is a class (an argument given, a result taken) one is made from the other.
+        /// </summary>
+        private bool Reshapes(IrType from, IrType to) =>
+            from != to && (from is OptionalType && lowerer.IsNullableValue(to) || lowerer.IsNullableValue(from) && to is OptionalType);
+
+        private Operand Reshaped(Operand value, IrType from, IrType to)
+        {
+            int held = Temp(from), made = Temp(to), isNull = Temp(IrType.Bool);
+            b.Assign(held, value);
+            int present = NewBlock(), missing = NewBlock(), after = NewBlock();
+            b.Assign(isNull, NullTest(new Place(held), from)).If(Operand.Copy(isNull), missing, present);
+            At(present);
+            if (to is OptionalType { Inner: var handle })
+            {
+                var item = ((StructType)from).Arguments[0];
+                if (item == handle)
+                    b.Assign(made, Rvalue.Wrap(Operand.Copy(new Place(held).Field(1))));
+                else
+                {
+                    int cast = Temp(handle);
+                    b.Assign(cast, Rvalue.HandleCast(Operand.Copy(new Place(held).Field(1)), handle));
+                    b.Assign(made, Rvalue.Wrap(Operand.Copy(cast)));
+                }
+            }
+            else
+            {
+                var item = ((StructType)to).Arguments[0];
+                b.Assign(made, Rvalue.ZeroFiller(to)).Assign(new Place(made).Field(0), Operand.Bool(true));
+                if (((OptionalType)from).Inner == item)
+                    b.Assign(new Place(made).Field(1), Rvalue.Unwrap(Operand.Copy(held)));
+                else
+                {
+                    int unwrapped = Temp(((OptionalType)from).Inner);
+                    b.Assign(unwrapped, Rvalue.Unwrap(Operand.Copy(held)));
+                    b.Assign(new Place(made).Field(1), Rvalue.HandleCast(Operand.Copy(unwrapped), item));
+                }
+            }
+            Goto(after);
+            At(missing);
+            b.Assign(made, to is OptionalType ? Rvalue.Zero(to) : Rvalue.ZeroFiller(to));
+            Goto(after);
+            At(after);
+            return FieldCopied(to) ? Operand.Move(made) : Operand.Copy(made);
+        }
+
+        /// <summary>
+        /// The shape the nullable in a field really has, when it is not the one its expression's type gives: a `T?` field
+        /// of a generic type, read or written where T is known to be a class. Null otherwise (nearly always).
+        /// </summary>
+        private IrType? FieldShape(Place place, H.Expr e)
+        {
+            if (e is not H.FieldExpr { Instance: not null } field || place.Projections.Length == 0)
+                return null;
+            if (e.Type is not H.NullableType)
+            {
+                // A field that holds `T?` inside another type (`T?[]`): where T is a class here, it cannot be read as written.
+                if (OpenNullable(field.Field) && b.TypeOf(place, Module) is var kept && ShapesApart(kept, Lower(e.Type)))
+                    throw new LoweringException(ApartMessage($"the field `{Field(field.Field).Info.Definition.Fields[Field(field.Field).Index].Name}`"));
+                return null;
+            }
+            var written = Lower(e.Type);
+            if (written is not OptionalType)
+                return null;
+            var held = b.TypeOf(place, Module);
+            return Reshapes(held, written) ? held : null;
+        }
+
+        private readonly Dictionary<H.MemberToken, bool> openNullables = [];
+
+        /// <summary>Whether a field's own type (as its generic type declares it) has a nullable of a type parameter in it.</summary>
+        private bool OpenNullable(H.MemberToken token)
+        {
+            if (openNullables.TryGetValue(token, out bool known))
+                return known;
+            var (info, index) = Field(token);
+            static bool Has(H.HirType type) => type switch
+            {
+                H.NullableType { Inner: H.GenericParamType } => true,
+                H.NullableType n => Has(n.Inner),
+                H.ArrayType a => Has(a.Element),
+                H.NamedType n => n.Arguments.Any(Has),
+                H.FuncType f => f.Parameters.Any(Has) || Has(f.Result),
+                _ => false,
+            };
+            return openNullables[token] = info.GenericCount > 0 && Has(info.Definition.Fields[index].Type);
+        }
+
+        /// <summary>
+        /// Whether two types differ in the shape of a nullable somewhere inside them (an array's elements, a function's
+        /// parameters, a type argument): values of one cannot be taken for the other, and nothing short of copying
+        /// what they hold makes one from the other.
+        /// </summary>
+        private bool ShapesApart(IrType one, IrType other)
+        {
+            if (one == other)
+                return false;
+            if (Reshapes(one, other))
+                return true;
+            return (one, other) switch
+            {
+                (IR.ArrayType a, IR.ArrayType c) => ShapesApart(a.Element, c.Element),
+                (GcType a, GcType c) => ShapesApart(a.Pointee, c.Pointee),
+                (BoxType a, BoxType c) => ShapesApart(a.Pointee, c.Pointee),
+                (IR.PointerType a, IR.PointerType c) => ShapesApart(a.Pointee, c.Pointee),
+                (IR.ReferenceType a, IR.ReferenceType c) => ShapesApart(a.Pointee, c.Pointee),
+                (OptionalType a, OptionalType c) => ShapesApart(a.Inner, c.Inner),
+                (FixedArrayType a, FixedArrayType c) => ShapesApart(a.Element, c.Element),
+                (FunctionType a, FunctionType c) => a.Parameters.Length == c.Parameters.Length
+                    && (ShapesApart(a.Result, c.Result) || a.Parameters.Zip(c.Parameters).Any(p => ShapesApart(p.First, p.Second))),
+                (StructType a, StructType c) => a.Id == c.Id && a.Arguments.Length == c.Arguments.Length
+                    && a.Arguments.Zip(c.Arguments).Any(p => ShapesApart(p.First, p.Second)),
+                _ => false,
+            };
+        }
+
+        private static string ApartMessage(string what) =>
+            $"{what} holds a nullable of a type parameter inside another type (`T?[]`, `List<T?>`, `func<T?>`), and the type given for it here is a class: " +
+            "the two keep their nulls differently, and this is not lowered yet. Constrain the parameter (`T : class`), or pass the `T?` values one by one";
+
+        /// <summary>A place read as the value its expression is (see <see cref="FieldShape"/>).</summary>
+        private Operand Read(Place place, H.Expr e) =>
+            FieldShape(place, e) is { } held ? Reshaped(Operand.Copy(place), held, Lower(e.Type)) : Copied(place, e.Type);
+
+        /// <summary>The arguments of a call as the callee takes them (see <see cref="Reshapes"/>).</summary>
+        private List<Operand> Given(List<Operand> operands, IReadOnlyList<H.Expr> arguments, IrType[] wanted)
+        {
+            for (int i = 0; i < operands.Count && i < wanted.Length && i < arguments.Count; i++)
+            {
+                var written = Lower(arguments[i].Type);
+                if (written == wanted[i])
+                    continue;
+                if (Reshapes(written, wanted[i]))
+                    operands[i] = Reshaped(operands[i], written, wanted[i]);
+                else if (ShapesApart(written, wanted[i]))
+                    throw new LoweringException(ApartMessage($"argument {i + 1} of the call"));
+            }
+            return operands;
+        }
+
         private void Call(H.CallExpr call, Place target)
+        {
+            // A result the callee gives in its own shape of a nullable is made the caller's.
+            if (call.Method.IsDefinition && !lowerer.Types[call.Method.Type].IsInterface
+                && lowerer.PlanOf.TryGetValue((call.Method.Type, call.Method.Member), out var known) && call.TypeArguments.Length == known.Generics.Length)
+            {
+                var gives = known.Result.Substitute([.. call.TypeArguments.Select(Lower)]);
+                var takes = Lower(call.Type);
+                if (gives != takes && !Reshapes(gives, takes) && ShapesApart(gives, takes))
+                    throw new LoweringException(ApartMessage($"the result of `{known.Name}`"));
+                if (Reshapes(gives, takes))
+                {
+                    int given = Temp(gives);
+                    CallAs(call, new Place(given));
+                    b.Assign(target, Reshaped(FieldCopied(gives) ? Operand.Move(given) : Operand.Copy(given), gives, takes));
+                    return;
+                }
+            }
+            CallAs(call, target);
+        }
+
+        private void CallAs(H.CallExpr call, Place target)
         {
             if (!call.Method.IsDefinition)
                 throw Unsupported("methods of other assemblies");
@@ -2616,6 +2868,7 @@ namespace Larva.Hir.Lowering
             if (typeArguments.Length != calleePlan.Generics.Length)
                 throw new LoweringException($"calls {callee.Name} with {typeArguments.Length} type arguments instead of {calleePlan.Generics.Length}");
             var classArguments = typeArguments[..info.GenericCount];
+            IrType[] wanted = [.. calleePlan.Parameters.Select(p => p.Substitute(typeArguments))];
             var arguments = new List<Operand>();
             (Place Temp, Place Back)? writeBack = null;
             if (!callee.IsStatic)
@@ -2628,6 +2881,7 @@ namespace Larva.Hir.Lowering
                     var evaluated = new List<Operand>();
                     foreach (var argument in call.Arguments)
                         evaluated.Add(Settled(argument));
+                    Given(evaluated, call.Arguments, wanted);
                     arguments.Add(StructReceiver(call.Receiver, out writeBack));
                     arguments.AddRange(evaluated);
                     Emit(lowerer.MethodFunctions[call.Method], typeArguments, arguments, target);
@@ -2654,18 +2908,18 @@ namespace Larva.Hir.Lowering
                             int converted = Temp(direct.This);
                             b.Assign(converted, Convert(Operand.Copy(handle), thisType, direct.This));
                             var directArguments = new List<Operand> { Operand.Copy(converted) };
-                            directArguments.AddRange(Operands(call.Arguments));
+                            directArguments.AddRange(Given(Operands(call.Arguments), call.Arguments, wanted));
                             Emit(direct.Function, direct.TypeArguments, directArguments, target);
                             return;
                         }
-                        arguments.AddRange(Operands(call.Arguments));
+                        arguments.AddRange(Given(Operands(call.Arguments), call.Arguments, wanted));
                         VirtualCall(info, m, classArguments, handle, arguments, target);
                         return;
                     }
                     arguments.Add(Operand.Copy(handle));
                 }
             }
-            arguments.AddRange(Operands(call.Arguments));
+            arguments.AddRange(Given(Operands(call.Arguments), call.Arguments, wanted));
             Emit(lowerer.MethodFunctions[call.Method], typeArguments, arguments, target);
             if (writeBack is { } back)
                 b.Assign(back.Back, Copied(back.Temp, call.Receiver!.Type));
@@ -2686,7 +2940,7 @@ namespace Larva.Hir.Lowering
                 return null;
             // The whole program is known: no class below the receiver's runs another implementation in this slot. (Not
             // for the root class: lowering makes classes of its own below it, boxes of values.)
-            if (!final && !(lowerer.Options.ClosedWorld && receiver.Base >= 0 && !receiver.SlotVaries[info.MethodSlot[method]]))
+            if (!final && !(lowerer.Options.ClosedWorld && !lowerer.Options.OpenWorld && receiver.Base >= 0 && !receiver.SlotVaries[info.MethodSlot[method]]))
                 return null;
             var (type, implementation) = receiver.Slots[info.MethodSlot[method]];
             if (implementation < 0 || lowerer.Types[type].Definition.Methods[implementation].Flags.HasFlag(H.MethodFlags.Abstract))
@@ -2993,6 +3247,15 @@ namespace Larva.Hir.Lowering
                 At(next);
                 return;
             }
+            if (n.Type is H.NullableType { Inner: var made } && type is not StructType { Arguments.Length: 0 })
+            {
+                // A new object or value where its nullable goes (a constant of `str?`): made, then held by the nullable.
+                var inner = Lower(made);
+                int value = Temp(inner);
+                New(n with { Type = made }, new Place(value), inner);
+                b.Assign(target, Convert(FieldCopied(inner) ? Operand.Move(value) : Operand.Copy(value), inner, type));
+                return;
+            }
             if (n.Type is not H.NamedType { Type.IsDefinition: true } named)
                 throw Unsupported("new of this type");
             var info = lowerer.Types[named.Type.Index];
@@ -3028,7 +3291,7 @@ namespace Larva.Hir.Lowering
                 if (n.Constructor is { } constructor)
                 {
                     var arguments = new List<Operand> { Operand.Copy(handle) };
-                    arguments.AddRange(Operands(n.Arguments));
+                    arguments.AddRange(Given(Operands(n.Arguments), n.Arguments, [.. lowerer.PlanOf[(constructor.Type, constructor.Member)].Parameters.Select(p => p.Substitute(typeArguments))]));
                     Emit(lowerer.MethodFunctions[constructor], typeArguments, arguments, new Place(Temp(IrType.Unit)));
                 }
                 foreach (var init in n.Initializers)
@@ -3046,7 +3309,7 @@ namespace Larva.Hir.Lowering
                     int reference = Temp(IrType.RefMut(structType));
                     b.Assign(reference, Rvalue.RefMut(value));
                     var arguments = new List<Operand> { Operand.Move(reference) };
-                    arguments.AddRange(Operands(n.Arguments));
+                    arguments.AddRange(Given(Operands(n.Arguments), n.Arguments, [.. lowerer.PlanOf[(constructor.Type, constructor.Member)].Parameters.Select(p => p.Substitute(typeArguments))]));
                     Emit(lowerer.MethodFunctions[constructor], typeArguments, arguments, new Place(Temp(IrType.Unit)));
                 }
                 foreach (var init in n.Initializers)

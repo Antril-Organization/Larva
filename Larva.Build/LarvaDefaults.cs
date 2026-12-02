@@ -5,7 +5,7 @@ namespace Larva.Build
 {
     /// <summary>
     /// The BUILD settings this machine uses where a project says nothing (and for builds without a project), kept in a
-    /// small JSON file: <c>LARVA_CONFIG</c>, else <c>%APPDATA%/Larva/defaults.json</c> (<c>~/.config/larva/defaults.json</c>
+    /// small JSON file: <c>LARVA_CONFIG</c>, else <c>%APPDATA%/larva/defaults.json</c> (<c>~/.config/larva/defaults.json</c>
     /// elsewhere). <c>larva config</c> reads and writes it; <c>larva new</c> writes the values into the project it makes.
     /// Without the file, the built-in defaults apply: the borrow checker is off.
     /// </summary>
@@ -67,10 +67,7 @@ namespace Larva.Build
             {
                 if (Environment.GetEnvironmentVariable("LARVA_CONFIG") is { Length: > 0 } given)
                     return Path.GetFullPath(given);
-                string root = OperatingSystem.IsWindows()
-                    ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
-                    : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } xdg ? xdg : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
-                return Path.Combine(root, OperatingSystem.IsWindows() ? "Larva" : "larva", "defaults.json");
+                return Path.Combine(LarvaFolders.Settings, "defaults.json");
             }
         }
 

@@ -47,7 +47,7 @@ namespace Larva.IR
             new(10, "args.unit", [IrType.I64, IrType.I64], IrType.I64, "larva_args_unit"),
             new(11, "format.f64", [IrType.F64], IrType.I64, "larva_format_f64"),
             new(12, "format.unit", [IrType.I64], IrType.I64, "larva_format_unit"),
-            // The collector (System.GC): ask for a collection at the next safepoint, and what it has done.
+            // The collector (System.Runtime.GC): ask for a collection at the next safepoint, and what it has done.
             new(13, "gc.request", [], IrType.Unit, "larva_gc_request"),
             new(14, "gc.collections", [], IrType.I64, "larva_gc_collections"),
             new(15, "gc.objects", [], IrType.I64, "larva_gc_objects"),
@@ -74,7 +74,7 @@ namespace Larva.IR
             new(31, "process.run", [Str], IrType.I64, "larva_process_run"),
             // Text to a float, correctly rounded (the library checks the syntax first): its bits.
             new(32, "parse.f64", [Str], IrType.I64, "larva_parse_f64"),
-            // The program's own collector (System.GC.Install, `gc: custom`): the addresses of its allocate(u64 size) : u8*,
+            // The program's own collector (System.Runtime.GC.Install, `gc: custom`): the addresses of its allocate(u64 size) : u8*,
             // release(u8* block) and poll(i64 allocated, i64 live) : i32 functions, all 0 to put the runtime's back. The
             // interpreter and WebAssembly keep their own heaps and ignore it.
             new(33, "gc.custom", [IrType.U64, IrType.U64, IrType.U64], IrType.Unit, "larva_gc_custom"),
@@ -190,6 +190,16 @@ namespace Larva.IR
             // again), runtime.callin after.
             new(106, "runtime.callout", [], IrType.Unit, "larva_runtime_callout"),
             new(107, "runtime.callin", [], IrType.Unit, "larva_runtime_callin"),
+            // Code loaded at run time (Assembly.Load of a plugin built for this program's runtime, native only). class.is:
+            // whether loaded class `id` (an id the runtime gave, past the program's) is in [low, high), going up its bases.
+            // ids.publish: the program's ids, as text lines `kind id name` (kind 0 type, 1 class, 2 class end), for plugins
+            // to share. ids.resolve: a plugin's ids by its manifest (lines `slot kind name`, a class's base after `|`), the ids the
+            // program gave, or new ones for what only the plugin has. plugin.load: loads the plugin at a path (UTF-8): 0, or
+            // what failed (1 not loadable, 2 not a plugin, 3 built for another runtime, 4 its start failed); ids.resolve gives 3 too.
+            new(108, "class.is", [IrType.I32, IrType.I32, IrType.I32], IrType.I64, "larva_class_is"),
+            new(109, "ids.publish", [Bytes], IrType.Unit, "larva_ids_publish"),
+            new(110, "ids.resolve", [Bytes, new ReferenceType(new ArrayType(IrType.I32), Mutable: true)], IrType.I64, "larva_ids_resolve"),
+            new(111, "plugin.load", [Bytes], IrType.I64, "larva_plugin_load"),
         ];
 
         private static readonly Dictionary<string, Info> byName = All.ToDictionary(i => i.Name);

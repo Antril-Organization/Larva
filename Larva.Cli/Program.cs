@@ -23,6 +23,9 @@ const string Usage = """
            larva hive <key|pack|publish|install|add|restore|verify|info|list|trust> ...   packages (larva hive: the list)
            larva tool <install|uninstall|update|restore|list|run> ...   tools from Hive (larva tool: the list); run as larva <command>
            larva queen read <file.queen>                       the file checked against its profile, as JSON (its values with the defaults, its problems)
+           larva queen new <profile> [file.queen]              a new queen file of a profile: its chunks and keys, with their defaults
+           larva queen pack <file.queen> [-o f.qbin] [--self]  the file in binary (.qbin: by its profile's numbers, bytes as they are)
+           larva queen unpack <file.qbin> [-o file.queen]      a binary queen file as text
            larva bind <lib.dll|lib.so> <api.bind> [-o <Name.dll>] [--source Name.ext] [--core <dir>]   (--list <lib>: its exports)
            larva polyglot names <Lib.dll> [--lang c,csharp,python,java,typescript] [<filter>]   a library's names in other languages
            larva polyglot build [<Lib.dll>|<project.queen>] --lang c,csharp [-o <folder>]   the library for C and C# (a folder each)

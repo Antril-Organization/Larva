@@ -13,6 +13,7 @@ const os = require('os');
 const { execFile } = require('child_process');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 const { buildSteps, bindOptions, bindStep, bindProfileStep } = require('./commands');
+const profiles = require('./profiles');
 
 /** The oldest larva this extension works with (`larva --version`). */
 const MINIMUM_LARVA = '0.8.0';
@@ -76,9 +77,9 @@ function onPath(exe) {
 function installedLarva(exe) {
   switch (process.platform) {
     case 'win32':
-      return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Larva', exe);
+      return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'larva', exe);
     case 'darwin':
-      return path.join(os.homedir(), 'Library', 'Application Support', 'Larva', exe);
+      return path.join(os.homedir(), 'Library', 'Application Support', 'larva', exe);
     default:
       return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'larva', exe);
   }
@@ -455,7 +456,7 @@ async function bindProfile(context) {
 }
 
 async function showType() {
-  // A library type decompiled (System.List, StringBuilder…) into the language picked, opened read-only.
+  // A library type decompiled (System.Collections.List, StringBuilder…) into the language picked, opened read-only.
   if (!client) {
     return;
   }
@@ -463,7 +464,7 @@ async function showType() {
   if (!language) {
     return;
   }
-  const name = await vscode.window.showInputBox({ prompt: 'Type to show (System.List, StringBuilder…)' });
+  const name = await vscode.window.showInputBox({ prompt: 'Type to show (System.Collections.List, StringBuilder…)' });
   if (!name) {
     return;
   }
@@ -498,6 +499,8 @@ function activate(context) {
     vscode.commands.registerCommand('larva.bindProfile', () => bindProfile(context)),
     vscode.commands.registerCommand('larva.showType', () => showType()),
     vscode.commands.registerCommand('larva.restartServer', () => restartClient(context)),
+    // Queen profiles: the view, a repository's new profile, the profile of the queen file open.
+    ...profiles.register(vscode, () => client),
     { dispose: () => (client ? client.stop() : undefined) }
   );
   // What other extensions can ask (vscode.extensions.getExtension('larva.larva').exports).

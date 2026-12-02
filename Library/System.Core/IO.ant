@@ -3,6 +3,7 @@
 // BinaryIO.ant. Text in files is UTF-8.
 
 import System.Text;
+import System.Collections;
 
 into namespace System.IO
 {

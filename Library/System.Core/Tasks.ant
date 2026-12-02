@@ -2,6 +2,7 @@
 // work on the thread pool, and its tasks finish there (what waits for them runs on the scheduler's thread).
 
 import System.Threading;
+import System.Collections;
 
 into namespace System.Threading.Tasks
 {

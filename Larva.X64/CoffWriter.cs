@@ -115,7 +115,9 @@ namespace Larva.X64
             for (int d = 0; d < program.Data.Count; d++)
             {
                 symbolIndex[program.Data[d].Name] = symbols.Count;
-                symbols.Add(SymbolRecord(program.Data[d].Name, (uint)dataOffsetsInRdata[d], (short)(dataSection[d] + 1), 0, Static, 0, strings));
+                // A shared static's slot is exported (GlobalDef.Shared); the rest of the data is the object's own.
+                byte storage = program.Data[d].Name.StartsWith("larva.shared.", StringComparison.Ordinal) ? External : Static;
+                symbols.Add(SymbolRecord(program.Data[d].Name, (uint)dataOffsetsInRdata[d], (short)(dataSection[d] + 1), 0, storage, 0, strings));
             }
             foreach (var external in program.Externals)
             {

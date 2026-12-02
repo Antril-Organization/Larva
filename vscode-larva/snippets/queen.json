@@ -1,0 +1,17 @@
+{
+  "Queen file": {
+    "prefix": "queen",
+    "description": "A queen file's header and its first chunk (its profile, the file's name, says what goes in it).",
+    "body": ["queen 1.0;", "", "chunk ${1:NAME}:", "   $0"]
+  },
+  "Project": {
+    "prefix": "project",
+    "description": "A project.queen: what the project is, how it is compiled.",
+    "body": ["queen 1.0;", "", "chunk PROJ:", "   name: ${1:App},", "   type: ${2|exe,library,tool|},", "   version: v${3:1.0}", "", "chunk BUILD:", "   gc: ${4|default,refcount,manual,arena,custom|},", "   backend: ${5|llvm,x64,vm|}", "$0"]
+  },
+  "Chunk": {
+    "prefix": "chunk",
+    "description": "A chunk (completion lists the profile's chunks and keys).",
+    "body": ["chunk ${1:NAME}:", "   ${2:key}: ${3:value}"]
+  }
+}

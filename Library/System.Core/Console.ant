@@ -1,6 +1,7 @@
 // The program's text output (the runtime's standard output), and the console's input, output and error as streams.
 
 import System.IO;
+import System.Text;
 
 into namespace System
 {
@@ -89,13 +90,14 @@ into namespace System
 			Write(f256 value) { PrintUtf8(value.ToString().Units()); }
 			Write(bool value) { PrintBool(value); }
 
-			/// Any object or boxed value: its text when it has one of its own (IToString), else its class's.
-			Write(any value)
+			/// Any object or boxed value: its text when it has one of its own (IToString), else its class's. A value that
+			/// may be null (`i32?`, `Node?`) is written the same way, and as nothing when it is null.
+			Write(any? value)
 			{
 				if (value is IToString own)
 					PrintUtf8(own.ToString().Units());
-				else
-					PrintUtf8(value.ToString().Units());
+				else if (value is any held)
+					PrintUtf8(held.ToString().Units());
 			}
 
 			/// The next line of the standard input (without its line break), or null at its end.
@@ -137,7 +139,7 @@ into namespace System
 			WriteLine(f256 value) { PrintUtf8(value.ToString().Units()); PrintLine(); }
 			WriteLine(bool value) { PrintBool(value); PrintLine(); }
 
-			WriteLine(any value)
+			WriteLine(any? value)
 			{
 				Write(value);
 				PrintLine();

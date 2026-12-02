@@ -426,7 +426,7 @@ namespace Larva.Runtime.Vm
                         LiteralOp.True => Value.FromBool(true),
                         LiteralOp.False => Value.FromBool(false),
                         LiteralOp.Data => StaticArray(a0),
-                        LiteralOp.Global => Heap.Read(il.Globals[a0].Type, GlobalAddress(a0)),
+                        LiteralOp.Global => GlobalAddress(a0) is var place ? Heap.Read(il.Globals[a0].Type, place) : default,
                         LiteralOp.Zero => Heap.DecodeBytes(frame.Resolve(a0), new byte[Heap.LayoutOf(frame.Resolve(a0)).Size]),
                         _ => Constant(il.Constants[a0]),
                     });
@@ -712,6 +712,14 @@ namespace Larva.Runtime.Vm
                     return max;
                 if (double.IsNegativeInfinity(d))
                     return min;
+            }
+            else
+            {
+                var format = Numbers.FormatOf(value.Type!);
+                if (SoftFloat.IsNaN(value.Int, format))
+                    return BigInteger.Zero;
+                if (SoftFloat.IsInfinity(value.Int, format))
+                    return SoftFloat.IsNegative(value.Int, format) ? min : max;
             }
             var truncated = Heap.AsInteger(value);
             return truncated > max ? max : truncated < min ? min : truncated;

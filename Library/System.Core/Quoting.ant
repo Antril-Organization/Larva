@@ -3,7 +3,10 @@
 // values of what it uses from around it (each sub-expression that does not name its parameters: a capture), and a number
 // for the place it was written. The tree is made once per place and kept; the captures are evaluated at each call.
 
-into namespace System
+import System.Collections;
+import System.Text;
+
+into namespace System.Runtime.Quoting
 {
 	/// What a node of a quoted function's body is.
 	public enum QuoteKind

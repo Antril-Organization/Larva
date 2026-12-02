@@ -1,7 +1,7 @@
 // A map from keys to values by hash (open addressing, linear probing): Set, Get, `map[key]`, TryGet, ContainsKey, Remove,
 // and `loop (KeyValuePair<K, V> pair in map)`. Keys are IHashable: equal keys (Equals) have the same Hash().
 
-into namespace System
+into namespace System.Collections
 {
 	public value KeyValuePair<K, V>
 	{

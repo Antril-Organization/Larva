@@ -288,6 +288,34 @@ public sealed class HiveTests(HiveTests.HiveFixture hive) : CheckedTest, IClassF
         Check("an exe or a project without a version is not packed", Throws(() => HivePacker.Pack(project, library, packed, null, null), "packages are libraries"));
     }
 
+    /// <summary>A `type: profile` project packs its profiles only (no code); its package.queen says so; a built-in name is refused.</summary>
+    [Fact]
+    public void A_profile_project_packs_its_profiles()
+    {
+        string root = TestEnvironment.TempFolder("hive-profiles");
+        string shop = Path.Combine(root, "Shop");
+        Directory.CreateDirectory(Path.Combine(shop, "profiles", "shop"));
+        Directory.CreateDirectory(Path.Combine(shop, "examples"));
+        File.WriteAllText(Path.Combine(shop, "project.queen"), "queen 1.0;\nchunk PROJ:\n   name: Shop,\n   type: profile,\n   version: v1.0,\n   author: Tester\n");
+        File.WriteAllText(Path.Combine(shop, "profiles", "shop", "template.tqueen"), "tqueen 1.0;\nprofile shop: \"x\"\nchunk SHOP:\n   size: INT\n");
+        File.WriteAllText(Path.Combine(shop, "examples", "shop.queen"), "queen 1.0;\nchunk SHOP:\n   size: 2\n");
+        var diagnostics = new List<QueenDiagnostic>();
+        var project = QueenProject.Load(Path.Combine(shop, "project.queen"), null, diagnostics)!;
+        Check("a profile project loads", project is { Kind: ProjectKind.Profile, Sources.Count: 0 }, string.Join("; ", diagnostics));
+        string packed = Path.Combine(root, "Shop.hive");
+        var manifest = HivePacker.Pack(project, Path.Combine(shop, "bin"), packed, null, null);
+        var files = manifest.Files.Select(f => f.Path).ToHashSet();
+        Check("it packs its profiles and its project, nothing else", files.SetEquals(["profiles/shop/template.tqueen", HivePacker.ProjectFile]), string.Join(", ", files));
+        var unpacked = Path.Combine(root, "shop-unpacked");
+        HiveArchive.Extract(HiveArchive.Open(File.ReadAllBytes(packed), null, false), unpacked);
+        var described = QueenProject.Load(Path.Combine(unpacked, HivePacker.ProjectFile), null, diagnostics = []);
+        Check("its package.queen is a profile project", described is { Kind: ProjectKind.Profile }, string.Join("; ", diagnostics));
+
+        Directory.CreateDirectory(Path.Combine(shop, "profiles", "project"));
+        File.WriteAllText(Path.Combine(shop, "profiles", "project", "template.tqueen"), "tqueen 1.0;\nprofile project: \"x\"\n");
+        Check("a profile of larva's own name is not packed", Throws(() => HivePacker.Pack(project, Path.Combine(shop, "bin"), packed, null, null), "larva's own"));
+    }
+
     // ── publishing ──
 
     /// <summary>A project's .queen names where it publishes: the shared token must not follow that address.</summary>

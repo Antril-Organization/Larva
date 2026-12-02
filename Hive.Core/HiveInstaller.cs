@@ -58,8 +58,12 @@ namespace Hive
                     Require(root.Id, root.Version, "the project");
                 foreach (var (id, version) in chosen)
                 {
-                    foreach (var dependency in version.Dependencies)
+                    foreach (var dependency in version.Dependencies ?? [])
+                    {
+                        if (dependency?.Package is null || PackageReference.Parse(dependency.Package) is not { Version: null })
+                            throw new HiveException($"the index of {id} is not valid: {version.Version} needs `{dependency?.Package}`, which is not a package (Author/Name)");
                         Require(dependency.Package, dependency.Version.Length > 0 ? VersionRange.Parse(dependency.Version) : null, $"{id} {version.Version}");
+                    }
                 }
 
                 var next = new Dictionary<string, HiveIndexVersion>(StringComparer.Ordinal);

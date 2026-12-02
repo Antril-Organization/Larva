@@ -341,10 +341,13 @@ namespace Larva.IR.Lowering
 
                     case BinaryRvalue binary:
                         LoadOperand(binary.Left);
-                        // A shift wraps its amount at the operand's width: a constant left operand needs its type
-                        // (ldc is untyped and would shift at 64 bits).
-                        if (binary.Op is BinaryOp.Shl or BinaryOp.Shr && binary.Left is ConstOperand { Type.IsInteger: true, Type.BitWidth: <= 64 } shifted)
-                            Emit(new Operation(OpCode.Convert, ConvertOp.Conv, tokens.Type(shifted.Type)));
+                        // ldc is untyped, and an operation takes its type from an operand: a constant left operand is
+                        // given its type when the right one gives none (another constant) or for a shift, which wraps its
+                        // amount at the operand's width. Else `65528u16 ^ 47402u16` would be an untyped 64-bit value,
+                        // and a shift of it would wrap its amount at 64 bits.
+                        if ((binary.Op is BinaryOp.Shl or BinaryOp.Shr || binary.Right is ConstOperand)
+                            && binary.Left is ConstOperand { Type.IsInteger: true, Type.BitWidth: <= 64 } constant)
+                            Emit(new Operation(OpCode.Convert, ConvertOp.Conv, tokens.Type(constant.Type)));
                         LoadOperand(binary.Right);
                         EmitBinary(binary.Op, function.TypeOf(binary.Left, module));
                         break;
@@ -352,6 +355,9 @@ namespace Larva.IR.Lowering
                     case UnaryRvalue unary:
                         LoadOperand(unary.Operand);
                         var type = function.TypeOf(unary.Operand, module);
+                        // `~17u32` on an untyped ldc would be a 64-bit complement.
+                        if (unary.Operand is ConstOperand { Type.IsInteger: true, Type.BitWidth: <= 64 })
+                            Emit(new Operation(OpCode.Convert, ConvertOp.Conv, tokens.Type(type)));
                         if (unary.Op == UnaryOp.Neg)
                             Emit(type.IsFloat ? new Operation(OpCode.Float, FloatOp.Neg) : new Operation(OpCode.Alu, AluOp.Neg));
                         else if (type == IrType.Bool)
@@ -547,7 +553,13 @@ namespace Larva.IR.Lowering
                             foreach (var typeArgument in call.TypeArguments)
                                 EmitWitness(typeArgument);
                             foreach (var argument in call.Arguments)
-                                LoadOperand(argument);
+                            {
+                                // A unit written as a constant is an argument like one read from a local: the callee takes it.
+                                if (argument is ConstOperand { Type.IsUnit: true })
+                                    Emit(new Operation(OpCode.Literal, LiteralOp.Zero, tokens.Type(IrType.Unit)));
+                                else
+                                    LoadOperand(argument);
+                            }
                             if (call.Callee is { } target)
                                 LoadOperand(target);
                             var callOp = call.Callee is not null
@@ -580,8 +592,10 @@ namespace Larva.IR.Lowering
 
                     case ThrowTerminator @throw:
                         LoadOperand(@throw.Value);
-                        if (@throw.Value is ConstOperand { Type: var thrownType } && !thrownType.IsUnit && thrownType != IrType.Bool)
-                            Emit(new Operation(OpCode.Convert, ConvertOp.Conv, tokens.Type(thrownType))); // give the literal its type
+                        // A number thrown carries its type (a handler catches by it): a literal has none of its own, and
+                        // a local that only ever held one is read as that literal once the code is tightened.
+                        if (function.TypeOf(@throw.Value, module) is PrimitiveType { IsUnit: false } thrownType && thrownType != IrType.Bool)
+                            Emit(new Operation(OpCode.Convert, ConvertOp.Conv, tokens.Type(thrownType)));
                         RegisterUnwinding(operations.Count, @throw, states);
                         Emit(new Operation(OpCode.Exception, ExceptionOp.Throw));
                         break;
@@ -762,7 +776,7 @@ namespace Larva.IR.Lowering
             /// </summary>
             private bool Transfers(Operand operand, Location at)
             {
-                if (!Has(GcCapabilities.RefCounting))
+                if (!Has(GcCapabilities.RefCounting) || OnlyLooks(at))
                     return false;
                 var place = operand switch
                 {
@@ -776,6 +790,14 @@ namespace Larva.IR.Lowering
                     && Occurrences(place.Local, at) == 1
                     && !liveness.LiveAfter(at).Contains(place.Local);
             }
+
+            /// <summary>
+            /// Whether what is at <paramref name="at"/> reads its operands without keeping them (`a == b` on handles gives a
+            /// bool): no handle gains an owner there, so none is retained and none hands its reference over.
+            /// </summary>
+            private bool OnlyLooks(Location at) =>
+                at.Block < function.Blocks.Length && at.Index < function.Blocks[at.Block].Statements.Length
+                && function.Blocks[at.Block].Statements[at.Index] is AssignStatement { Value: BinaryRvalue };
 
             /// <summary>How many times <paramref name="local"/> is read by the statement or terminator at <paramref name="at"/>.</summary>
             private int Occurrences(int local, Location at)
@@ -910,7 +932,7 @@ namespace Larva.IR.Lowering
                     case CopyOperand or MoveOperand:
                         var place = operand is CopyOperand copy ? copy.Place : ((MoveOperand)operand).Place;
                         LoadPlace(place);
-                        if (Has(GcCapabilities.RefCounting) && function.TypeOf(place, module).Unoptional() is GcType && !Transfers(operand, current))
+                        if (Has(GcCapabilities.RefCounting) && function.TypeOf(place, module).Unoptional() is GcType && !Transfers(operand, current) && !OnlyLooks(current))
                             Emit(new Operation(OpCode.Gc, GcOp.Retain));
                         break;
                     case ConstOperand { Type.IsUnit: true }:
@@ -927,7 +949,8 @@ namespace Larva.IR.Lowering
             }
 
             /// <summary>
-            /// Up to 64 bits: <c>ldc</c> with the two's-complement pattern (+ <c>conv.bitcast</c> for floats).
+            /// Up to 64 bits: <c>ldc</c> with the two's-complement pattern (+ <c>conv.bitcast</c> for floats, <c>conv.to</c>
+            /// for unsigned ones from 2^63).
             /// Wider integers whose value fits 64 bits: <c>ldc</c> + <c>conv.to</c>. Anything else: constant pool.
             /// </summary>
             private void LoadConstant(ConstOperand constant)
@@ -935,9 +958,14 @@ namespace Larva.IR.Lowering
                 int width = constant.Type.BitWidth!.Value;
                 if (width <= 64)
                 {
-                    Emit(new Operation(OpCode.Const, ToInt64(constant.Bits)));
+                    long bits = ToInt64(constant.Bits);
+                    Emit(new Operation(OpCode.Const, bits));
                     if (constant.Type.IsFloat)
                         Emit(new Operation(OpCode.Convert, ConvertOp.BitCast, tokens.Type(constant.Type)));
+                    // `ldc` is untyped, its value the signed long: an unsigned one from 2^63 (a u64, a uptr) is made its
+                    // type, or division, shifts right and comparisons would read it as negative.
+                    else if (bits < 0 && !constant.Type.IsSigned)
+                        Emit(new Operation(OpCode.Convert, ConvertOp.Conv, tokens.Type(constant.Type)));
                 }
                 else if (constant.Type.IsInteger && constant.FitsInt64)
                 {

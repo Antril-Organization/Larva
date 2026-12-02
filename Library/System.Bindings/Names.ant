@@ -1,6 +1,8 @@
 // What a binding profile shapes C names with: prefixes taken off, words recased, patterns matched.
 
 import System;
+import System.Collections;
+import System.Text;
 
 into namespace System.Bindings
 {

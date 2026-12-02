@@ -6,6 +6,8 @@
 // kept until something it read changes (then it is stale, and whoever read it is notified); it is computed again only
 // when it is read next. Each run of an effect starts from no dependencies: a Source it stops reading stops running it.
 
+import System.Collections;
+
 into namespace System.Reactive
 {
 	/// What effects depend on: tracked when read inside one, notifying its observers when written.

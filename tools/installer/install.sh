@@ -4,10 +4,10 @@
 #   ./install.sh [--prefix <folder>] [--no-path] [--no-hive] [--no-types]
 #   ./install.sh --uninstall [--prefix <folder>]
 #
-# Copies larva into <folder> (Linux: ~/.local/share/larva, macOS: ~/Library/Application Support/Larva), puts a `larva`
+# Copies larva into <folder> (Linux: ~/.local/share/larva, macOS: ~/Library/Application Support/larva), puts a `larva`
 # command in ~/.local/bin (and that folder on the PATH of new shells unless --no-path), makes
 # https://www.antril.org/hive-api larva's default package registry (not with --no-hive), and shows larva's files
-# (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .hive and each language's source files) with their icons (not with --no-types).
+# (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .qbin, .hive and each language's source files) with their icons (not with --no-types).
 # The copy in <folder> (install.sh --uninstall) takes all of it back, and nothing else.
 set -eu
 
@@ -15,7 +15,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 system=$(uname -s)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 case "$system" in
-    Darwin) prefix="$HOME/Library/Application Support/Larva" ;;
+    Darwin) prefix="$HOME/Library/Application Support/larva" ;;
     *) prefix="$data/larva" ;;
 esac
 bin="$HOME/.local/bin"
@@ -69,10 +69,11 @@ file_types() {
         lvo object "Larva object file" "$prefix/icons/file-lvo" \
         lvm module "Larva module" "$prefix/icons/file-lvm" \
         bind binding "Larva binding description" "$prefix/icons/file-bind" \
-        queen project "Larva project" "$prefix/icons/file-queen" \
-        tqueen profile "Larva queen profile" "$prefix/icons/file-queen" \
+        queen project "Queen file" "$prefix/icons/file-queen" \
+        tqueen profile "Queen profile template" "$prefix/icons/file-tqueen" \
+        qbin queen-binary "Binary queen file" "$prefix/icons/file-qbin" \
         hive package "Hive package" "$prefix/icons/file-hive"
-    for manifest in "$prefix"/Languages/*/language.json; do
+    for manifest in "$prefix"/languages/*/language.json; do
         [ -f "$manifest" ] || continue
         pack=$(dirname "$manifest")
         id=$(manifest_value "$manifest" id)

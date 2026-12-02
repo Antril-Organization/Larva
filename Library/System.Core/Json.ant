@@ -3,6 +3,8 @@
 // writing one is a FormatError). Text is UTF-8 in and out; `\uXXXX` escapes (surrogate pairs included) become the
 // character's bytes, a lone surrogate U+FFFD. Nesting is limited to JsonReader.MaxDepth (256).
 
+import System.Collections;
+
 into namespace System.Text
 {
 	public enum JsonKind { Null, Bool, Number, String, Array, Object }

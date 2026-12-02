@@ -14,11 +14,15 @@ internal static class Installer
     public const string Product = "Larva";
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Larva";
 
+    /// <summary>The uninstaller's name in the installed folder (this same program: opened by that name, it uninstalls).</summary>
+    public const string UninstallerName = "uninstall";
+
     public static string Version =>
         typeof(Installer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
 
+    /// <summary>Every folder larva makes is named in lower case: <c>%LOCALAPPDATA%\Programs\larva</c>.</summary>
     public static string DefaultFolder =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Product);
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "larva");
 
     public static Stream? Payload() => typeof(Installer).Assembly.GetManifestResourceStream("payload.zip");
 
@@ -36,7 +40,10 @@ internal static class Installer
     public static string? InstalledFolder()
     {
         using var key = Registry.CurrentUser.OpenSubKey(UninstallKey);
-        return key?.GetValue("InstallLocation") as string;
+        // An older Larva's `Programs\Larva` is the default folder, now in lower case (installing renames it).
+        return key?.GetValue("InstallLocation") is string folder && string.Equals(Path.TrimEndingDirectorySeparator(folder), DefaultFolder, StringComparison.OrdinalIgnoreCase)
+            ? DefaultFolder
+            : key?.GetValue("InstallLocation") as string;
     }
 
     /// <summary>The version installed now (Settings > Apps knows), or null.</summary>
@@ -100,14 +107,14 @@ internal static class Installer
     public const string HiveProvider = "https://www.antril.org/hive-api";
 
     /// <summary>
-    /// larva's settings file (as larva finds it: <c>LARVA_CONFIG</c>, else <c>%APPDATA%/Larva/defaults.json</c>) with
+    /// larva's settings file (as larva finds it: <c>LARVA_CONFIG</c>, else <c>%APPDATA%/larva/defaults.json</c>) with
     /// <see cref="HiveProvider"/> among its registries: first, the others it names kept, and the rest of the file kept.
     /// </summary>
     public static void AddHiveProvider()
     {
         string file = Environment.GetEnvironmentVariable("LARVA_CONFIG") is { Length: > 0 } given
             ? Path.GetFullPath(given)
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Larva", "defaults.json");
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "larva", "defaults.json");
         var settings = new System.Text.Json.Nodes.JsonObject();
         try
         {
@@ -118,7 +125,9 @@ internal static class Installer
         {
             // An unreadable file is replaced by one larva can read.
         }
-        var providers = (settings["hive.provider"]?.GetValue<string>() ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        // A value that is no text (a file written by hand) is replaced: larva reads a list of addresses there.
+        string written = settings["hive.provider"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+        var providers = written.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         if (providers.Any(p => p.TrimEnd('/').EndsWith("www.antril.org/hive-api", StringComparison.OrdinalIgnoreCase)))
             return;
         providers.Insert(0, HiveProvider);
@@ -149,7 +158,9 @@ internal static class Installer
             string uninstaller = Path.Combine(folder, "uninstall.exe");
             string inside = Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar;
             using var archive = new ZipArchive(payload, ZipArchiveMode.Read);
-            var entries = archive.Entries.Where(e => !e.FullName.EndsWith('/')).ToList();
+            // Folders are not entries to extract (they are made for their files): `name/`, or `name\` as Windows
+            // PowerShell's Compress-Archive writes them.
+            var entries = archive.Entries.Where(e => !e.FullName.EndsWith('/') && !e.FullName.EndsWith('\\')).ToList();
             // What stands in the way is found before anything is replaced or removed: larva running from the folder,
             // and a file in use that this setup must overwrite or take away (an earlier Larva's).
             var previous = Installed(folder);
@@ -157,6 +168,16 @@ internal static class Installer
                 return new Result(false, null, $"larva is running from {folder}");
             if (InUse(folder, previous.Concat(entries.Select(e => e.FullName)).Append("uninstall.exe"), keep: self) is { } busy)
                 return new Result(false, null, $"{busy} is in use");
+            // Folders in lower case: an older Larva's (`Programs\Larva`, `Languages`, `Templates`) renamed, as Windows
+            // keeps a folder's case when files are written into it; the user's folders too.
+            MatchCase(folder);
+            foreach (string directory in entries.Select(e => Path.GetDirectoryName(e.FullName.Replace('\\', '/')) ?? "").Where(d => d.Length > 0).Distinct())
+            {
+                string so = folder;
+                foreach (string part in directory.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                    MatchCase(so = Path.Combine(so, part));
+            }
+            MatchUserCase();
             var installed = new List<string>();
             long total = Math.Max(1, entries.Sum(e => e.Length)), done = 0;
             foreach (var entry in entries)
@@ -313,11 +334,12 @@ internal static class Installer
             (".lvo", "Larva.Object", "Larva object file", Path.Combine(icons, "file-lvo.ico")),
             (".lvm", "Larva.Module", "Larva module", Path.Combine(icons, "file-lvm.ico")),
             (".bind", "Larva.Binding", "Larva binding description", Path.Combine(icons, "file-bind.ico")),
-            (".queen", "Larva.Project", "Larva project", Path.Combine(icons, "file-queen.ico")),
-            (".tqueen", "Larva.ProfileTemplate", "Larva queen profile", Path.Combine(icons, "file-queen.ico")),
+            (".queen", "Larva.Project", "Queen file", Path.Combine(icons, "file-queen.ico")),
+            (".tqueen", "Larva.ProfileTemplate", "Queen profile template", Path.Combine(icons, "file-tqueen.ico")),
+            (".qbin", "Larva.QueenBinary", "Binary queen file", Path.Combine(icons, "file-qbin.ico")),
             (".hive", "Larva.Package", "Hive package", Path.Combine(icons, "file-hive.ico")),
         };
-        string languages = Path.Combine(folder, "Languages");
+        string languages = Path.Combine(folder, "languages");
         if (!Directory.Exists(languages))
             return types;
         foreach (string manifest in Directory.EnumerateFiles(languages, "language.json", SearchOption.AllDirectories))
@@ -368,6 +390,18 @@ internal static class Installer
             using var key = classes.CreateSubKey(extension, writable: true);
             if (string.IsNullOrEmpty(key.GetValue("") as string))
                 key.SetValue("", name);
+            // A class another program made for the extension and left with no icon (Windows' `ant_auto_file`, when a
+            // file was opened with a program) is what Explorer shows: it shows ours then, and opens as it did.
+            else if (key.GetValue("") is string other && !other.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                using var foreign = classes.CreateSubKey(other, writable: true);
+                using var foreignIcon = foreign.OpenSubKey("DefaultIcon");
+                if (foreignIcon?.GetValue("") is not string { Length: > 0 })
+                {
+                    using var given = foreign.CreateSubKey("DefaultIcon", writable: true);
+                    given.SetValue("", $"\"{icon}\",0");
+                }
+            }
             using var offered = key.CreateSubKey("OpenWithProgids", writable: true);
             offered.SetValue(name, Array.Empty<byte>(), RegistryValueKind.None);
         }
@@ -378,6 +412,19 @@ internal static class Installer
     /// Takes back <see cref="RegisterFileTypes"/>: the classes whose icon is in <paramref name="folder"/>, and their
     /// extensions' references to them (an extension left with nothing is removed).
     /// </summary>
+    /// <summary>The icon <see cref="RegisterFileTypes"/> gave the class <paramref name="name"/> (an icon in the folder <paramref name="inside"/>) removed.</summary>
+    private static void RemoveGivenIcon(RegistryKey classes, string name, string inside)
+    {
+        using var foreign = classes.OpenSubKey(name, writable: true);
+        if (foreign is null)
+            return;
+        bool given;
+        using (var icon = foreign.OpenSubKey("DefaultIcon"))
+            given = icon?.GetValue("") is string value && value.TrimStart('"').StartsWith(inside, StringComparison.OrdinalIgnoreCase);
+        if (given)
+            foreign.DeleteSubKey("DefaultIcon", throwOnMissingSubKey: false);
+    }
+
     public static void UnregisterFileTypes(string folder)
     {
         using var classes = Registry.CurrentUser.OpenSubKey(Classes, writable: true);
@@ -404,6 +451,9 @@ internal static class Installer
                 key.DeleteValue("", throwOnMissingValue: false);
                 changed = true;
             }
+            // The icon given to another program's class (one it had none of) goes too.
+            else if (key.GetValue("") is string other)
+                RemoveGivenIcon(classes, other, inside);
             using (var offered = key.OpenSubKey("OpenWithProgids", writable: true))
             {
                 if (offered is not null)
@@ -423,6 +473,43 @@ internal static class Installer
         foreach (string name in ours)
             classes.DeleteSubKeyTree(name, throwOnMissingSubKey: false);
         Native.AssociationsChanged();
+    }
+
+    /// <summary>
+    /// <paramref name="path"/>'s folder with the case of its name: an existing one whose name differs only in case is
+    /// renamed (through a name of its own, as Windows does not rename to the same name). Best effort: one that cannot be
+    /// renamed now (in use) keeps its name, and larva still finds it.
+    /// </summary>
+    internal static void MatchCase(string path)
+    {
+        try
+        {
+            path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            string? parent = Path.GetDirectoryName(path);
+            if (parent is null || !Directory.Exists(parent))
+                return;
+            string name = Path.GetFileName(path);
+            string? existing = Directory.EnumerateDirectories(parent).Select(Path.GetFileName)
+                .FirstOrDefault(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+            if (existing is null || existing == name)
+                return;
+            string passing = Path.Combine(parent, $"{name}.{Environment.ProcessId}.case");
+            Directory.Move(Path.Combine(parent, existing), passing);
+            Directory.Move(passing, path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>The user's folders an older Larva made (<c>%LOCALAPPDATA%\Larva</c>, its <c>Languages</c> and <c>Templates</c>, <c>%APPDATA%\Larva</c>) in lower case.</summary>
+    private static void MatchUserCase()
+    {
+        string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "larva");
+        MatchCase(data);
+        MatchCase(Path.Combine(data, "languages"));
+        MatchCase(Path.Combine(data, "templates"));
+        MatchCase(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "larva"));
     }
 
     // ── Uninstall ──────────────────────────────────────
@@ -482,17 +569,33 @@ internal static class Installer
                 continue;
             if (!File.Exists(file))
                 continue;
+            if (!Free(file))
+                return file;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="file"/> can be replaced or removed: deleting or overwriting needs what no other open handle
+    /// may share. A file only just written is often held for a moment (an antivirus scanning it, the search indexer):
+    /// asked again for a few seconds before it counts as in use.
+    /// </summary>
+    private static bool Free(string file)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
             try
             {
-                // Deleting or overwriting needs what no other open handle may share.
                 using var _ = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                return true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                return file;
+                if (attempt >= 20)
+                    return false;
+                Thread.Sleep(250);
             }
         }
-        return null;
     }
 
     /// <summary>
@@ -548,9 +651,9 @@ internal static class Installer
             // leaves a Larva that still works.
             var files = Installed(folder);
             if (RunningFrom(folder) > 0)
-                return $"larva is running from {folder}";
+                return $"larva is running from {folder}: close what uses it (an editor with the Larva extension runs `larva lsp`; a build, a `larva run`) and uninstall again";
             if (InUse(folder, files, keep: self) is { } busy)
-                return $"{busy} is in use";
+                return $"{busy} is in use by another program: close it and uninstall again";
             RemoveFiles(folder, files, keep: self);
             string manifest = Path.Combine(folder, ManifestName);
             if (File.Exists(manifest))

@@ -33,7 +33,8 @@ namespace Hive
         public static HiveManifest Pack(QueenProject project, string compiled, string output, string? gc, string? privatePem)
         {
             if (project.Kind == ProjectKind.Exe)
-                throw new HiveException($"{project.Name} is `type: exe`: packages are libraries or tools (`type: tool`)");
+                throw new HiveException($"{project.Name} is `type: exe`: packages are libraries, tools (`type: tool`) or profiles (`type: profile`)");
+            bool profileSet = project.Kind == ProjectKind.Profile;
             if (project.Kind == ProjectKind.Tool && project.Hive.PublishSources)
                 throw new HiveException($"{project.Name} is a tool: tools are published compiled (remove `publish: source`)");
             if (project.Hive.Private)
@@ -59,7 +60,7 @@ namespace Hive
             if (Directory.Exists(compiled))
                 assemblies.AddRange(Directory.GetFiles(compiled).Where(QueenProject.IsAssembly).OrderBy(f => f, StringComparer.Ordinal));
             assemblies.AddRange(project.AllLibraries().Where(QueenProject.IsAssembly));
-            if (!sources && lvos.Count == 0 && assemblies.Count == 0)
+            if (!profileSet && !sources && lvos.Count == 0 && assemblies.Count == 0)
                 throw new HiveException($"nothing compiled to pack: no Larva library in {compiled} and no `assembly:` in DEPS");
             if (sources)
             {
@@ -126,7 +127,9 @@ namespace Hive
             Directory.CreateDirectory(scratch);
             string queen = Path.Combine(scratch, ProjectFile);
             bool hasObjects = (!sources && lvos.Count > 0) || project.AllLibraries().Any(l => !QueenProject.IsAssembly(l));
-            File.WriteAllText(queen, ProjectText(name, versionText, project.Kind == ProjectKind.Tool ? project.Command : null, sources, hasObjects, assemblyFiles, natives, dependencies, resources));
+            if (profileSet && !files.Keys.Any(f => f.StartsWith(ProfilesFolder + "/", StringComparison.Ordinal)))
+                throw new HiveException($"{project.Name} is `type: profile` and has no profile to pack ({ProfilesFolder}/<name>/{Larva.Build.Profiles.ProfileCatalog.TemplateFile})");
+            File.WriteAllText(queen, ProjectText(name, versionText, project.Kind == ProjectKind.Tool ? project.Command : null, sources, hasObjects, assemblyFiles, natives, dependencies, resources, profileSet));
             try
             {
                 Add(ProjectFile, queen);
@@ -150,11 +153,12 @@ namespace Hive
         }
 
         private static string ProjectText(PackageReference name, string version, string? command, bool sources, bool hasLibraries, List<string> assemblies,
-            List<string> natives, HiveDependency[] dependencies, List<(string Key, string Path)> resources)
+            List<string> natives, HiveDependency[] dependencies, List<(string Key, string Path)> resources, bool profiles = false)
         {
             var text = new StringBuilder();
             text.Append("queen 1.0;\n\n");
-            text.Append(command is null
+            text.Append(profiles ? $"chunk PROJ:\n   name: {name.Name},\n   type: profile,\n   version: v{version},\n   author: {name.Author}\n\n"
+                : command is null
                 ? $"chunk PROJ:\n   name: {name.Name},\n   type: library,\n   version: v{version},\n   author: {name.Author}\n\n"
                 : $"chunk PROJ:\n   name: {name.Name},\n   type: tool,\n   command: {command},\n   version: v{version},\n   author: {name.Author}\n\n");
             text.Append(sources ? "chunk SOURCES:\n   scan: false,\n   include: src/**\n\n" : "chunk SOURCES:\n   scan: false\n\n");

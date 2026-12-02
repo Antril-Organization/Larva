@@ -156,6 +156,20 @@ namespace Larva.Native
         [UnmanagedCallersOnly]
         private static void InitUnlock() { }
 
+        // Code loaded at run time (Assembly.Load) is for native programs on larva_rt.dll: in process nothing is loaded,
+        // so a class is in a range only by its own id, and a plugin cannot be loaded.
+        [UnmanagedCallersOnly]
+        private static long ClassIs(int id, int low, int high) => id >= low && id < high ? 1 : 0;
+
+        [UnmanagedCallersOnly]
+        private static void IdsPublish(void* table) { }
+
+        [UnmanagedCallersOnly]
+        private static long IdsResolve(void* manifest, void* values) => 3;
+
+        [UnmanagedCallersOnly]
+        private static long PluginLoad(void* path) => 1;
+
         private static void AddHandleSymbols(Dictionary<string, nint> symbols)
         {
             symbols["larva_handle_new"] = (nint)(delegate* unmanaged<void*, ulong>)&HandleNew;
@@ -169,6 +183,10 @@ namespace Larva.Native
             symbols["larva_init_unlock"] = (nint)(delegate* unmanaged<void>)&InitUnlock;
             symbols["larva_runtime_callout"] = (nint)(delegate* unmanaged<void>)&InitLock;
             symbols["larva_runtime_callin"] = (nint)(delegate* unmanaged<void>)&InitUnlock;
+            symbols["larva_class_is"] = (nint)(delegate* unmanaged<int, int, int, long>)&ClassIs;
+            symbols["larva_ids_publish"] = (nint)(delegate* unmanaged<void*, void>)&IdsPublish;
+            symbols["larva_ids_resolve"] = (nint)(delegate* unmanaged<void*, void*, long>)&IdsResolve;
+            symbols["larva_plugin_load"] = (nint)(delegate* unmanaged<void*, long>)&PluginLoad;
         }
     }
 }

@@ -14,7 +14,7 @@ $version = ([xml](Get-Content "$root/Larva.Cli/Larva.Cli.csproj")).Project.Prope
 $out = "$root/artifacts/installer"
 $stage = "$out/stage"
 
-# 1. larva, native, with its language packs (native and signed: Languages/<Name>/).
+# 1. larva, native, with its language packs (native and signed: languages/<name>/).
 & "$PSScriptRoot/publish-larva.ps1" -Offline:$Offline -Languages $Languages
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 foreach ($file in @("larva.exe", "LLVM-C.dll", "libLLVMSharp.dll")) {
     Copy-Item "$root/artifacts/larva/$file" "$stage/$file"
 }
-Copy-Item -Recurse "$root/artifacts/larva/Languages" "$stage/Languages"
+Copy-Item -Recurse "$root/artifacts/larva/languages" "$stage/languages"
 # The icons Explorer shows larva's files with (the setup registers them: --no-types skips it).
 New-Item -ItemType Directory -Force "$stage/icons" | Out-Null
 Copy-Item "$root/brand/file-*.ico" "$stage/icons/"
@@ -40,7 +40,7 @@ $sources = (Get-ChildItem "$root/Library/System.Data/*.ant").FullName
 & "$stage/larva.exe" lib -o "$stage/System.Data.dll" @sources  # databases: connections, commands, rows (SQLite)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 foreach ($template in Get-ChildItem -Directory "$root/Templates") {
-    & "$stage/larva.exe" new --pack $template.FullName -o "$stage/Templates"
+    & "$stage/larva.exe" new --pack $template.FullName -o "$stage/templates"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 @"
@@ -51,10 +51,10 @@ larva.exe          the toolchain: larva new, larva build, larva lsp (the editor'
 System.Core.dll    the standard library programs are built with (compiled)
 System.Bindings.dll  what binding profiles are written against (larva bind --profile Profile.<ext> [library] [headers])
 System.Data.dll    databases: connections, commands and rows (SQLite through sqlite3.dll)
-Languages\         the languages larva compiles: one folder each, with its frontend and its manifest
+languages\         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
 icons\             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .hive)
-Templates\         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)
+templates\         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)
 LLVM-C.dll, libLLVMSharp.dll   the code generator larva uses
 
 Native executables need the MSVC build tools (Visual Studio Build Tools, C++ workload).
@@ -84,5 +84,8 @@ foreach ($class in @("Larva.Library", "Larva.Object", "Larva.Project", "Larva.Pa
     if ($registered -notmatch [regex]::Escape($class)) { throw "the setup does not register $class`n$types" }
 }
 if ($removed -match "Larva\.") { throw "the uninstaller leaves file types behind`n$types" }
+# A class Windows made for an extension (no icon): larva's icon while installed, none once uninstalled.
+if ($registered -notmatch "lvm_auto_file =\s+icon .*file-lvm\.ico") { throw "the setup does not give lvm_auto_file larva's icon`n$types" }
+if ($removed -match "lvm_auto_file =\s+icon") { throw "the uninstaller leaves its icon on lvm_auto_file`n$types" }
 Write-Host "installer: $out/LarvaSetup-$version-win-x64.exe"
 Write-Host "zip:       $zip"

@@ -44,8 +44,8 @@
       }
     },
     { "name": "string.quoted.double.tqueen", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.tqueen", "match": "\\\\." }] },
-    { "name": "support.type.tqueen", "match": "\\b(TEXT|IDENTIFIER|NAME|INT|NUMBER|BOOL|VERSION|PATH|RPATH|APATH|FILE|FOLDER|GLOB|URL|REGEX|LIST)\\b" },
-    { "name": "keyword.other.tqueen", "match": "\\b(open|chunks|required|many|only|when|deprecated|example|error|warning|and|or|not|in|exists|profile)\\b" },
+    { "name": "support.type.tqueen", "match": "\\b(TEXT|IDENTIFIER|NAME|TYPE|BYTES|INT|NUMBER|BOOL|VERSION|PATH|RPATH|APATH|FILE|FOLDER|GLOB|URL|REGEX|LIST)\\b" },
+    { "name": "keyword.other.tqueen", "match": "\\b(open|chunks|required|many|only|when|deprecated|example|error|warning|and|or|not|in|exists|profile|implements)\\b" },
     { "name": "variable.language.tqueen", "match": "\\$\\w+" },
     { "name": "keyword.operator.tqueen", "match": "==|!=|\\||=|\\.\\." },
     { "name": "constant.numeric.tqueen", "match": "(?<![\\w.])-?\\d+\\b" }

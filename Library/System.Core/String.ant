@@ -2,6 +2,9 @@
 // `==` and `s[i]`, a byte, are built into the language), String<u16> UTF-16 and String<u32> UTF-32. Every algorithm is
 // written once over the unit type; conversions between the encodings go through code points.
 
+import System.Collections;
+import System.Text;
+
 into namespace System
 {
 	public final class String<T : [u8, u16, u32]> : IHashable<String<T>>, IComparable<String<T>>, IToString
@@ -570,7 +573,10 @@ into namespace System
 
 			T Current { get => text.At(index); }
 	}
+}
 
+into namespace System.Text
+{
 	/// Code points to and from UTF-8, UTF-16 and UTF-32 units (the unit type says which).
 	public static class Unicode
 	{

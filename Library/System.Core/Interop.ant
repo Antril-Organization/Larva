@@ -2,6 +2,8 @@
 // declared with `[Import("lib.dll")]` (or `[Import("lib.dll", "Entry")]`) on a function without a body; a `str`
 // argument travels as a temporary null-terminated UTF-8 copy, a `String<u16>` as UTF-16.
 
+import System.Text;
+
 into namespace System.Runtime.InteropServices
 {
 	/// Raw memory (unsafe code).

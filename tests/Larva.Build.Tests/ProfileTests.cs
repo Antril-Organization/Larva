@@ -46,6 +46,64 @@ public sealed class ProfileTests : CheckedTest
 
     private static string Codes(List<QueenDiagnostic> diagnostics) => string.Join(" ", diagnostics.Select(d => d.Code + (d.IsError ? "" : "?")));
 
+    /// <summary>
+    /// A TYPE key names a type of the program: one it has (QN144, with the near name when there is one), that implements
+    /// what the key asks (QN145); by its full name or its name alone. `TYPE(...)` not `implements X` is TQ029.
+    /// </summary>
+    [Fact]
+    public void A_type_key_names_a_type_of_the_program()
+    {
+        var problems = new List<QueenDiagnostic>();
+        var profile = Profile("tqueen 1.0;\nprofile shop: \"A shop\"\nchunk SHOP:\n   pay: TYPE(implements Shop.IPay)\n   any: TYPE\n", "shop", problems);
+        Check("it reads", problems.Count == 0 && profile.Chunk("SHOP")?.Key("pay")?.Type is TypeType { Implements: "Shop.IPay" }, string.Join("; ", problems));
+        Profile("tqueen 1.0;\nprofile bad: \"\"\nchunk SHOP:\n   pay: TYPE(Shop.IPay)\n", "bad", problems);
+        Check("TYPE(...) not `implements X`: TQ029", Codes(problems).Contains("TQ029"), Codes(problems));
+
+        var types = new ProgramTypes([
+            new ProgramType("Shop.IPay", "interface", new HashSet<string>(), true),
+            new ProgramType("Shop.Card", "class", new HashSet<string> { "Shop.IPay" }, true),
+            new ProgramType("Shop.Cash", "class", new HashSet<string>(), true),
+        ]);
+        List<QueenDiagnostic> Types(string queen)
+        {
+            var diagnostics = new List<QueenDiagnostic>();
+            var document = QueenParser.Parse(queen, "Corner/shop.queen", diagnostics)!;
+            QueenValidator.CheckTypes(document, profile, types, diagnostics);
+            return diagnostics;
+        }
+        Check("a type that implements it, by its name alone", Types("queen 1.0;\nchunk SHOP:\n   pay: Card,\n   any: Shop.Cash\n").Count == 0);
+        Check("a type the program has not: QN144", Codes(Types("queen 1.0;\nchunk SHOP:\n   pay: Shop.Crad\n")) == "QN144");
+        Check("a type that does not implement it: QN145", Codes(Types("queen 1.0;\nchunk SHOP:\n   pay: Shop.Cash\n")) == "QN145");
+        Check("the candidates: what implements it", types.Candidates(new TypeType("Shop.IPay")).Select(t => t.Name).SequenceEqual(["Card"]));
+    }
+
+    /// <summary>
+    /// A `many` chunk: a file may have it any number of times, each checked on its own (its required keys, a key set twice,
+    /// its `only when` read from that one); a chunk that is not `many` written twice is QN008.
+    /// </summary>
+    [Fact]
+    public void A_many_chunk_may_be_written_any_number_of_times()
+    {
+        var problems = new List<QueenDiagnostic>();
+        var profile = Profile("""
+            tqueen 1.0;
+            profile api: "An API"
+            chunk API required:
+               name: TEXT
+            chunk ENDPOINT many:
+               path: TEXT  required
+               method: [get, post] = get
+               body: TEXT  only when method == post
+            """, "api", problems);
+        Check("it reads", problems.Count == 0 && profile.Chunk("ENDPOINT") is { Many: true } && profile.Chunk("API") is { Many: false }, string.Join("; ", problems));
+        var two = Check(profile, "queen 1.0;\nchunk API:\n   name: Shop\nchunk ENDPOINT:\n   path: /orders,\n   method: post,\n   body: order\nchunk ENDPOINT:\n   path: /users\n", "Corner/api.queen");
+        Check("two endpoints, each on its own", two.Count == 0, Codes(two));
+        var each = Check(profile, "queen 1.0;\nchunk API:\n   name: Shop\nchunk ENDPOINT:\n   path: /orders,\n   method: post\nchunk ENDPOINT:\n   method: get,\n   body: x\n", "Corner/api.queen");
+        Check("each is checked: a required key (QN122), `only when` of its own (QN126)", Codes(each) == "QN126? QN122", Codes(each));
+        var twice = Check(profile, "queen 1.0;\nchunk API:\n   name: Shop\nchunk API:\n   name: Other\n", "Corner/api.queen");
+        Check("a chunk that is not `many`, twice: QN008", Codes(twice) == "QN008", Codes(twice));
+    }
+
     [Fact]
     public void A_template_is_read_into_chunks_keys_types_and_rules()
     {

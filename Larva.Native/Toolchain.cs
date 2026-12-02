@@ -123,6 +123,8 @@ namespace Larva.Native
                     File.WriteAllLines(def, ["LIBRARY ntdll.dll", "EXPORTS", .. NtdllExports.Split(' ')]);
                     return [new Command("lib", ["/nologo", "/machine:x64", $"/def:{def}", $"/out:{partial}"])];
                 }, partial);
+                // `lib` also writes the exports' file beside its output: nothing here uses it.
+                try { File.Delete(Path.ChangeExtension(partial, ".exp")); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 if (!ok)
                     return (null, log);
                 if (!Keep(partial, target))
@@ -147,8 +149,9 @@ namespace Larva.Native
 
         // ── Caches ─────────────────────────────────────────────
 
-        /// <summary>Where compiled runtimes and the compiler's environment are kept (per user).</summary>
-        private static string CacheFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "toolchain");
+        /// <summary>Where compiled runtimes and the compiler's environment are kept (per user): in larva's data folder, or the one LARVA_DATA names.</summary>
+        private static string CacheFolder => Path.Combine(Environment.GetEnvironmentVariable("LARVA_DATA") is { Length: > 0 } data ? Path.GetFullPath(data)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "larva"), "toolchain");
 
         private static string Hash(string text) =>
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..20];
@@ -335,14 +338,38 @@ namespace Larva.Native
         public (bool Success, string Log) BuildRuntime(string folder)
         {
             Directory.CreateDirectory(folder);
-            return RunCommands(directory =>
+            // Built once per runtime source and toolchain (the DLL and its import library), then copied.
+            string cached = Path.Combine(CacheFolder, $"larva_rt-dll-{Hash(RuntimeSource() + VcVars + InstallationStamp())}");
+            if (File.Exists(Path.Combine(cached, RuntimeDll)) && File.Exists(Path.Combine(cached, "larva_rt.lib")))
+            {
+                try
+                {
+                    File.Copy(Path.Combine(cached, RuntimeDll), Path.Combine(folder, RuntimeDll), overwrite: true);
+                    File.Copy(Path.Combine(cached, "larva_rt.lib"), Path.Combine(folder, "larva_rt.lib"), overwrite: true);
+                    return (true, "");
+                }
+                catch (IOException) { }
+            }
+            var built = RunCommands(directory =>
             {
                 string source = Path.Combine(directory, "larva_rt.c");
                 File.WriteAllText(source, RuntimeSource());
                 return [new Command("cl", ["/nologo", "/O2", "/GS-", "/W3", "/MT", "/DLARVA_SHARED_RUNTIME", "/D_CRT_SECURE_NO_WARNINGS", "/LD", source,
                     $"/Fo{Path.Combine(directory, "larva_rt.obj")}", $"/Fe{Path.Combine(Path.GetFullPath(folder), RuntimeDll)}",
-                    "/link", "/NOLOGO", "/CETCOMPAT:NO", "/OPT:REF", "/OPT:ICF", "/INCREMENTAL:NO", "/NODEFAULTLIB:libucrt.lib", "ucrt.lib", "kernel32.lib", "shell32.lib"])];
+                    "/link", "/NOLOGO", "/CETCOMPAT:NO", "/OPT:REF", "/OPT:ICF", "/INCREMENTAL:NO", "/NODEFAULTLIB:libucrt.lib", "ucrt.lib", "kernel32.lib", "shell32.lib", "ws2_32.lib", "advapi32.lib"])];
             }, Path.Combine(folder, RuntimeDll));
+            if (built.Success)
+            {
+                try
+                {
+                    Directory.CreateDirectory(cached);
+                    File.Copy(Path.Combine(folder, RuntimeDll), Path.Combine(cached, RuntimeDll), overwrite: true);
+                    File.Copy(Path.Combine(folder, "larva_rt.lib"), Path.Combine(cached, "larva_rt.lib"), overwrite: true);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return built;
         }
 
         /// <summary>
@@ -374,14 +401,24 @@ namespace Larva.Native
                     .. objects.Concat(libraries).Append(runtimeLibrary).Select(Path.GetFullPath), "kernel32.lib", "ntdll.lib", "libcmt.lib"])];
             }, output);
 
-        /// <summary>A program that runs on <see cref="RuntimeDll"/> and calls into Larva DLLs (<paramref name="libraries"/>: import libraries).</summary>
-        public (bool Success, string Log) LinkProgram(IReadOnlyList<string> objects, string output, string runtimeLibrary, IReadOnlyList<string> libraries) =>
+        /// <summary>
+        /// A program that runs on <see cref="RuntimeDll"/> and calls into Larva DLLs (<paramref name="libraries"/>: import
+        /// libraries), exporting <paramref name="exports"/> (what plugins it loads find in it).
+        /// </summary>
+        public (bool Success, string Log) LinkProgram(IReadOnlyList<string> objects, string output, string runtimeLibrary, IReadOnlyList<string> libraries,
+            IReadOnlyList<string>? exports = null) =>
             RunCommands(directory =>
             {
                 string start = Path.Combine(directory, "larva_start.c");
                 File.WriteAllText(start, StartSource);
                 string startObject = Path.Combine(directory, "larva_start.obj");
                 List<string> link = ["/nologo", "/SUBSYSTEM:CONSOLE", "/ENTRY:larva_start", "/NODEFAULTLIB", "/CETCOMPAT:NO"];
+                if (exports is { Count: > 0 })
+                {
+                    string response = Path.Combine(directory, "exports.rsp");
+                    File.WriteAllText(response, Exports(exports));
+                    link.AddRange([$"@{response}", "/NOIMPLIB", "/NOEXP"]);
+                }
                 if (MapOption(output) is { } map)
                     link.Add(map);
                 link.AddRange(["/OPT:REF", "/OPT:ICF", "/INCREMENTAL:NO", $"/OUT:{Path.GetFullPath(output)}",

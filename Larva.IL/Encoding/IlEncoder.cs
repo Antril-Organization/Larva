@@ -48,6 +48,9 @@ namespace Larva.IL.Encoding
                         break;
                 }
             }
+            // A table with no labels still says how many it has.
+            if (operation.HasLabelTable && operation.Operands.Length < shape.Length)
+                writer.WriteUnsigned(0);
         }
 
         /// <summary>Encoded size of a single operation, in nibbles.</summary>

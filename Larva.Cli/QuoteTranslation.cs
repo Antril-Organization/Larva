@@ -4,8 +4,8 @@ using Larva.Runtime.Vm;
 using H = Larva.Hir;
 
 /// <summary>
-/// Quoted functions translated while building. A parameter of type <c>System.Quoted&lt;F&gt;</c> with
-/// <c>[System.CompileWith("Ns.Type.Function")]</c> names a function of a library that reads a quoted function's tree (a
+/// Quoted functions translated while building. A parameter of type <c>System.Runtime.Quoting.Quoted&lt;F&gt;</c> with
+/// <c>[System.Runtime.Quoting.CompileWith("Ns.Type.Function")]</c> names a function of a library that reads a quoted function's tree (a
 /// query's filter, made into SQL). After the HIR is linked, every quoted function passed to such a parameter is found; a
 /// small program, added to the linked assembly, calls the translator with each tree (generic over the type arguments of the
 /// method's type: <c>Table&lt;User&gt;</c>'s <c>User</c>) and notes what it gives; the program runs in memory (x64; the VM
@@ -21,7 +21,7 @@ internal static class QuoteTranslation
     }
 
     /// <summary>Translations kept between builds: one file each, named by what makes it (Key).</summary>
-    private static string CacheFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "cache", "quotes");
+    private static string CacheFolder => global::Larva.Build.LarvaFolders.DataOf("cache", "quotes");
 
     /// <summary>A tree as text, for the cache's key (the trees the frontends make: nodes of kind, name, index, children).</summary>
     private static void Canon(H.Expr e, System.Text.StringBuilder text)
@@ -135,9 +135,9 @@ internal static class QuoteTranslation
     /// its translator's assembly's, the type arguments and the tree.</param>
     public static bool Run(H.HirAssembly assembly, ISet<string> libraries, IReadOnlyDictionary<string, byte[]> inputs, Action<string> mark)
     {
-        int quoted = assembly.Types.FindIndex(t => t.FullName == "System.Quoted");
-        int attribute = assembly.Types.FindIndex(t => t.FullName == "System.CompileWithAttribute");
-        int quotes = assembly.Types.FindIndex(t => t.FullName == "System.Quotes");
+        int quoted = assembly.Types.FindIndex(t => t.FullName == "System.Runtime.Quoting.Quoted");
+        int attribute = assembly.Types.FindIndex(t => t.FullName == "System.Runtime.Quoting.CompileWithAttribute");
+        int quotes = assembly.Types.FindIndex(t => t.FullName == "System.Runtime.Quoting.Quotes");
         if (quoted < 0 || attribute < 0 || quotes < 0)
             return true;
         var sites = new List<Site>();
@@ -200,10 +200,20 @@ internal static class QuoteTranslation
         var text = quotesType.Methods[note].Parameters[1].Type;
         string file = Path.Combine(Path.GetTempPath(), $"larva-quotes-{Environment.ProcessId}-{Guid.NewGuid():N}.txt");
         var statements = new List<H.Stmt>();
+        int exceptionType = assembly.Types.FindIndex(t => t.FullName == "System.Exception");
+        H.HirType? failure = exceptionType >= 0 ? new H.NamedType(H.TypeToken.Def(exceptionType), []) : null;
         foreach (var site in missing)
         {
             var translate = new H.CallExpr(null, H.MemberToken.Def(site.TranslatorType, site.TranslatorMethod), site.TypeArguments, [site.Tree], text);
-            statements.Add(new H.ExprStmt(new H.CallExpr(null, H.MemberToken.Def(quotes, note), [], [new H.LiteralExpr(new H.IntegerConstant(site.Number, H.Primitive.I64), H.HirType.Of(H.Primitive.I64)), translate], H.HirType.Void)));
+            H.Stmt noted = new H.ExprStmt(new H.CallExpr(null, H.MemberToken.Def(quotes, note), [], [new H.LiteralExpr(new H.IntegerConstant(site.Number, H.Primitive.I64), H.HirType.Of(H.Primitive.I64)), translate], H.HirType.Void));
+            // A translator that throws is that site's error (a note that starts with `!`), not the end of the build.
+            if (failure is not null)
+            {
+                string said = $"![CompileWith(\"{assembly.Types[site.TranslatorType].FullName}.{site.Translator.Name}\")]: the translator threw an exception";
+                var failed = new H.ExprStmt(new H.CallExpr(null, H.MemberToken.Def(quotes, note), [], [new H.LiteralExpr(new H.IntegerConstant(site.Number, H.Primitive.I64), H.HirType.Of(H.Primitive.I64)), new H.LiteralExpr(new H.StringConstant(said), text)], H.HirType.Void));
+                noted = new H.TryStmt(new H.BlockStmt([noted]), [new H.CatchClause(failure, 0, null, new H.BlockStmt([failed]))], null);
+            }
+            statements.Add(noted);
         }
         statements.Add(new H.ExprStmt(new H.CallExpr(null, H.MemberToken.Def(quotes, save), [], [new H.LiteralExpr(new H.StringConstant(file), text)], H.HirType.Void)));
         statements.Add(new H.ReturnStmt(new H.LiteralExpr(new H.IntegerConstant(0, H.Primitive.I32), H.HirType.I32)));
@@ -211,7 +221,7 @@ internal static class QuoteTranslation
         {
             Flags = H.MethodFlags.Static | H.MethodFlags.Generated,
             Access = H.Access.Public,
-            Body = new H.HirBody([], new H.BlockStmt([.. statements])),
+            Body = new H.HirBody(failure is null ? [] : [new H.HirLocal("$failed", failure, false)], new H.BlockStmt([.. statements])),
         };
         var entry = assembly.EntryPoint;
         quotesType.Methods.Add(run);

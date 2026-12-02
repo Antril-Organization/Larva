@@ -5,7 +5,7 @@ namespace Larva.Hir.Lowering
     using IR = Larva.IR;
 
     /// <summary>
-    /// Equality, hash and text for any type: <c>System.Records.Same</c>, <c>HashOf</c> and <c>TextOf</c> ask for
+    /// Equality, hash and text for any type: <c>System.Runtime.Records.Same</c>, <c>HashOf</c> and <c>TextOf</c> ask for
     /// <c>IHashable.Equals</c>, <c>IHashable.Hash</c> and <c>IToString.ToString</c> on their type parameter, and a compiler
     /// calls them for a field of any type (a generic record's, a tuple's). A type that implements the interface answers
     /// directly once generics are resolved; for the others this registers the last resorts:
@@ -20,7 +20,7 @@ namespace Larva.Hir.Lowering
     {
         private void RegisterStructural()
         {
-            int records = Assembly.Types.FindIndex(t => t.FullName == "System.Records");
+            int records = Assembly.Types.FindIndex(t => t.FullName == "System.Runtime.Records");
             int hashable = Assembly.Types.FindIndex(t => t.FullName == "System.IHashable");
             int toString = Assembly.Types.FindIndex(t => t.FullName == "System.IToString");
             int text = Assembly.Types.FindIndex(t => t.FullName == "System.String");
@@ -34,7 +34,7 @@ namespace Larva.Hir.Lowering
             if (equals < 0 || hash < 0 || show < 0)
                 return;
             var context = new GenericContext(0);
-            var str = Lower(new H.NamedType(H.TypeToken.Def(text), [H.HirType.U8]), "System.Records", context);
+            var str = Lower(new H.NamedType(H.TypeToken.Def(text), [H.HirType.U8]), "System.Runtime.Records", context);
             var kinds = new (string Requirement, int Arity, IrType Result, string Object, string Value)[]
             {
                 (RequirementName(Types[hashable], Assembly.Types[hashable].Methods[equals]), 2, IrType.Bool, "SameObject", "NoSame"),
@@ -53,7 +53,7 @@ namespace Larva.Hir.Lowering
             }
         }
 
-        /// <summary>An object of any class (<c>gc S</c>): as an <c>any</c>, to <paramref name="function"/> of System.Records.</summary>
+        /// <summary>An object of any class (<c>gc S</c>): as an <c>any</c>, to <paramref name="function"/> of System.Runtime.Records.</summary>
         private IrFunction ObjectFallback(string requirement, int arity, IrType result, int function)
         {
             var b = new FunctionBuilder($"{requirement}$object", result) { Unsafe = true, Linkage = Linkage.Internal };

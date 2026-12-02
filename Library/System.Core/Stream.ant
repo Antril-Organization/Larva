@@ -2,6 +2,8 @@
 // from; MemoryStream keeps its bytes in an array, FileStream in a file, BufferedStream puts a buffer in front of another
 // stream, and the console's input, output and error are streams too (Console.OpenStandardInput and the others).
 
+import System.Text;
+
 into namespace System.IO
 {
 	/// The end of a stream came before what had to be read.

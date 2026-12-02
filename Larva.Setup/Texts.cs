@@ -43,7 +43,7 @@ internal sealed class Texts
         AddToPath = "Add Larva to the user PATH variable (run larva from any terminal)",
         AddToApps = "Register Larva in Installed apps, with its uninstaller",
         AddHive = "Use the www.antril.org/hive-api package registry by default (larva's settings)",
-        AddTypes = "Show Larva's files with their icons (.lva, .lvo, .queen, .hive, source files)",
+        AddTypes = "Show Larva's files with their icons (.lva, .lvo, .queen, .qbin, .hive, source files)",
         Space = "Space required: {0}",
         Free = "Space available: {0}",
         ReadyTitle = "Ready to Install",

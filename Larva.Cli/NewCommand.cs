@@ -22,6 +22,51 @@ internal static class NewCommand
     public const string ManifestName = "template.json";
     public const string CodeName = "template.lva";
 
+    /// <summary>A template of files only: what it copies (<c>files/</c>).</summary>
+    public const string FilesName = "files";
+
+    /// <summary>
+    /// A template of files only, made into a project: each file of its <c>files/</c> copied to <paramref name="folder"/>,
+    /// <c>{{Name}}</c> in paths and texts the project's name, <c>{{name}}</c> its profile name (lower case, <c>-</c>:
+    /// <c>Shop</c>, <c>shop</c>).
+    /// </summary>
+    private static int CreateFiles(Template template, string name, string folder, bool force)
+    {
+        string lower = ProfileName(name);
+        string Fill(string text) => text.Replace("{{Name}}", name).Replace("{{name}}", lower);
+        string files = Path.Combine(template.Folder, FilesName);
+        var copies = (Directory.Exists(files) ? Directory.GetFiles(files, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal) : Enumerable.Empty<string>())
+            .Select(f => (Source: f, Target: Path.Combine(folder, Fill(Path.GetRelativePath(files, f))))).ToList();
+        if (copies.Count == 0)
+        {
+            Console.Error.WriteLine($"larva new: the template {template.Id} has no files ({FilesName}/)");
+            return 1;
+        }
+        if (!force && copies.FirstOrDefault(c => File.Exists(c.Target)) is { Target: { } existing })
+        {
+            Console.Error.WriteLine($"larva new: {existing} exists (--force writes over it)");
+            return 1;
+        }
+        foreach (var (source, target) in copies)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, Fill(File.ReadAllText(source)));
+        }
+        Console.WriteLine($"{folder}: {template.Name} ({string.Join(", ", copies.Select(c => Path.GetRelativePath(folder, c.Target).Replace('\\', '/')))})");
+        Console.WriteLine($"  larva build {Path.GetFileName(folder)}{Path.DirectorySeparatorChar}{Larva.Build.QueenProject.ProjectFile}");
+        return 0;
+    }
+
+    /// <summary>A name as a profile's (as its files are named): lower case, letters and digits, <c>-</c> between words (<c>My_Shop</c>: <c>my-shop</c>).</summary>
+    public static string ProfileName(string name)
+    {
+        var text = new StringBuilder();
+        foreach (char c in name)
+            text.Append(char.IsAsciiLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-');
+        string result = string.Join('-', text.ToString().Split('-', StringSplitOptions.RemoveEmptyEntries));
+        return result.Length == 0 || !char.IsAsciiLetter(result[0]) ? "p-" + result : result;
+    }
+
     /// <summary>A template: its folder, its identifier, its manifest.</summary>
     internal sealed record Template(string Folder, string Id, JsonObject Manifest)
     {
@@ -32,6 +77,9 @@ internal static class NewCommand
         public string Type => Text("type") ?? "exe";
         public string Namespace => Text("namespace") ?? "App";
 
+        /// <summary>A template of files only (<c>type: profile</c>): its <c>files/</c>, copied with the names filled in; no code, no language.</summary>
+        public bool IsFiles => Type == "profile";
+
         private string? Text(string key) => Manifest[key] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
     }
 
@@ -39,8 +87,8 @@ internal static class NewCommand
     public static string IdOf(string folder) => Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)).Replace(' ', '-');
 
     /// <summary>
-    /// Where templates are: <c>LARVA_TEMPLATES</c> (folders separated by <c>;</c>), <c>Templates/</c> next to larva,
-    /// <c>%LOCALAPPDATA%/Larva/Templates</c>, and the <c>Templates/</c> of a working copy of Larva above larva.
+    /// Where templates are: <c>LARVA_TEMPLATES</c> (folders separated by <c>;</c>), <c>templates/</c> next to larva,
+    /// <c>%LOCALAPPDATA%/larva/templates</c>, and the <c>Templates/</c> of a working copy of Larva above larva.
     /// </summary>
     public static IReadOnlyList<string> Folders
     {
@@ -49,8 +97,8 @@ internal static class NewCommand
             var folders = new List<string>();
             if (Environment.GetEnvironmentVariable("LARVA_TEMPLATES") is { Length: > 0 } list)
                 folders.AddRange(list.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
-            folders.Add(Path.Combine(AppContext.BaseDirectory, "Templates"));
-            folders.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "Templates"));
+            folders.Add(global::Larva.Build.LarvaFolders.Beside("templates"));
+            folders.Add(global::Larva.Build.LarvaFolders.DataOf("templates"));
             for (var dir = new DirectoryInfo(AppContext.BaseDirectory).Parent; dir is not null; dir = dir.Parent)
             {
                 if (File.Exists(Path.Combine(dir.FullName, "Larva.slnx")) && Directory.Exists(Path.Combine(dir.FullName, "Templates")))
@@ -126,6 +174,21 @@ internal static class NewCommand
         {
             Console.Error.WriteLine($"larva new: no template `{words[0]}` ({(templates.Count == 0 ? "none is installed" : "installed: " + string.Join(", ", templates.Select(t => t.Id)))})");
             return 1;
+        }
+        // A template of files only (queen profiles: no code, no language): copied with its names filled in.
+        if (template.IsFiles)
+        {
+            string filesFolder = Path.GetFullPath(output ?? (words.Count > 1 ? words[1] : "."));
+            string filesName = Identifier(words.Count > 1 ? words[1] : Path.GetFileName(Path.TrimEndingDirectorySeparator(filesFolder)));
+            try
+            {
+                return CreateFiles(template, filesName, filesFolder, force);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"larva new: {e.Message}");
+                return 1;
+            }
         }
         var language = languageName is not null ? LanguageRegistry.Named(languageName) : LanguageRegistry.All.Count == 1 ? LanguageRegistry.All[0] : null;
         if (language is null)
@@ -272,8 +335,25 @@ internal static class NewCommand
             Console.Error.WriteLine(output is null ? "usage: larva new --pack <template folder> -o <folder>" : $"larva new: {source} has no {ManifestName}");
             return output is null ? 2 : 1;
         }
-        string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(source)));
+        // Installed in lower case, by its identifier (`Console App`: `console-app`); `larva new Console-App` still finds it.
+        string name = IdOf(source).ToLowerInvariant();
         var template = new Template(Path.GetFullPath(source), IdOf(source), JsonNode.Parse(File.ReadAllBytes(manifest)) as JsonObject ?? []);
+        if (template.IsFiles)
+        {
+            // Files only: the manifest and its files/ as they are.
+            string copy = Path.Combine(output, name);
+            Directory.CreateDirectory(copy);
+            File.Copy(manifest, Path.Combine(copy, ManifestName), overwrite: true);
+            string files = Path.Combine(source, FilesName);
+            foreach (string file in Directory.Exists(files) ? Directory.GetFiles(files, "*", SearchOption.AllDirectories) : [])
+            {
+                string copied = Path.Combine(copy, FilesName, Path.GetRelativePath(files, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copied)!);
+                File.Copy(file, copied, overwrite: true);
+            }
+            Console.WriteLine($"{copy}: {template.Id} (files)");
+            return 0;
+        }
         if (SourceBuild.CoreLibrary(null, noCache: false, out _, out string? corePath) is not { } coreBytes)
             return 1;
         if (Code(template, SourceBuild.CoreReference(coreBytes, corePath), library: true) is not { } assembly)

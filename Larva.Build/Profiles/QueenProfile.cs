@@ -46,6 +46,9 @@ namespace Larva.Build.Profiles
         public string Doc { get; init; } = "";
         public bool Required { get; init; }
 
+        /// <summary>Whether a file may have it any number of times (<c>chunk ENDPOINT many:</c>), each one on its own.</summary>
+        public bool Many { get; init; }
+
         /// <summary>Whether keys it does not declare are allowed (DEPS: <c>Name: path</c>), as <see cref="OtherKeys"/>.</summary>
         public bool Open { get; init; }
 
@@ -157,6 +160,46 @@ namespace Larva.Build.Profiles
         public override IEnumerable<string> Values => ["true", "false"];
     }
 
+    /// <summary>
+    /// <c>TYPE</c>, <c>TYPE(implements System.Runtime.IGarbageCollector)</c>: a type of the program (its own or a library's), by its
+    /// full name or its name alone; with <c>implements</c>, one that is, derives from or implements that one. Written as a
+    /// name; what it names is checked where the program's types are known (<c>larva build</c>, the editor:
+    /// <see cref="QueenValidator.CheckTypes"/>).
+    /// </summary>
+    public sealed record TypeType(string? Implements) : ValueType
+    {
+        public override bool Accepts(QueenValue value) => value is QueenIdentifier;
+        public override string Describe() => Implements is { } wanted ? $"a type of the program that implements `{wanted}`" : "a type of the program";
+    }
+
+    /// <summary>
+    /// <c>BYTES</c>, <c>BYTES(max 2MB)</c>: bytes, written (<c>b64"…"</c>, <c>hex"…"</c>) or a file's (<c>@logo.png</c>); a
+    /// binary queen file carries them as they are. How many at most is checked by <see cref="QueenValidator"/> (QN128),
+    /// with the file's that the value names (QN127 when it is not there).
+    /// </summary>
+    public sealed record BytesType(long? Max) : ValueType
+    {
+        public override bool Accepts(QueenValue value) => value is QueenBytes;
+        public override string Describe() => Max is { } max ? $"bytes (`b64\"…\"`, `hex\"…\"` or `@file`), {Size(max)} at most" : "bytes (`b64\"…\"`, `hex\"…\"` or `@file`)";
+
+        /// <summary><c>2MB</c>, <c>512KB</c>, <c>100 bytes</c>.</summary>
+        public static string Size(long bytes) =>
+            bytes >= 1 << 30 && bytes % (1 << 30) == 0 ? $"{bytes >> 30}GB"
+            : bytes >= 1 << 20 && bytes % (1 << 20) == 0 ? $"{bytes >> 20}MB"
+            : bytes >= 1 << 10 && bytes % (1 << 10) == 0 ? $"{bytes >> 10}KB"
+            : $"{bytes} bytes";
+
+        /// <summary>The bytes <c>2MB</c>, <c>512KB</c>, <c>1GB</c>, <c>100</c> are; null when it is no size.</summary>
+        public static long? ParseSize(string text)
+        {
+            string unit = new([.. text.SkipWhile(char.IsDigit)]);
+            if (!long.TryParse(text[..(text.Length - unit.Length)], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long n))
+                return null;
+            int shift = unit.ToUpperInvariant() switch { "" or "B" => 0, "KB" => 10, "MB" => 20, "GB" => 30, _ => -1 };
+            return shift < 0 || n > long.MaxValue >> shift ? null : n << shift;
+        }
+    }
+
     /// <summary><c>v1.0</c>, <c>v2.3.11</c> (a plain number such as <c>1.2</c> is one too).</summary>
     public sealed record VersionType : ValueType
     {
@@ -177,7 +220,7 @@ namespace Larva.Build.Profiles
         };
 
         /// <summary>Rooted on any system, whichever this one is (<c>/x</c>, <c>C:/x</c>, <c>\\server</c>).</summary>
-        internal static bool Rooted(string path) =>
+        public static bool Rooted(string path) =>
             path.StartsWith('/') || path.StartsWith('\\') || path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
 
         public override string Describe() => Kind switch

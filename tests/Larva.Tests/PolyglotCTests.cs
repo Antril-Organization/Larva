@@ -126,7 +126,7 @@ public sealed class PolyglotCTests : CheckedTest
 
                 /* Arrays: out as a block and its count; in as a pointer and a count. */
                 size_t count = 0;
-                uint16_t *units = system_unicode_to_utf16("a\xC3\xB1o", 4, &count, &error);
+                uint16_t *units = system_text_unicode_to_utf16("a\xC3\xB1o", 4, &count, &error);
                 CHECK("Unicode.ToUtf16: three units", units && count == 3 && units[0] == 'a' && units[1] == 0xF1 && units[2] == 'o');
                 system_core_free(units);
                 uint8_t x[] = { 1, 2, 3 }, y[] = { 1, 2, 3 }, z[] = { 1, 2, 4 };
@@ -247,7 +247,7 @@ public sealed class PolyglotCTests : CheckedTest
 
             /* The library no longer holds them: collections release their contexts. */
             for (int i = 0; i < 20 && released < 100; i++) {
-                system_gc_collect(&error);
+                system_runtime_gc_collect(&error);
                 system_time_span_t s;
                 system_time_span_from_seconds(i, &s, &error);
             }
@@ -282,7 +282,7 @@ public sealed class PolyglotCTests : CheckedTest
         Check("the header declares value types as structs, lists as handles, arrays with counts and optionals as bool + result",
             declared.Contains("typedef struct system_time_span\n{\n    int64_t ticks;\n} system_time_span_t;")
             && declared.Contains("typedef uint64_t system_core_list_str_t;")
-            && declared.Contains("uint16_t *system_unicode_to_utf16(const char *text, size_t text_length, size_t *result_count, system_core_error_t *error);")
+            && declared.Contains("uint16_t *system_text_unicode_to_utf16(const char *text, size_t text_length, size_t *result_count, system_core_error_t *error);")
             && declared.Contains("bool system_date_time_try_parse(const char *text, size_t text_length, system_date_time_t *result, system_core_error_t *error);"));
         string source = Path.Combine(folder, "host.c"), exe = Path.Combine(folder, "host.exe");
         File.WriteAllText(source, CoreHost);

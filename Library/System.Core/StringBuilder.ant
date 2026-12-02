@@ -1,6 +1,6 @@
 // Builds text (UTF-8) piece by piece in a growing buffer; ToString() makes the string once.
 
-into namespace System
+into namespace System.Text
 {
 	public final class StringBuilder
 	{

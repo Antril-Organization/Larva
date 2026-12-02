@@ -1,6 +1,8 @@
 // Characters (code points; a byte of a str or a UTF-16 unit widens to one): what kind of character one is, and its other
 // case. Letters beyond Latin-1 are letters by range.
 
+import System.Text;
+
 into namespace System
 {
 	public static class Char

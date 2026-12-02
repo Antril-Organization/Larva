@@ -3,6 +3,7 @@
 
 import System;
 import System.IO;
+import System.Collections;
 
 into namespace System.Bindings
 {

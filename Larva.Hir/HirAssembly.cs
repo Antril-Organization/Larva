@@ -7,8 +7,20 @@ namespace Larva.Hir
     /// Its types are definitions; types and members of other assemblies are named through <see cref="TypeRefs"/> and
     /// <see cref="MemberRefs"/>, resolved when assemblies are loaded together.
     /// </summary>
-    /// <summary>A run of a linked assembly's types that came from one input assembly.</summary>
-    public readonly record struct HirOrigin(string Assembly, int FirstType, int TypeCount);
+    /// <summary>
+    /// A run of a linked assembly's types that came from one input assembly, with that assembly's version and its run of
+    /// the linked assembly's attributes.
+    /// </summary>
+    public readonly record struct HirOrigin(string Assembly, int FirstType, int TypeCount)
+    {
+        /// <summary>The input assembly's version (empty when not known).</summary>
+        public int[] Version { get; init; } = [];
+
+        /// <summary>Where the input assembly's attributes are in the linked assembly's <see cref="HirAssembly.Attributes"/>.</summary>
+        public int FirstAttribute { get; init; }
+
+        public int AttributeCount { get; init; }
+    }
 
     public sealed class HirAssembly
     {
