@@ -415,6 +415,14 @@ public sealed class QueenBinaryFormatTests
         string deepest = Value(Nested(QueenParser.MaxListDepth));
         Assert.StartsWith(new string('[', QueenParser.MaxListDepth) + "bool<True>", deepest, StringComparison.Ordinal);
         Assert.Equal("QN160 1:1 not a binary queen file: lists nest more than 32 deep", RefusedValue(Nested(QueenParser.MaxListDepth + 1)));
+        static Action<Bytes> EndingEmpty(int depth) => v =>
+        {
+            for (int i = 1; i < depth; i++)
+                v.Raw(7, 1);
+            v.Raw(7, 0);
+        };
+        Assert.Equal(new string('[', 32) + new string(']', 32), Value(EndingEmpty(32)));
+        Assert.Equal("QN160 1:1 not a binary queen file: lists nest more than 32 deep", RefusedValue(EndingEmpty(33)));
         // Thousands of lists inside each other are refused the same way, with no deep recursion.
         Assert.Equal("QN160 1:1 not a binary queen file: lists nest more than 32 deep", RefusedValue(Nested(100_000)));
     }
@@ -508,6 +516,42 @@ public sealed class QueenBinaryFormatTests
     }
 
     [Fact]
+    public void Open_key_options_are_part_of_the_layout()
+    {
+        var profile = Profile();
+        byte[] packed = Write(Parse("chunk OPEN:\n   custom: red\n"), profile);
+        var (document, _, told) = Read(packed, _ => profile);
+        Assert.Empty(told);
+        Assert.Equal(["chunk OPEN", "OPEN.custom = name<red>"], Shape(document!));
+
+        var reordered = Profile(Kinds.Replace("open [red, green]", "open [green, red]"));
+        Assert.StartsWith("QN161 ", Refused(packed, _ => reordered), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_writer_enforces_the_readers_version_term_limit(bool header)
+    {
+        QueenDocument WithTerms(int count)
+        {
+            var version = new QueenVersion([.. Enumerable.Repeat(1u, count)], 1, 7);
+            return new QueenDocument("x.queen", header ? version : new QueenVersion([1, 0], 1, 7),
+                [new QueenChunk("A", [new QueenEntry("x", header ? new QueenBool(true, 1, 1) : version, 1, 1)], 1, 1)]);
+        }
+
+        var valid = WithTerms(64);
+        var (read, _, told) = Read(Write(valid, null));
+        Assert.Empty(told);
+        Assert.Equal(valid.FormatVersion.Terms, read!.FormatVersion.Terms);
+        Assert.Equal(Shape(valid), Shape(read));
+
+        var problems = new List<QueenDiagnostic>();
+        Assert.Empty(QueenBinary.Write(WithTerms(65), null, ".", problems));
+        Assert.Equal("QN162", Assert.Single(problems).Code);
+    }
+
+    [Fact]
     public void A_file_that_ends_before_it_should_is_not_read()
     {
         const string told = "QN160 1:1 not a binary queen file: it ends before it should";
@@ -542,6 +586,9 @@ public sealed class QueenBinaryFormatTests
     [Fact]
     public void A_number_is_at_most_64_bits()
     {
+        Assert.Equal($"number<{long.MinValue}|{long.MinValue}>", Value(v => v.Raw(1).Varint(ulong.MaxValue)));
+        Assert.Equal("QN160 1:1 not a binary queen file: a number longer than 64 bits",
+            RefusedValue(v => v.Raw(1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02)));
         Assert.Equal("QN160 1:1 not a binary queen file: a number longer than 64 bits",
             RefusedValue(v => v.Raw(1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01)));
     }
@@ -729,9 +776,11 @@ public sealed class QueenBinaryFormatTests
         Assert.Equal("[text<a]b>, name<c>]", Again(new QueenList([new QueenText("a]b", 1, 1), new QueenIdentifier("c", 1, 1)], 1, 1)).Read);
     }
 
-    [Fact(Skip = "bug: QueenBinary.Text writes text that holds a line break as it is: a binary file's text value with one does not read back (quoted text closes on its line)")]
-    public void Text_with_a_line_break_reads_back_as_it_was()
+    [Theory]
+    [InlineData("one\ntwo")]
+    [InlineData("one\r\ntwo")]
+    public void Text_with_a_line_break_is_refused_instead_of_truncated(string value)
     {
-        Assert.Equal("text<one\ntwo>", Again(new QueenText("one\ntwo", 1, 1)).Read);
+        Assert.Contains("line break", Assert.Throws<FormatException>(() => Again(new QueenText(value, 1, 1))).Message);
     }
 }

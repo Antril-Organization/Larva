@@ -1092,14 +1092,38 @@ into namespace System.Reflection
 			/// compiler writes for a plugin; this runs in the plugin's code, on the statics it shares with the program).
 			internal static Arrive(str name, str version, AssemblyDescriber describer)
 			{
-				Assembly made = new Assembly(name, version, false, describer);
+				ArriveOrigin(name, version, describer, true);
+			}
+
+			/// A library the plugin links: reuse the assembly already known by this name, if any.
+			internal static ArriveLibrary(str name, str version, AssemblyDescriber describer)
+			{
+				ArriveOrigin(name, version, describer, false);
+			}
+
+			internal static ArriveOrigin(str name, str version, AssemblyDescriber describer, bool primary)
+			{
 				sync.Enter();
+				Assembly[] current = Loaded;
+				if (!primary)
+				{
+					loop (Assembly known in current)
+					{
+						if (known.name == name)
+						{
+							sync.Exit();
+							return;
+						}
+					}
+				}
+				Assembly made = new Assembly(name, version, false, describer);
 				List<Assembly> grown = new List<Assembly>();
-				loop (Assembly known in Loaded)
+				loop (Assembly known in current)
 					grown.Add(known);
 				grown.Add(made);
 				loaded = grown.ToArray();
-				arrived = made;
+				if (primary)
+					arrived = made;
 				sync.Exit();
 			}
 

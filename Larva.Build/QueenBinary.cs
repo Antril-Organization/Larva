@@ -31,6 +31,7 @@ namespace Larva.Build
         private static ReadOnlySpan<byte> Magic => "QBIN"u8;
         private const byte Format = 1;
         private const byte ByProfile = 1;
+        private const int MaxVersionTerms = 64;
 
         private enum Tag : byte { Text, Int, Number, False, True, Version, Name, List, Bytes, Option, Expression }
 
@@ -54,6 +55,8 @@ namespace Larva.Build
             foreach (var chunk in profile.Chunks)
             {
                 Add("chunk " + chunk.Name);
+                if (chunk.Open && OptionsOf(chunk.OtherKeys) is { } other)
+                    Add("open " + string.Join(",", other.Options));
                 foreach (var key in chunk.Keys)
                 {
                     Add(key.Name);
@@ -66,10 +69,13 @@ namespace Larva.Build
 
         /// <summary>
         /// <paramref name="document"/> in binary: by <paramref name="profile"/>'s numbers, or self-describing when it is
-        /// null. A <c>@file</c>'s bytes are read from <paramref name="folder"/> (null when the file is not there: QN127).
+        /// null. A <c>@file</c>'s bytes are read from <paramref name="folder"/> (QN127 when missing).
+        /// A version with more than 64 terms produces QN162 and no binary output.
         /// </summary>
         public static byte[] Write(QueenDocument document, QueenProfile? profile, string folder, List<QueenDiagnostic> diagnostics, bool self = false)
         {
+            if (!CheckVersion(document.FormatVersion, document.File, diagnostics))
+                return [];
             // Self-describing: names in the table, the profile's name only (to check it by when read).
             var layout = self ? null : profile;
             var names = new List<string>();
@@ -98,7 +104,8 @@ namespace Larva.Build
                     int key = spec?.Keys.FindIndex(k => k.Name == entry.Key) ?? -1;
                     int keys = spec?.Keys.Count ?? 0;
                     body.Varint(key >= 0 ? (ulong)key : (ulong)(keys + Name(entry.Key)));
-                    Value(body, entry.Value, key >= 0 ? spec!.Keys[key].Type : spec?.OtherKeys, folder, document.File, diagnostics);
+                    if (!Value(body, entry.Value, key >= 0 ? spec!.Keys[key].Type : spec?.OtherKeys, folder, document.File, diagnostics))
+                        return [];
                 }
             }
             var head = new Buffer();
@@ -118,7 +125,15 @@ namespace Larva.Build
             return head.ToArray();
         }
 
-        private static void Value(Buffer buffer, QueenValue value, ValueType? type, string folder, string file, List<QueenDiagnostic> diagnostics)
+        private static bool CheckVersion(QueenVersion version, string file, List<QueenDiagnostic> diagnostics)
+        {
+            if (version.Terms.Length <= MaxVersionTerms)
+                return true;
+            diagnostics.Add(new QueenDiagnostic("QN162", $"a binary queen version has at most {MaxVersionTerms} terms", file, version.Line, version.Column));
+            return false;
+        }
+
+        private static bool Value(Buffer buffer, QueenValue value, ValueType? type, string folder, string file, List<QueenDiagnostic> diagnostics)
         {
             switch (value)
             {
@@ -148,6 +163,8 @@ namespace Larva.Build
                     buffer.Byte((byte)(flag.Value ? Tag.True : Tag.False));
                     break;
                 case QueenVersion version:
+                    if (!CheckVersion(version, file, diagnostics))
+                        return false;
                     buffer.Byte((byte)Tag.Version);
                     buffer.Varint((ulong)version.Terms.Length);
                     foreach (uint term in version.Terms)
@@ -157,7 +174,8 @@ namespace Larva.Build
                     buffer.Byte((byte)Tag.List);
                     buffer.Varint((ulong)list.Items.Length);
                     foreach (var item in list.Items)
-                        Value(buffer, item, type is ListType { Item: var of } ? of : type, folder, file, diagnostics);
+                        if (!Value(buffer, item, type is ListType { Item: var of } ? of : type, folder, file, diagnostics))
+                            return false;
                     break;
                 case QueenBytes bytes:
                     var data = bytes.Load(folder);
@@ -172,6 +190,7 @@ namespace Larva.Build
                     buffer.String(value.Display);
                     break;
             }
+            return true;
         }
 
         /// <summary>
@@ -196,7 +215,7 @@ namespace Larva.Build
                     return (null, null);
                 }
                 bool byProfile = (reader.Byte() & ByProfile) != 0;
-                var terms = new uint[reader.Count(64)];
+                var terms = new uint[reader.Count(MaxVersionTerms)];
                 for (int i = 0; i < terms.Length; i++)
                     terms[i] = checked((uint)reader.Varint());
                 string profileName = reader.String();
@@ -260,8 +279,6 @@ namespace Larva.Build
 
         private static QueenValue Value(ref Reader reader, ValueType? type, string file, int depth)
         {
-            if (depth > QueenParser.MaxListDepth)
-                throw new FormatException($"lists nest more than {QueenParser.MaxListDepth} deep");
             switch ((Tag)reader.Byte())
             {
                 case Tag.Text:
@@ -280,13 +297,15 @@ namespace Larva.Build
                 case Tag.True:
                     return new QueenBool(true, 0, 0);
                 case Tag.Version:
-                    var terms = new uint[reader.Count(64)];
+                    var terms = new uint[reader.Count(MaxVersionTerms)];
                     for (int i = 0; i < terms.Length; i++)
                         terms[i] = checked((uint)reader.Varint());
                     return new QueenVersion(terms, 0, 0);
                 case Tag.Name:
                     return new QueenIdentifier(reader.String(), 0, 0);
                 case Tag.List:
+                    if (depth >= QueenParser.MaxListDepth)
+                        throw new FormatException($"lists nest more than {QueenParser.MaxListDepth} deep");
                     var items = new QueenValue[reader.Count()];
                     for (int i = 0; i < items.Length; i++)
                         items[i] = Value(ref reader, type is ListType { Item: var of } ? of : type, file, depth + 1);
@@ -321,6 +340,7 @@ namespace Larva.Build
         /// A document as queen text (what <c>larva queen unpack</c> writes): bytes as <c>b64"…"</c>, text quoted when it
         /// would read as something else.
         /// </summary>
+        /// <exception cref="FormatException">A text value contains a line break, which Queen text cannot represent.</exception>
         public static string Text(QueenDocument document)
         {
             var text = new StringBuilder($"queen {string.Join('.', document.FormatVersion.Terms)};\n");
@@ -335,6 +355,8 @@ namespace Larva.Build
 
         private static string Written(QueenValue value) => value switch
         {
+            QueenText text when text.Value.AsSpan().ContainsAny('\r', '\n') =>
+                throw new FormatException("a text value contains a line break that Queen text cannot represent"),
             QueenText text when QueenParser.Classify(text.Value.Trim(), 0, 0) is QueenText && text.Value == text.Value.Trim()
                                 && text.Value.Length > 0 && !text.Value.Contains(',') && !text.Value.Contains("//") && !System.Text.RegularExpressions.Regex.IsMatch(text.Value, @"\s/\*") && !text.Value.Contains("$[")
                                 && !text.Value.Contains(']')
@@ -412,7 +434,10 @@ namespace Larva.Build
                 for (int shift = 0; shift < 64; shift += 7)
                 {
                     byte b = Byte();
-                    value |= (ulong)(b & 0x7F) << shift;
+                    int payload = b & 0x7F;
+                    if (shift == 63 && payload > 1)
+                        throw new FormatException("a number longer than 64 bits");
+                    value |= (ulong)payload << shift;
                     if (b < 0x80)
                         return value;
                 }

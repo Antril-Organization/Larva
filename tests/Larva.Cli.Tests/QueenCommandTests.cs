@@ -108,6 +108,7 @@ public sealed class QueenCommandTests
             chunk API required:
                name: TEXT = $folder
                logo: BYTES(max 1KB)
+               version: VERSION
             chunk ENDPOINT many:
                path: TEXT  required
                method: [get, post] = get
@@ -133,8 +134,28 @@ public sealed class QueenCommandTests
         (code, output) = larva.Run("queen", "unpack", "api.qbin", "-o", "back.queen");
         Assert.True(code == 1 && output.Contains("QN101"), "never over a file that is there: " + output);
 
+        string extraTerms = string.Join('.', Enumerable.Repeat("1", 65));
+        File.WriteAllText(Path.Combine(root, "api.queen"), $"queen 1.0;\n\nchunk API:\n   version: v{extraTerms}\n");
+        (code, output) = larva.Run("queen", "pack", "api.queen", "-o", "too-many.qbin");
+        Assert.True(code == 1 && output.Contains("QN162") && !File.Exists(Path.Combine(root, "too-many.qbin")), output);
+
         File.WriteAllText(Path.Combine(root, "api.queen"), "queen 1.0;\n\nchunk API:\n   logo: @missing.png\n");
         (code, output) = larva.Run("queen", "pack", "api.queen", "-o", "broken.qbin");
         Assert.True(code == 1 && output.Contains("QN127") && !File.Exists(Path.Combine(root, "broken.qbin")), "a file with errors is not packed: " + output);
+    }
+
+    [Fact]
+    public void A_binary_text_value_with_a_line_break_does_not_create_an_unpack_output()
+    {
+        string root = TestEnvironment.TempFolder("queen-unpack-line-break");
+        // A self describing QBIN: queen 1.0, no profile, names A and x, one text entry.
+        File.WriteAllBytes(Path.Combine(root, "multi.qbin"),
+            [.. "QBIN"u8, 1, 0, 2, 1, 0, 0, 2, 1, (byte)'A', 1, (byte)'x', 1, 0, 1, 1, 0, 7, .. "one\ntwo"u8]);
+        var larva = new LarvaProcess { WorkingDirectory = root, Config = Path.Combine(root, "defaults.json"), UserLanguages = Path.Combine(root, "user-languages") };
+
+        var (code, output) = larva.Run("queen", "unpack", "multi.qbin");
+        Assert.Equal(1, code);
+        Assert.Contains("QN163", output);
+        Assert.False(File.Exists(Path.Combine(root, "multi.queen")));
     }
 }

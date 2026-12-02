@@ -285,12 +285,10 @@ namespace Larva.Hir.Lowering
             int entryType = Assembly.EntryPoint is { IsDefinition: true } e ? e.Type : -1;
             kit.Entry = entryType >= 0 ? kit.OriginIndex(entryType) : -1;
             var made = new List<H.Expr>();
+            var arrivals = new List<H.Stmt>();
             for (int o = 0; o < kit.Origins.Count; o++)
             {
                 var origin = kit.Origins[o];
-                // A plugin describes its own assembly only: the program that loads it has the others.
-                if (Options.Plugin && origin.Assembly != Assembly.Name)
-                    continue;
                 var describer = new H.TypeDef
                 {
                     Namespace = "System.Reflection",
@@ -324,7 +322,12 @@ namespace Larva.Hir.Lowering
                 var describerValue = Convert(new H.NewExpr(H.MemberToken.Def(index, constructor), [], [], self), H.ConversionKind.Upcast, describerBase);
                 if (Options.Plugin)
                 {
-                    PluginMain(kit, Text(origin.Assembly), Text(version), describerValue);
+                    string register = origin.Assembly == Assembly.Name ? "Arrive" : "ArriveLibrary";
+                    int arrive = Assembly.Types[kit.AssemblyClass].Methods.FindIndex(m => m.Name == register && m.Parameters.Count == 3 && m.IsStatic);
+                    if (arrive < 0)
+                        throw new LoweringException($"System.Reflection.Assembly has no {register}(name, version, describer): a System.Core older than this larva");
+                    arrivals.Add(Exec(new H.CallExpr(null, H.MemberToken.Def(kit.AssemblyClass, arrive), [],
+                        [Text(origin.Assembly), Text(version), describerValue], H.HirType.Void)));
                     continue;
                 }
                 made.Add(new H.NewExpr(assemblyConstructor,
@@ -333,7 +336,10 @@ namespace Larva.Hir.Lowering
                     [], assemblyType));
             }
             if (Options.Plugin)
+            {
+                PluginMain(arrivals);
                 return;
+            }
             var assemblies = Assembly.Types[kit.Assemblies];
             int all = assemblies.Methods.FindIndex(m => m.Name == "All" && m.Parameters.Count == 0);
             if (all < 0)
@@ -343,14 +349,10 @@ namespace Larva.Hir.Lowering
 
         /// <summary>
         /// A plugin's <c>$Plugin.Main()</c>, which <c>larva_plugin_start</c> calls once the plugin's ids are set and its
-        /// static constructors have run: <c>Assembly.Arrive</c> adds the plugin's assembly to the program's
-        /// (Assembly.Loaded, a static the plugin shares with the program), where Assembly.Load finds it.
+        /// static constructors have run. The plugin registers its own assembly and any libraries absent from the host.
         /// </summary>
-        private void PluginMain(ReflectionKit kit, H.Expr name, H.Expr version, H.Expr describer)
+        private void PluginMain(List<H.Stmt> arrivals)
         {
-            int arrive = Assembly.Types[kit.AssemblyClass].Methods.FindIndex(m => m.Name == "Arrive" && m.Parameters.Count == 3 && m.IsStatic);
-            if (arrive < 0)
-                throw new LoweringException("System.Reflection.Assembly has no Arrive(name, version, describer): a System.Core older than this larva");
             var plugin = new H.TypeDef
             {
                 Namespace = "",
@@ -361,7 +363,7 @@ namespace Larva.Hir.Lowering
             };
             Assembly.Add(plugin);
             AddMethod(plugin, "Main", H.HirType.Void, [],
-                Block(Exec(new H.CallExpr(null, H.MemberToken.Def(kit.AssemblyClass, arrive), [], [name, version, describer], H.HirType.Void)), Return(null)),
+                Block([.. arrivals, Return(null)]),
                 H.MethodFlags.Static);
         }
 

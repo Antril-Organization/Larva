@@ -161,7 +161,17 @@ internal static class QueenCommand
             Console.Error.WriteLine($"error QN101: `{target}` is there already (larva queen unpack never overwrites: -o names another)");
             return 1;
         }
-        File.WriteAllText(target, QueenBinary.Text(document));
+        string text;
+        try
+        {
+            text = QueenBinary.Text(document);
+        }
+        catch (FormatException e)
+        {
+            Console.Error.WriteLine(new QueenDiagnostic("QN163", e.Message, path, 1, 1));
+            return 1;
+        }
+        File.WriteAllText(target, text);
         Console.WriteLine(target);
         return 0;
     }

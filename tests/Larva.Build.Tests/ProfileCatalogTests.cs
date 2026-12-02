@@ -182,6 +182,17 @@ public sealed class ProfileCatalogTests : IDisposable
     }
 
     [Fact]
+    public void A_failed_tool_lookup_can_still_find_a_global_profile()
+    {
+        string global = Template("global", "shop");
+        Environment.SetEnvironmentVariable("LARVA_PROFILES", At("global"));
+        ProfileCatalog.ToolFolders = _ => throw new IOException("tool store unavailable");
+
+        Assert.Equal(global, ProfileCatalog.SourceOf("shop", At("app")));
+        Assert.Equal("global", ProfileCatalog.KindOf("shop", At("app")));
+    }
+
+    [Fact]
     public void A_repository_marked_by_a_git_file_stops_the_search_too()
     {
         Directory.CreateDirectory(At("worktree/app"));

@@ -104,8 +104,6 @@ public sealed class PluginBuildTests
     [Fact]
     public void A_plugin_s_own_library_statics_keep_their_initial_values()
     {
-        if (!OperatingSystem.IsWindows())
-            return;
         var world = ProjectWorld.Shared;
         string folder = Path.Combine(world.World.Root, "plugin-own-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(folder);
@@ -118,19 +116,55 @@ public sealed class PluginBuildTests
         string mod = Path.Combine(folder, "mod");
         Directory.CreateDirectory(mod);
         File.WriteAllText(Path.Combine(mod, "project.queen"), Queen("Mod", "plugin", "../Own.dll"));
-        File.WriteAllText(Path.Combine(mod, "Mod.ant"),
-            "import System;\nimport Own;\n\ninto namespace Mod\n{\n\tpublic class Change\n\t{\n\t\tpublic:\n\t\t\tnew() { Console.WriteLine(\"own: \" + Data.K + \" \" + Data.F); }\n\t}\n}\n");
-        world.In(mod).Ok("build");
+        File.WriteAllText(Path.Combine(mod, "Mod.ant"), """
+            import System;
+            import System.Reflection;
+            import Own;
+
+            into namespace Mod
+            {
+                public class Change
+                {
+                    public:
+                        new()
+                        {
+                            Console.WriteLine("own: " + Data.K + " " + Data.F);
+                            if (typeof(Data).Assembly is Assembly assembly)
+                                Console.WriteLine("origin: " + assembly.Name);
+                        }
+                }
+            }
+            """);
+        bool native = OperatingSystem.IsWindows();
+        world.In(mod).Ok(native ? ["build"] : ["build", "--check"]);
 
         string app = Path.Combine(folder, "app");
         Directory.CreateDirectory(app);
         File.WriteAllText(Path.Combine(app, "project.queen"), Queen("App", "exe"));
-        File.WriteAllText(Path.Combine(app, "Program.ant"), Program);
-        world.In(app).Ok("build");
+        File.WriteAllText(Path.Combine(app, "Program.ant"), Program.Replace(
+            """str name = "Mod" + ".Change";""", """
+            str own = "Own" + ".Data";
+            if (Type.Find(own) is Type data)
+                Console.WriteLine("found: " + data.FullName);
+            i32 shared = 0;
+            loop (Assembly assembly in Assembly.Loaded)
+            {
+                if (assembly.Name == "Shared")
+                    shared += 1;
+            }
+            Console.WriteLine("shared assemblies: " + shared);
+            str name = "Mod" + ".Change";
+            """));
+        world.In(app).Ok(native ? ["build"] : ["build", "--check"]);
+        if (!native)
+            return;
 
         var (code, output) = Execute(Path.Combine(app, "bin", "App.exe"), Path.Combine(mod, "bin", "Mod.dll"));
         Assert.True(code == 0, $"App.exe exited {code}:\n{output}");
         Assert.Contains("own: 42 -2.25", output);
+        Assert.Contains("origin: Own", output);
+        Assert.Contains("found: Own.Data", output);
+        Assert.Contains("shared assemblies: 1", output);
     }
 
     [Fact]
