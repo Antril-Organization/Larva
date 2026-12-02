@@ -145,11 +145,17 @@ rules:
    error when BUILD.target == wasm and BUILD.backend == x64: "the x64 back end does not make WebAssembly"
 ```
 
-Types: `TEXT`, `IDENTIFIER`, `NAME`, `INT(a..b)`, `NUMBER`, `BOOL`, `VERSION`, `PATH`/`RPATH`/`APATH`, `FILE(.ext…)`, `FOLDER`, `GLOB`, `URL`, `REGEX("…")`, `[a, b]`, `LIST(T)`, and `A | B`. Modifiers: `= default`, `required`, `many`, `only when …`, `required when …`, `deprecated "…"`, `example "…"`. Larva's own profiles are in [`Profiles/`](Profiles) (built into larva); a folder in `LARVA_PROFILES`, or `Profiles/` next to larva, adds profiles or replaces those.
+Types: `TEXT`, `IDENTIFIER`, `NAME`, `INT(a..b)`, `NUMBER`, `BOOL`, `VERSION`, `PATH`/`RPATH`/`APATH`, `FILE(.ext…)`, `FOLDER`, `GLOB`, `URL`, `REGEX("…")`, `[a, b]`, `LIST(T)`, and `A | B`. Modifiers: `= default`, `required`, `many`, `only when …`, `required when …`, `deprecated "…"`, `example "…"`. Larva's own profiles are in [`Profiles/`](Profiles) (built into larva); a folder in `LARVA_PROFILES`, or `profiles/` next to larva, adds profiles or replaces those.
 
 Tools bring profiles too: a tool's project keeps them in `profiles/<name>/template.tqueen`, `larva hive pack` puts them in its package, and a file sees the profiles of its project's tools (`TOOLS`) and of the user's (`larva tool install -g`). So Nest's `nest.queen` is checked and completed wherever Nest is installed. A repository can keep its own in `.larva/profiles/`. Larva's own names (`project`, `package`) cannot be replaced by a tool or a repository.
 
-`larva queen read <file.queen>` checks a file against its profile and writes it as JSON: every key with its value or its default, and the problems (exit code 1 on errors). Tools read their settings with it.
+A profile can be a project of its own: `larva new Queen-Profile Shop` makes `project.queen` (`type: profile`), `profiles/shop/template.tqueen` and `examples/shop.queen`. `larva build` checks the templates and the examples (it compiles nothing), and `larva hive publish` publishes the profiles; a project that adds the package (`larva hive add Author/Shop`) gets its `shop.queen` checked and completed. A project's files also see its own `profiles/`.
+
+`larva queen read <file.queen>` checks a file against its profile and writes it as JSON: every key with its value or its default, and the problems (exit code 1 on errors). Tools read their settings with it. `larva queen new <profile>` writes a new `<profile>.queen` of a profile the folder sees: its chunks with their docs, the keys' defaults written and the other keys as comments with what they take.
+
+A chunk a template declares `many` (`chunk ENDPOINT many:`) may be written any number of times, each checked on its own; `larva queen read` gives a list of objects. A `BYTES` key takes bytes: `b64"…"`, `hex"…"` or `@logo.png` (a file's, relative to the queen file), `BYTES(max 2MB)` no more than that.
+
+`larva queen pack <file.queen>` writes the file in binary (`.qbin`): chunks and keys by their number in the profile, an enumeration's value by its option's number, bytes as they are (no base64), a header with the profile's name and the hash of its layout (a file packed by another version of the profile is QN161). It is a fraction of the text and of its JSON, and is read with no tokenizing. `--self` writes the names too, to read without the profile. `larva queen read` reads `.qbin` files as it reads text, and `larva queen unpack` writes one back as text.
 
 ## Platform support
 

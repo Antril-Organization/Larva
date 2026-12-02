@@ -7,6 +7,37 @@ namespace Larva.Hir.Tests;
 /// <summary>Larva HIR: the model, the text form and the <c>.lva</c> format (round trips, lazy bodies, speed).</summary>
 public sealed class HirTests : CheckedTest
 {
+    /// <summary>
+    /// Linked assemblies keep where each input's types and attributes are, and its version: reflection gives the
+    /// program's assemblies from them (Assembly.Loaded, Assembly.Version, Assembly.GetCustomAttributes).
+    /// </summary>
+    [Fact]
+    public void Linking_keeps_each_input_assemblys_types_attributes_and_version()
+    {
+        HirAssembly Library(string name, int[] version, int types, int attributes)
+        {
+            var assembly = new HirAssembly { Name = name, Version = version };
+            var marker = new TypeDef { Namespace = name, Name = "Marker", Kind = TypeKind.Class, Access = Access.Public };
+            int constructor = marker.AddMethod(new MethodDef(".new", HirType.Void) { Kind = MethodKind.Constructor, Access = Access.Public });
+            int index = assembly.Add(marker).Index;
+            for (int t = 1; t < types; t++)
+                assembly.Add(new TypeDef { Namespace = name, Name = "T" + t, Kind = TypeKind.Class, Access = Access.Public });
+            for (int a = 0; a < attributes; a++)
+                assembly.Attributes.Add(new HirAttribute(MemberToken.Def(index, constructor), []));
+            return assembly;
+        }
+        var linked = Linking.HirLinker.Link("Program", [LvaFormat.Write(Library("First", [2, 3], 3, 1)), LvaFormat.Write(Library("Second", [1, 0, 7], 2, 2))]);
+        Check("the two assemblies link", linked.Success, string.Join("; ", linked.Errors));
+        Require();
+        var origins = linked.Assembly!.Origins;
+        Check("an origin per input, in order", origins.Select(o => o.Assembly).SequenceEqual(["First", "Second"]), string.Join(", ", origins.Select(o => o.Assembly)));
+        Check("each origin's types", origins[0] is { FirstType: 0, TypeCount: 3 } && origins[1] is { FirstType: 3, TypeCount: 2 });
+        Check("each origin's version", origins[0].Version.SequenceEqual([2, 3]) && origins[1].Version.SequenceEqual([1, 0, 7]));
+        Check("each origin's attributes, which name its own types",
+            origins[0] is { FirstAttribute: 0, AttributeCount: 1 } && origins[1] is { FirstAttribute: 1, AttributeCount: 2 }
+            && linked.Assembly.Attributes[0].Constructor.Type == 0 && linked.Assembly.Attributes[2].Constructor.Type == 3);
+    }
+
     [Fact]
     public void Lva_round_trip_keeps_metadata_text_and_bytes()
     {

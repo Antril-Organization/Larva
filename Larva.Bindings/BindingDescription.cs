@@ -171,10 +171,18 @@ namespace Larva.Bindings
                         var definition = ParseStruct(Value(words, lineNumber), lineNumber, words[0] == "union") with { Namespace = currentNamespace, File = currentFile };
                         if (description.Structs.Any(s => s.Name == definition.Name))
                             throw new BindingException($"line {lineNumber}: struct `{definition.Name}` is declared twice");
+                        // (An enum of the same name is not refused here: C keeps the two apart, and a profile, which names
+                        // both, says the clash with the names it gives them.)
                         foreach (var (_, type) in definition.Fields)
                         {
                             string element = type.TrimEnd('*');
-                            if (element.Length == type.Length && element != definition.Name && probeStructs.ContainsKey(element) && !description.Structs.Any(s => s.Name == element))
+                            bool byValue = element.Length == type.Length;
+                            // `T[N]`: N of them in a row, by value too.
+                            while (byValue && element.EndsWith(']') && element.LastIndexOf('[') is var bracket && bracket > 0)
+                                element = element[..bracket].Trim();
+                            if (byValue && element == definition.Name)
+                                throw new BindingException($"line {lineNumber}: struct `{element}` holds itself by value (it can point to itself: `{element}*`)");
+                            if (byValue && probeStructs.ContainsKey(element) && !description.Structs.Any(s => s.Name == element))
                                 throw new BindingException($"line {lineNumber}: struct `{element}` is held by value before it is declared");
                             ParseType(type, lineNumber, probe, parameter: false, probeStructs, field: true, probeEnums);
                         }
@@ -203,6 +211,8 @@ namespace Larva.Bindings
                 string stem = Path.GetFileNameWithoutExtension(description.Library);
                 if (stem.StartsWith("lib", StringComparison.Ordinal) && stem.Length > 3)
                     stem = stem[3..];
+                if (stem.Length == 0)
+                    throw new BindingException($"`library {description.Library}` has no name to make the class from: say `class Name`");
                 description.Class = char.ToUpperInvariant(stem[0]) + stem[1..];
             }
             if (description.Assembly.Length == 0)
@@ -232,6 +242,8 @@ namespace Larva.Bindings
             }
             if (entry.Length == 0 || name.Length == 0)
                 throw new BindingException($"line {lineNumber}: the function has no name");
+            if (entry.Any(char.IsWhiteSpace) || name.Any(char.IsWhiteSpace))
+                throw new BindingException($"line {lineNumber}: a function's name is one word, not `{head}` (the result comes after the parameters: `Name(type param, …) : result`)");
             var parameters = new List<(string, string)>();
             string inside = line[(open + 1)..close].Trim();
             if (inside.Length > 0)
@@ -366,12 +378,16 @@ namespace Larva.Bindings
         }
 
         /// <summary>Size and alignment of a description type as C lays it out (a struct sequential, a union its largest member).</summary>
-        public static (int Size, int Align) Layout(string type, IReadOnlyList<BindingStruct> structs, IReadOnlyList<BindingEnum>? enums = null)
+        public static (int Size, int Align) Layout(string type, IReadOnlyList<BindingStruct> structs, IReadOnlyList<BindingEnum>? enums = null) =>
+            Layout(type, structs, enums, []);
+
+        /// <summary><paramref name="inside"/>: the structs being laid out (one that holds itself by value, alone or through others, has no layout).</summary>
+        private static (int Size, int Align) Layout(string type, IReadOnlyList<BindingStruct> structs, IReadOnlyList<BindingEnum>? enums, HashSet<string> inside)
         {
             type = type.Trim();
             if (type.EndsWith(']') && type.LastIndexOf('[') is var bracket && bracket > 0 && int.TryParse(type[(bracket + 1)..^1], out int count))
             {
-                var (elementSize, elementAlign) = Layout(type[..bracket], structs, enums);
+                var (elementSize, elementAlign) = Layout(type[..bracket], structs, enums, inside);
                 return (elementSize * count, elementAlign);
             }
             if (type.EndsWith('*') || type.StartsWith("func*", StringComparison.Ordinal))
@@ -389,10 +405,12 @@ namespace Larva.Bindings
                     return Layout(enumeration.Underlying, structs);
                 throw new BindingException($"`{type}` has no layout");
             }
+            if (!inside.Add(type))
+                throw new BindingException($"`{type}` holds itself by value: it has no layout");
             int size = 0, align = 1;
             foreach (var (_, fieldType) in definition.Fields)
             {
-                var (fieldSize, fieldAlign) = Layout(fieldType, structs, enums);
+                var (fieldSize, fieldAlign) = Layout(fieldType, structs, enums, inside);
                 if (definition.Pack > 0)
                     fieldAlign = Math.Min(fieldAlign, definition.Pack);
                 align = Math.Max(align, fieldAlign);
@@ -401,6 +419,7 @@ namespace Larva.Bindings
                 else
                     size = (size + fieldAlign - 1) / fieldAlign * fieldAlign + fieldSize;
             }
+            inside.Remove(type);
             return ((size + align - 1) / align * align, align);
         }
 

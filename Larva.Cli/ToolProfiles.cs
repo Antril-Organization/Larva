@@ -3,7 +3,7 @@ using Larva.Build;
 using Larva.Build.Profiles;
 
 /// <summary>
-/// The queen profiles tools bring: a tool package carries <c>profiles/&lt;name&gt;/template.tqueen</c> (its project's
+/// The queen profiles packages bring (tools, and `type: profile` packages in DEPS): a package carries <c>profiles/&lt;name&gt;/template.tqueen</c> (its project's
 /// <c>profiles/</c> folder, packed by <c>larva hive pack</c>), and a file sees the profiles of its project's tools (TOOLS,
 /// at the versions its hive.lock pins), then those of the user's tools (<c>larva tool install -g</c>). Profiles are
 /// declarations only: what a tool brings runs nothing (the package was checked when it was installed).
@@ -48,7 +48,9 @@ internal static class ToolProfiles
                 ? new HiveCache(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(queen)!, written.Value.Display)))
                 : HiveCache.Default();
             var pins = HiveLock.Load(Path.GetDirectoryName(queen)!);
+            // Its tools (TOOLS) and its packages (DEPS: a `type: profile` package is a profile set other projects use).
             foreach (var value in document.Named("TOOLS").SelectMany(c => c.Entries).Where(e => e.Key == "tool")
+                         .Concat(document.Named("DEPS").SelectMany(c => c.Entries).Where(e => e.Key == "package"))
                          .SelectMany(e => e.Value is QueenList list ? list.Items : [e.Value]))
             {
                 if (PackageReference.Parse(value.Display) is not { } tool)

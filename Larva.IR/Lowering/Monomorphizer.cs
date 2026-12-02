@@ -116,7 +116,22 @@ namespace Larva.IR.Lowering
                     if (structs[s].Base is { } baseType && structs[s].Generics.Length == 0)
                         structs[s] = structs[s] with { Base = MapType(baseType) as StructType, Fields = [.. structs[s].Fields.Select(MapType)] };
                 }
+                if (slots is { Publish: true })
+                    Publish(slots);
                 return new IrModule([.. structs], [.. functions.Select(f => f!)]) { Name = module.Name, Domains = module.Domains, Data = module.Data, Globals = [.. globals.Select(g => g with { Type = MapType(g.Type) })] };
+            }
+
+            /// <summary>The ids this program gave (every class's range, every type it asked a typeid of), for its plugins.</summary>
+            private void Publish(IdSlots published)
+            {
+                foreach (var (type, id) in typeIds)
+                    published.Published.Add((IdKind.Type, Unmap(type), id));
+                ClassIdOf(-1, false);
+                foreach (var (structId, (id, end)) in classIds!)
+                {
+                    published.Published.Add((IdKind.Class, new StructType(structId), id));
+                    published.Published.Add((IdKind.ClassEnd, new StructType(structId), end));
+                }
             }
 
             /// <summary>The specialized instances of a generic function made so far.</summary>
@@ -829,8 +844,12 @@ namespace Larva.IR.Lowering
                     return index;
                 var def = module.Globals[global];
                 index = globals.Count;
+                // A shared static of a generic type (GlobalDef.Shared): each instance shared by its arguments' portable names.
+                string? shared = def.Shared is { } name
+                    ? $"{name}<{string.Join(", ", arguments.Select(a => System.Text.RegularExpressions.Regex.Replace(IrPrinter.FormatType(Unmap(a), module), @"[^\s<>,&*?\[\]]+::", "")))}>"
+                    : null;
                 globals.Add(new GlobalDef($"{def.Name}<{string.Join(", ", arguments.Select(a => IrPrinter.FormatType(Unmap(a), module)))}>",
-                    def.Type.Substitute([.. arguments.Select(Unmap)]), def.Initial));
+                    def.Type.Substitute([.. arguments.Select(Unmap)]), def.Initial) { Shared = shared });
                 globalInstances.Add(key, index);
                 return index;
             }
@@ -885,8 +904,8 @@ namespace Larva.IR.Lowering
             private Rvalue MapRvalue(Rvalue rvalue, Func<IrType, IrType> map) => rvalue switch
             {
                 GlobalRvalue { TypeArguments.Length: > 0 } global => new GlobalRvalue(InstantiateGlobal(global.Global, [.. global.TypeArguments.Select(map)])),
-                TypeIdRvalue typeId when slots is not null => Rvalue.ReadGlobal(Slot(IdKind.Type, Unmap(map(typeId.Type)))),
-                ClassIdRvalue classId when slots is not null => Rvalue.ReadGlobal(Slot(classId.End ? IdKind.ClassEnd : IdKind.Class,
+                TypeIdRvalue typeId when slots is { Publish: false } => Rvalue.ReadGlobal(Slot(IdKind.Type, Unmap(map(typeId.Type)))),
+                ClassIdRvalue classId when slots is { Publish: false } => Rvalue.ReadGlobal(Slot(classId.End ? IdKind.ClassEnd : IdKind.Class,
                     new StructType(((StructType)Unmap(map(classId.Class))).Id))),
                 TypeIdRvalue typeId => Rvalue.Use(Operand.Int(TypeIdOf(map(typeId.Type)), IrType.I32)),
                 ImplementationRvalue implementation => ResolveImplementation(implementation.Requirement.Map(t => Unmap(map(t)))),

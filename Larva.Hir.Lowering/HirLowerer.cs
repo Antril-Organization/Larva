@@ -31,6 +31,20 @@ namespace Larva.Hir.Lowering
         public bool ClosedWorld { get; init; } = true;
 
         /// <summary>
+        /// Code may be loaded later (Assembly.Load of a plugin, or the plugin itself): classes the program does not know may
+        /// derive from its own, so virtual calls stay virtual (whatever <see cref="ClosedWorld"/> says) and a type test whose
+        /// range fails asks the runtime about an id it gave to a loaded class (<c>class.is</c>).
+        /// </summary>
+        public bool OpenWorld { get; init; }
+
+        /// <summary>
+        /// The program is a plugin (an assembly loaded at run time by a program built with <see cref="OpenWorld"/>): its types
+        /// are described whole for reflection, the static constructors of other assemblies' types are left to the program
+        /// that loads it, and <c>$Plugin.Main</c> hands the program its assembly.
+        /// </summary>
+        public bool Plugin { get; init; }
+
+        /// <summary>
         /// The program runs from its entry (and exported functions) only, as an executable or a DLL does: only the static
         /// constructors of the types those can reach run. Off for hosts that call any function of the program.
         /// </summary>
@@ -312,7 +326,21 @@ namespace Larva.Hir.Lowering
         public static LoweringResult Lower(H.HirAssembly assembly, LoweringOptions? options = null)
         {
             var lowerer = new HirLowerer(assembly, options ?? LoweringOptions.Default);
-            return lowerer.Run();
+            try
+            {
+                return lowerer.Run();
+            }
+            catch (Exception e) when (e is KeyNotFoundException or InvalidCastException or IndexOutOfRangeException or ArgumentOutOfRangeException or NullReferenceException)
+            {
+                // HIR that is not what a frontend may give (an index past its table, a node of the wrong type): the
+                // errors found before it went wrong say why, else that it did.
+                lock (lowerer.errors)
+                {
+                    if (lowerer.errors.Count == 0)
+                        lowerer.errors.Add(new LoweringError(assembly.Name, $"the HIR is not valid ({e.GetType().Name}: {e.Message})", null));
+                    return new LoweringResult { Module = null, Errors = [.. lowerer.errors], Functions = new Dictionary<H.MemberToken, int>() };
+                }
+            }
         }
 
         internal void Error(string where, string message, H.SourceLocation at = default)
@@ -333,13 +361,29 @@ namespace Larva.Hir.Lowering
         /// here as well, in this domain, since its objects would not be this domain's anyway. With
         /// <see cref="LoweringOptions.ExportAll"/> everything internal is exported, which is what lets another domain declare it.
         /// </summary>
+        /// <summary>
+        /// The name a static of a library's type goes by in every image of a program that loads code at run time (and in
+        /// that code): see <see cref="GlobalDef.Shared"/> (a generic type's: each instance by its arguments, made by the
+        /// monomorphizer). Null for the program's own statics, and in a closed world. One with an initial constant is
+        /// shared too: its cell gets the value from the tables the runtime reads (OpenWorldBuilder's <c>=</c> lines).
+        /// </summary>
+        internal string? SharedStatic(TypeInfo info, string field)
+        {
+            if (!Options.OpenWorld && !Options.Plugin)
+                return null;
+            string? origin = null;
+            for (int t = info.Index; t >= 0 && origin is null; t = Assembly.Types[t].DeclaringType)
+                origin = Assembly.OriginOf(t);
+            return origin is null || origin == Assembly.Name ? null : $"{info.Name}.{field}";
+        }
+
         /// <summary>The input assembly a type comes from when that assembly is a GC domain of its own (<see cref="LoweringOptions.ExternalAssemblies"/>), else null.</summary>
         internal string? ExternalOrigin(TypeInfo info) =>
             Options.ExternalAssemblies.Count > 0 && Assembly.OriginOf(info.Index) is { } origin && Options.ExternalAssemblies.Contains(origin) ? origin : null;
 
         /// <summary>
         /// Whether a value of this type crosses between GC domains: numbers, bools and pointers to them (packets, see
-        /// System.Exchange). Handles, borrows, arrays, structs and functions belong to one domain's objects.
+        /// System.Runtime.Exchange). Handles, borrows, arrays, structs and functions belong to one domain's objects.
         /// </summary>
         internal static bool Crosses(IrType type) => type.Walk().All(t =>
             t is not (GcType or BoxType or IR.ReferenceType or StructType or IR.ArrayType or FunctionType)
@@ -366,7 +410,7 @@ namespace Larva.Hir.Lowering
         /// <summary>The error for using a member of another GC domain that cannot cross: what it is, why, and what does cross.</summary>
         internal static string CrossingError(string what, string origin, string reason) =>
             $"{what} belongs to the GC domain of `{origin}` (a library built for another gc): {reason}. " +
-            "Between domains cross only static functions over numbers, bools and `u8*` packets: pack strings and bytes with System.Exchange";
+            "Between domains cross only static functions over numbers, bools and `u8*` packets: pack strings and bytes with System.Runtime.Exchange";
 
         private void ApplyLinkage()
         {
@@ -775,7 +819,7 @@ namespace Larva.Hir.Lowering
                         H.EnumConstant e => e.Value,
                         _ => (System.Numerics.BigInteger?)null,
                     };
-                    Globals.Add(new GlobalDef($"{info.Name}.{field.Name}", type, initial) { GenericCount = info.GenericCount });
+                    Globals.Add(new GlobalDef($"{info.Name}.{field.Name}", type, initial) { GenericCount = info.GenericCount, Shared = SharedStatic(info, field.Name) });
                     continue;
                 }
                 info.FieldIndex[f] = fields.Count;

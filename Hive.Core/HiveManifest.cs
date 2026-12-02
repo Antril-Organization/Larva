@@ -74,6 +74,19 @@ namespace Hive
             }
             if (manifest is null)
                 throw new HiveException("hive.json is empty");
+            // What the file leaves out has its default; what it says is null where a value goes is a mistake.
+            if (manifest.Files is null || manifest.Dependencies is null || manifest.Kind is null)
+            {
+                bool Null(string name) => System.Text.Json.Nodes.JsonNode.Parse(bytes) is System.Text.Json.Nodes.JsonObject o && o.TryGetPropertyValue(name, out var value) && value is null;
+                if (Null("files") || Null("dependencies") || Null("kind"))
+                    throw new HiveException("hive.json is not valid: `files`, `dependencies` and `kind` are not null");
+                manifest = manifest with { Files = manifest.Files ?? [], Dependencies = manifest.Dependencies ?? [], Kind = manifest.Kind ?? "compiled" };
+            }
+            // A manifest that says no format is in the first one.
+            if (manifest.Format == 0)
+                manifest = manifest with { Format = 1 };
+            if (manifest.Package is null || manifest.Version is null)
+                throw new HiveException("hive.json is not valid: it names no `package` or no `version`");
             if (manifest.Format > CurrentFormat)
                 throw new HiveException($"the package is in format {manifest.Format}; this Hive reads up to {CurrentFormat}: update Hive");
             if (PackageReference.Parse(manifest.Package) is not { Version: null })
@@ -82,15 +95,30 @@ namespace Hive
                 throw new HiveException($"`{manifest.Version}` is not a version");
             if (manifest.Command is { } command && !QueenProject.IsCommandName(command))
                 throw new HiveException($"`{command}` is not a tool command (lower-case letters, digits and `-`)");
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long total = 0;
             foreach (var file in manifest.Files)
             {
+                if (file?.Path is null || file.Sha256 is null)
+                    throw new HiveException("the package describes a file badly: it has no `path` or no `sha256`");
+                if (!paths.Add(file.Path))
+                    throw new HiveException($"the package lists `{file.Path}` twice");
+                // A file is no folder of another: `a` and `a/b` cannot both be unpacked.
+                for (int slash = file.Path.IndexOf('/'); slash >= 0; slash = file.Path.IndexOf('/', slash + 1))
+                    paths.Add(file.Path[..slash] + "/");
+                if (file.Size >= 0 && (total += file.Size) < 0)
+                    throw new HiveException($"the package unpacks to more than {HiveArchive.MaxUnpacked} bytes");
                 if (!HiveArchive.SafePath(file.Path))
                     throw new HiveException($"the package names an unsafe path: `{file.Path}`");
                 if (file.Size < 0 || file.Sha256.Length != 64)
                     throw new HiveException($"the package describes `{file.Path}` badly");
             }
+            if (manifest.Files.FirstOrDefault(f => paths.Contains(f.Path + "/")) is { } both)
+                throw new HiveException($"the package has `{both.Path}` as a file and as a folder");
             foreach (var dependency in manifest.Dependencies)
             {
+                if (dependency?.Package is null || dependency.Version is null)
+                    throw new HiveException("the package describes what it needs badly: a dependency has no `package` or no `version`");
                 if (PackageReference.Parse(dependency.Package) is not { Version: null } || dependency.Version.Length > 0 && VersionRange.Parse(dependency.Version) is null)
                     throw new HiveException($"the package needs `{dependency.Package}@{dependency.Version}`, which is not a package reference");
             }

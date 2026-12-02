@@ -1,0 +1,9 @@
+queen 1.0;
+
+// An example {{name}}.queen: `larva build` checks it against profiles/{{name}}/template.tqueen.
+
+chunk SETTINGS:
+   mode: fast,
+   workers: 8,
+   output: out,
+   include: [*.queen]

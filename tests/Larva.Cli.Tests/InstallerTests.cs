@@ -20,6 +20,26 @@ public sealed class InstallerTests
         Assert.Empty(Installer.Stale([], installed));
     }
 
+    /// <summary>An older Larva's folders (`Larva`, `Languages`) take the lower-case name, with what is in them; one already so stays.</summary>
+    [Fact]
+    public void MatchCase_RenamesAFolderWhoseNameDiffersOnlyInCase()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the setup is Windows-only");
+        string root = Path.Combine(Path.GetTempPath(), "larva-tests", "case-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "Larva", "Languages", "Antril"));
+        File.WriteAllText(Path.Combine(root, "Larva", "Languages", "Antril", "language.json"), "{}");
+        Installer.MatchCase(Path.Combine(root, "larva"));
+        Installer.MatchCase(Path.Combine(root, "larva", "languages"));
+        Installer.MatchCase(Path.Combine(root, "larva", "languages", "antril"));
+        Installer.MatchCase(Path.Combine(root, "larva", "languages", "antril"));
+        Installer.MatchCase(Path.Combine(root, "missing"));
+        Assert.Equal(["larva"], Directory.GetDirectories(root).Select(Path.GetFileName));
+        Assert.Equal(["languages"], Directory.GetDirectories(Path.Combine(root, "larva")).Select(Path.GetFileName));
+        Assert.Equal(["antril"], Directory.GetDirectories(Path.Combine(root, "larva", "languages")).Select(Path.GetFileName));
+        Assert.True(File.Exists(Path.Combine(root, "larva", "languages", "antril", "language.json")));
+        Directory.Delete(root, recursive: true);
+    }
+
     [Fact]
     public void InUse_NamesTheFirstFileAnotherProgramHoldsAndNothingWhenAllAreFree()
     {

@@ -128,9 +128,10 @@ namespace Larva.Runtime.Vm
         {
             int region = regions.Pop().Instance;
             var dying = Heap.TakeRegion(region);
-            // Finalizers first, while everything in the region is still there for them to read.
-            foreach (var allocation in dying)
-                Finalize(allocation);
+            // Finalizers first, while everything in the region is still there for them to read; the last made first, as
+            // a block's locals go (what was made later may use what was made before it).
+            for (int i = dying.Count - 1; i >= 0; i--)
+                Finalize(dying[i]);
             foreach (var allocation in dying.Where(a => !a.Freed))
                 Heap.Free(new Address(allocation.Id, 0), "region exit");
         }

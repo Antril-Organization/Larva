@@ -96,8 +96,9 @@ namespace Larva.Hir.Encoding
                 file.ReadExactly(head);
                 return head.AsSpan().StartsWith(LvaFormat.Magic) || Section(head) is not null;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or OverflowException)
             {
+                // A file that only looks like a library (headers that point outside it) is not one.
                 return false;
             }
         }
@@ -109,7 +110,7 @@ namespace Larva.Hir.Encoding
             if (span.Length < 0x40 || span[0] != (byte)'M' || span[1] != (byte)'Z')
                 return null;
             int pe = BinaryPrimitives.ReadInt32LittleEndian(span[0x3C..]);
-            if (pe < 0 || pe + 24 > span.Length || !span.Slice(pe, 4).SequenceEqual("PE\0\0"u8))
+            if (pe < 0 || pe > span.Length - 24 || !span.Slice(pe, 4).SequenceEqual("PE\0\0"u8))
                 return null;
             int sections = BinaryPrimitives.ReadUInt16LittleEndian(span[(pe + 6)..]);
             int table = pe + 24 + BinaryPrimitives.ReadUInt16LittleEndian(span[(pe + 20)..]);

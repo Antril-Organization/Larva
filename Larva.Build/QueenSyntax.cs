@@ -53,6 +53,36 @@ namespace Larva.Build
     }
 
     /// <summary>
+    /// Bytes: written in the file (<c>b64"iVBORw0…"</c>, <c>hex"89504e47"</c>) or as a file whose contents they are
+    /// (<c>@assets/logo.png</c>, relative to the queen file's folder, read when the file is packed or read). A binary queen
+    /// file (<see cref="QueenBinary"/>) carries them as they are, with no encoding.
+    /// </summary>
+    public sealed record QueenBytes(byte[]? Data, string? File, int Line, int Column) : QueenValue(Line, Column)
+    {
+        public override string Display => File is { } file ? "@" + file : $"b64\"{Convert.ToBase64String(Data ?? [])}\"";
+
+        /// <summary>The bytes: written, or the file's (relative to <paramref name="folder"/>); null when the file is not there.</summary>
+        public byte[]? Load(string folder)
+        {
+            if (Data is not null)
+                return Data;
+            try
+            {
+                return System.IO.File.ReadAllBytes(Path.Combine(folder, File!));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return null;
+            }
+        }
+
+        public bool Equals(QueenBytes? other) =>
+            other is not null && File == other.File && (Data ?? []).AsSpan().SequenceEqual(other.Data ?? []);
+
+        public override int GetHashCode() => HashCode.Combine(File, Data?.Length);
+    }
+
+    /// <summary>
     /// A value with <c>$[expression]</c> parts, before they are evaluated: literal text and expressions in order. A value
     /// that is a single <c>$[…]</c> takes the kind of its result (a number stays a number); one mixed with text is text.
     /// </summary>
@@ -71,6 +101,10 @@ namespace Larva.Build
     public sealed record QueenChunk(string Name, List<QueenEntry> Entries, int Line, int Column)
     {
         public QueenEntry? this[string key] => Entries.FirstOrDefault(e => e.Key == key);
+
+        /// <summary>Where its name is written (what a chunk that appears twice is reported at).</summary>
+        public int NameLine { get; init; } = Line;
+        public int NameColumn { get; init; } = Column;
     }
 
     /// <summary>A parsed <c>.queen</c> file: the format version from its header and its chunks.</summary>
@@ -107,8 +141,17 @@ namespace Larva.Build
             this.diagnostics = diagnostics;
         }
 
-        public static QueenDocument? Parse(string text, string file, List<QueenDiagnostic> diagnostics) =>
-            new QueenParser(text, file, diagnostics).Document();
+        public static QueenDocument? Parse(string text, string file, List<QueenDiagnostic> diagnostics)
+        {
+            // A queen file is text: a NUL character is in no name, value or path.
+            if (text.IndexOf('\0') is var nul and >= 0)
+            {
+                int line = text.AsSpan(0, nul).Count('\n') + 1;
+                diagnostics.Add(new QueenDiagnostic("QN019", "a queen file is text: it has a NUL character", file, line, nul - text.LastIndexOf('\n', nul)));
+                text = text.Replace('\0', ' ');
+            }
+            return new QueenParser(text, file, diagnostics).Document();
+        }
 
 
         private char Current => position < text.Length ? text[position] : '\0';
@@ -217,9 +260,8 @@ namespace Larva.Build
                     Advance();
                 else
                     Error("QN007", $"expected `:` after `chunk {name}`", line, column);
-                var chunk = new QueenChunk(name, [], chunkLine, chunkColumn);
-                if (chunks.Any(c => c.Name == name))
-                    Error("QN008", $"chunk `{name}` appears twice", nameLine, nameColumn);
+                // A chunk that appears twice is the profile's to allow (`chunk NAME many`) or not (QN008).
+                var chunk = new QueenChunk(name, [], chunkLine, chunkColumn) { NameLine = nameLine, NameColumn = nameColumn };
                 chunks.Add(chunk);
                 Entries(chunk);
             }
@@ -331,6 +373,34 @@ namespace Larva.Build
                 }
                 return new QueenList([.. items], valueLine, valueColumn);
             }
+            // `b64"…"`, `hex"…"`: bytes written in the file.
+            if (Peek(3) == '"' && (Current == 'b' && Peek(1) == '6' && Peek(2) == '4' || Current == 'h' && Peek(1) == 'e' && Peek(2) == 'x'))
+            {
+                bool hex = Current == 'h';
+                for (int i = 0; i < 4; i++)
+                    Advance();
+                var encoded = new StringBuilder();
+                while (!AtEnd && Current != '"' && Current != '\n')
+                {
+                    if (!char.IsWhiteSpace(Current))
+                        encoded.Append(Current);
+                    Advance();
+                }
+                if (Current == '"')
+                    Advance();
+                else
+                    Error("QN014", "bytes that open with `\"` close with it on the same line", valueLine, valueColumn);
+                byte[]? data = null;
+                try
+                {
+                    data = hex ? Convert.FromHexString(encoded.ToString()) : Convert.FromBase64String(encoded.ToString());
+                }
+                catch (FormatException)
+                {
+                    Error("QN018", hex ? "`hex\"…\"` is two hexadecimal digits a byte (`hex\"89504e47\"`)" : "`b64\"…\"` is base64 (`b64\"iVBORw0K\"`)", valueLine, valueColumn);
+                }
+                return new QueenBytes(data ?? [], null, valueLine, valueColumn);
+            }
             if (Current == '"' || Current == '\'')
             {
                 char quote = Current;
@@ -429,6 +499,9 @@ namespace Larva.Build
         {
             if (raw is "true" or "false")
                 return new QueenBool(raw == "true", line, column);
+            // `@assets/logo.png`: the bytes of a file.
+            if (raw.Length > 1 && raw[0] == '@')
+                return new QueenBytes(null, raw[1..].Replace('\\', '/'), line, column);
             if (decimal.TryParse(raw, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number)
                 && raw.Any(char.IsDigit))
                 return new QueenNumber(number, raw, line, column);

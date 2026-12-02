@@ -39,7 +39,19 @@ namespace Hive
         {
             try
             {
-                return JsonSerializer.Deserialize<HiveIndex>(bytes, HiveManifest.Json) ?? throw new HiveException($"the index of {package} is empty");
+                var index = JsonSerializer.Deserialize<HiveIndex>(bytes, HiveManifest.Json) ?? throw new HiveException($"the index of {package} is empty");
+                index = index with { Keys = index.Keys ?? [], Versions = index.Versions ?? [] };
+                foreach (var version in index.Versions)
+                {
+                    if (version?.Version is null || version.File is null || version.Sha256 is null)
+                        throw new HiveException($"the index of {package} is not valid: a version has no `version`, `file` or `sha256`");
+                    foreach (var dependency in version.Dependencies ?? [])
+                    {
+                        if (dependency?.Package is null || PackageReference.Parse(dependency.Package) is not { Version: null })
+                            throw new HiveException($"the index of {package} is not valid: {version.Version} needs `{dependency?.Package}`, which is not a package (Author/Name)");
+                    }
+                }
+                return index;
             }
             catch (JsonException e)
             {
@@ -221,6 +233,8 @@ namespace Hive
             if (!HiveArchive.SafePath(version.File))
                 throw new HiveException($"the index of {package.Id} names an unsafe file: `{version.File}`");
             using var response = Get(new Uri(root, $"{FolderOf(package)}/{version.File}"));
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                throw new HiveException($"the registry lists {package.Id} {version.Version} but does not have its file");
             return Body(response, HiveArchive.MaxUnpacked);
         }
 

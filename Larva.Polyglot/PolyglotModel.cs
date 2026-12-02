@@ -137,6 +137,9 @@ namespace Larva.Polyglot
             NamedType n when Owner.Source.Catalog.TypeOf(n) is { } t => t.FullName == "System.String" ? "str"
                 : t.Name + (n.Arguments.Length > 0 ? $"<{string.Join(", ", n.Arguments.Select(TypeText))}>" : ""),
             FuncType f => $"func<{string.Join(", ", f.Parameters.Select(TypeText))}> : {TypeText(f.Result)}",
+            NativeFuncType f => $"func*<{string.Join(", ", f.Parameters.Select(TypeText))}> : {TypeText(f.Result)}",
+            InlineArrayType i => $"fixed {TypeText(i.Element)}[{(i.SizeOf is null ? i.Count.ToString() : $"{i.Count} * sizeof({TypeText(i.SizeOf)})")}]",
+            ReferenceType r => (r.Mutable ? "&mut " : "&") + TypeText(r.Target),
             PointerType p => TypeText(p.Target) + (p.Mutable ? "*" : " const*"),
             GenericParamType g => g.Owner == GenericOwner.Type
                 ? (g.Index < Owner.Source.Definition.Generics.Count ? Owner.Source.Definition.Generics[g.Index].Name : "T" + g.Index)

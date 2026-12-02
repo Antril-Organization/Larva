@@ -3,7 +3,9 @@
 // from there through the compiler's `$resources.*` services, with no code run at start. `Install` adds more at run time.
 // `$resource("name")` in code gives a resource's bytes directly, with the name checked when compiling.
 
-into namespace System
+import System.Collections;
+
+into namespace System.Resources
 {
 	/// `loop (u8 b in data)` over a ResourceData.
 	public value ResourceIterator

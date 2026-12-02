@@ -1,0 +1,6 @@
+queen 1.0;
+
+chunk PROJ:
+   name: {{Name}},
+   type: profile,
+   version: v1.0

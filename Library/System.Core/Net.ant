@@ -3,6 +3,7 @@
 // connection, HTTP/1.0 style (the server closes when the body is done, or says its Content-Length).
 
 import System.IO;
+import System.Text;
 
 into namespace System.Net
 {

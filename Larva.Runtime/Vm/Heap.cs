@@ -549,8 +549,19 @@ namespace Larva.Runtime.Vm
             {
                 if (value.Kind == ValueKind.Float)
                     return ReferenceEquals(value.Type, type) ? value : Value.FromFloat(value.Float, type);
-                // Integers up to 2^53 convert exactly either way; larger ones round through the BigInteger as before.
-                return Value.FromFloat(value.TryLong(out long small) && small is >= -(1L << 53) and <= 1L << 53 ? small : (double)AsInteger(value), type);
+                // Integers up to 2^53 convert exactly either way; larger ones round to the nearest float of the target's
+                // width (once: through a double first, an f32 would be rounded twice).
+                if (value.TryLong(out long small) && small is >= -(1L << 53) and <= 1L << 53)
+                    return Value.FromFloat(small, type);
+                int width = type.BitWidth!.Value;
+                var rounded = SoftFloat.FromInteger(AsInteger(value), FloatFormat.Of(width));
+                double nearest = width switch
+                {
+                    64 => BitConverter.UInt64BitsToDouble((ulong)rounded),
+                    32 => BitConverter.UInt32BitsToSingle((uint)rounded),
+                    _ => (double)BitConverter.UInt16BitsToHalf((ushort)rounded),
+                };
+                return Value.FromFloat(nearest, type);
             }
             return value.Kind == ValueKind.Float
                 ? Value.FromFloatBits(value.FloatBitsAs(type), type)

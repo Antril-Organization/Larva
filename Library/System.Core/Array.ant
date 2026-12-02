@@ -1,6 +1,8 @@
 // Operations on arrays: copying, filling, searching and sorting (introsort: quicksort with a median of three, insertion
 // sort for short ranges, heapsort when the recursion goes too deep).
 
+import System.Collections;
+
 into namespace System
 {
 	public static class Array
@@ -584,7 +586,10 @@ into namespace System
 				return ~low;
 			}
 	}
+}
 
+into namespace System.Collections
+{
 	/// What List<T> offers when its items can be compared or tested for equality.
 	public static class Lists
 	{

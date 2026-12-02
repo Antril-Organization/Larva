@@ -536,19 +536,38 @@ namespace Larva.IR.Encoding
             return new Place(local, projections);
         }
 
+        /// <summary>
+        /// How deep a type may nest (a reference to an array of pointers to…): far more than code writes, and few enough
+        /// that everything that walks a type afterwards (printing it, checking it, laying it out) has the stack for it.
+        /// </summary>
+        public const int MaxTypeNesting = 2048;
+
+        [ThreadStatic]
+        private static int typeNesting;
+
         internal static IrType ReadType(ref NibbleReader reader)
         {
             Nest(ref reader);
-            int tag = reader.ReadNibble();
-            return tag switch
+            if (typeNesting >= MaxTypeNesting)
+                throw new InvalidDataException($"Nested too deeply at nibble {reader.Position}.");
+            typeNesting++;
+            try
             {
-                IrFormat.TypeStruct => ReadStructType(ref reader),
-                IrFormat.TypeRef => new ReferenceType(ReadType(ref reader), Mutable: false),
-                IrFormat.TypeRefMut => new ReferenceType(ReadType(ref reader), Mutable: true),
-                IrFormat.TypeExtended => ReadExtendedType(ref reader),
-                <= (int)Primitive.F64 => new PrimitiveType((Primitive)tag),
-                _ => throw new InvalidDataException($"Unknown type tag {tag} at nibble {reader.Position}."),
-            };
+                int tag = reader.ReadNibble();
+                return tag switch
+                {
+                    IrFormat.TypeStruct => ReadStructType(ref reader),
+                    IrFormat.TypeRef => new ReferenceType(ReadType(ref reader), Mutable: false),
+                    IrFormat.TypeRefMut => new ReferenceType(ReadType(ref reader), Mutable: true),
+                    IrFormat.TypeExtended => ReadExtendedType(ref reader),
+                    <= (int)Primitive.F64 => new PrimitiveType((Primitive)tag),
+                    _ => throw new InvalidDataException($"Unknown type tag {tag} at nibble {reader.Position}."),
+                };
+            }
+            finally
+            {
+                typeNesting--;
+            }
         }
 
         private static IrType ReadExtendedType(ref NibbleReader reader)

@@ -1,0 +1,47 @@
+{
+  "Profile": {
+    "prefix": "profile",
+    "description": "A profile's header: its name (its folder's) and what its files are.",
+    "body": ["tqueen 1.0;", "", "profile ${1:name}: \"${2:What a $1.queen says.}\"", "", "$0"]
+  },
+  "Profile that extends another": {
+    "prefix": "profile extends",
+    "description": "A profile built on another's chunks and rules.",
+    "body": ["profile ${1:name} extends ${2:base}: \"${3:What a $1.queen says.}\"", "$0"]
+  },
+  "Chunk": {
+    "prefix": "chunk",
+    "description": "A chunk and its first key.",
+    "body": ["/// ${2:What this chunk sets.}", "chunk ${1:NAME}:", "   /// ${4:What this key says.}", "   ${3:key}: ${5:TEXT}", "$0"]
+  },
+  "Required chunk": {
+    "prefix": "chunk required",
+    "description": "A chunk every file of the profile has.",
+    "body": ["/// ${2:What this chunk sets.}", "chunk ${1:NAME} required:", "   ${3:key}: ${4:TEXT}", "$0"]
+  },
+  "Repeated chunk": {
+    "prefix": "chunk many",
+    "description": "A chunk a file may have any number of times, each one on its own (a list of objects).",
+    "body": ["/// ${2:What each one is.}", "chunk ${1:NAME} many:", "   ${3:key}: ${4:TEXT}  required", "$0"]
+  },
+  "Key with a default": {
+    "prefix": "key default",
+    "description": "A key, its type and its default.",
+    "body": ["/// ${4:What this key says.}", "${1:key}: ${2:TEXT} = ${3:value}"]
+  },
+  "Key from a list": {
+    "prefix": "key list",
+    "description": "A key that takes one of some words.",
+    "body": ["/// ${4:What this key says.}", "${1:key}: [${2:first}, ${3:second}] = $2"]
+  },
+  "Key under a condition": {
+    "prefix": "key when",
+    "description": "A key that means something only when another says so, and is required then.",
+    "body": ["${1:key}: ${2:TEXT}  required when ${3:other} == ${4:value}  only when $3 == $4"]
+  },
+  "Rules": {
+    "prefix": "rules",
+    "description": "Rules between keys: errors or warnings when a condition holds.",
+    "body": ["rules:", "   ${1|error,warning|} when ${2:CHUNK.key} == ${3:value}: \"${4:why}\"", "$0"]
+  }
+}

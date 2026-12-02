@@ -4,7 +4,7 @@
 // by Text or Bytes, which copy it into that side's own objects and free it. Packets are not collected: every packet is
 // freed by the side that takes it (or by Free), and a packet is taken once.
 
-into namespace System
+into namespace System.Runtime
 {
 	public static class Exchange
 	{

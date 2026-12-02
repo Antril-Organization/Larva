@@ -1,6 +1,6 @@
 // A growing array: Add, `list[i]`, Insert, RemoveAt, and `loop (T x in list)`.
 
-into namespace System
+into namespace System.Collections
 {
 	public class List<T>
 	{
@@ -399,20 +399,5 @@ into namespace System
 					items[i] = default(T);
 				count = 0;
 			}
-	}
-
-	/// Throws the library's errors from one place, so the methods that check stay small (and are inlined).
-	public static class Fail
-	{
-		public:
-			[NoInline]
-			Index() { throw new IndexError(); }
-
-			[NoInline]
-			KeyNotFound() { throw new KeyNotFoundError(); }
-
-			/// What `checked` arithmetic calls when a result does not fit.
-			[NoInline]
-			Overflow() { throw new OverflowError(); }
 	}
 }

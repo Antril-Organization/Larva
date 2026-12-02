@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.2" />
+    <!-- Coverage of a run: the test executable with its coverage options (cobertura output). -->
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.11.2" />
   </ItemGroup>
 
   <ItemGroup>

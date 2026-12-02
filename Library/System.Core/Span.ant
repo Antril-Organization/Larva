@@ -1,5 +1,7 @@
 // Views of arrays without copies: a Span is part of an array (its start and length), read and written in place.
 
+import System.Collections;
+
 into namespace System
 {
 	/// A run of an array's elements, seen in place: `span[i]` reads and writes the array, Slice makes a smaller view,

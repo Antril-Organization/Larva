@@ -105,7 +105,7 @@ internal static class ToolCommand
 
     /// <summary>Where tools are built and the user's tools listed: <c>LARVA_TOOLS</c>, else <c>Larva/tools</c> in the local application data.</summary>
     private static string Store => Environment.GetEnvironmentVariable("LARVA_TOOLS") is { Length: > 0 } chosen ? Path.GetFullPath(chosen)
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "tools");
+        : global::Larva.Build.LarvaFolders.DataOf("tools");
 
     /// <summary>The user's tools: one line each, <c>command Author/Name version requirement</c> (requirement <c>*</c>: any).</summary>
     internal static string GlobalList => Path.Combine(Store, "tools.txt");

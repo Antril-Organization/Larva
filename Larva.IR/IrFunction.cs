@@ -177,6 +177,26 @@ namespace Larva.IR
         /// collector scans.
         /// </summary>
         public bool IsPlain(IrModule module) => Constraints.Satisfies(Type, TypeConstraint.Plain, new TypeContext(module, []));
+
+        /// <summary>
+        /// A static of a library's type in a program that loads code at run time, or in that code (a plugin): its name in
+        /// every image (the type's full name and the field's). Native code keeps it in a heap cell whatever its type, behind
+        /// an exported slot (<see cref="SharedSymbol"/>), and a plugin's slot is set to the program's cell when it loads:
+        /// the program and its plugins share it. Null for the others.
+        /// </summary>
+        public string? Shared { get; init; }
+
+        /// <summary>Whether native code keeps the global in a heap cell behind a slot (handles, and shared statics).</summary>
+        public bool InCell(IrModule module) => Shared is not null || !IsPlain(module);
+
+        /// <summary>The exported slot of a shared static: <c>larva.shared.SIZE.HASH</c> (its size in bytes, a hash of its name).</summary>
+        public static string SharedSymbol(string shared, int size)
+        {
+            ulong hash = 14695981039346656037;
+            foreach (char c in shared)
+                hash = (hash ^ c) * 1099511628211;
+            return $"larva.shared.{size}.{hash:x16}";
+        }
     }
 
     public sealed record IrModule(StructDef[] Structs, IrFunction[] Functions)

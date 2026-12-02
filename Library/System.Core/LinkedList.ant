@@ -1,6 +1,6 @@
 // A doubly linked list: nodes that stay where they are while others come and go around them.
 
-into namespace System
+into namespace System.Collections
 {
 	/// A node of a LinkedList: its value, and its neighbours (null at the ends, and once it has been removed).
 	public final class LinkedListNode<T>

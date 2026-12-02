@@ -250,14 +250,16 @@ namespace Larva.Hir.Lowering
         }
 
         /// <summary>The interface list of a vtable being made: an entry per interface instance, with its itable filled.</summary>
-        internal void FillInterfaces(FunctionBuilder b, Place vtable, IReadOnlyList<(TypeInfo Owner, H.NamedType Interface, IrType[] OwnerArguments, Func<string, int?> Thunk)> interfaces)
+        internal void FillInterfaces(FunctionBuilder b, Place vtable, IReadOnlyList<(TypeInfo Owner, H.NamedType Interface, IrType[] OwnerArguments, Func<string, int?> Thunk)> interfaces,
+            IReadOnlyList<IrType>? lineage = null)
         {
+            lineage ??= [];
             // The first interface of each color gets the fixed entry (the class's own before its bases', as the search finds them).
             var taken = new bool[FixedEntries];
             int count = b.Local(IrType.U64, null, mutable: true);
             int list = b.Local(InterfaceList, "$interfaces", mutable: true);
             int at = b.Local(IrType.U64, null, mutable: true);
-            b.Assign(count, Operand.Const(interfaces.Count, IrType.U64))
+            b.Assign(count, Operand.Const(interfaces.Count + lineage.Count, IrType.U64))
              .Assign(list, new ArrayRvalue(AllocKind.Raw, IrType.Struct(InterfaceEntry), Operand.Copy(count)) { Filled = true });
             for (int e = 0; e < interfaces.Count; e++)
             {
@@ -292,6 +294,14 @@ namespace Larva.Hir.Lowering
                      .Assign(vtable.Field(1 + color).Field(1), Operand.Copy(address));
                 }
             }
+            // The generic classes the object is (its own and its bases', with their arguments): the id of each one's struct, no
+            // table. A type test against `List<str>` looks for it, as the class ids are per definition (BodyLowerer.TypeTest).
+            for (int g = 0; g < lineage.Count; g++)
+            {
+                b.Assign(at, Operand.Const(interfaces.Count + g, IrType.U64))
+                 .Assign(new Place(list).Deref().Index(at).Field(0), Rvalue.TypeId(lineage[g]))
+                 .Assign(new Place(list).Deref().Index(at).Field(1), Operand.Const(0, IrType.U64));
+            }
             // An unused entry has an id no itable has.
             for (int c = 0; c < FixedEntries; c++)
             {
@@ -299,6 +309,18 @@ namespace Larva.Hir.Lowering
                     b.Assign(vtable.Field(1 + c).Field(0), Operand.Const(-1, IrType.I32));
             }
             b.Assign(vtable.Field(0), Operand.Copy(list));
+        }
+
+        /// <summary>The generic classes an object of the class is, with their arguments seen from it: its own and its bases' structs.</summary>
+        internal List<IrType> Lineage(TypeInfo info)
+        {
+            var result = new List<IrType>();
+            for (int t = info.Index; t >= 0; t = Types[t].Base)
+            {
+                if (Types[t].Definition.Generics.Count > 0)
+                    result.Add(IrType.Struct(Types[t].Struct, AncestorIrArguments(info, t)));
+            }
+            return result;
         }
 
         /// <summary>The interfaces a class's vtable lists: its own and its bases' (their thunks, with their arguments seen from it).</summary>
@@ -323,6 +345,15 @@ namespace Larva.Hir.Lowering
         internal sealed record Box(int Struct, int Vtable, int VtableGlobal, int Maker);
 
         private readonly Dictionary<int, Box> boxes = [];
+
+        private int boxedClass = -2;
+
+        /// <summary>
+        /// System.Boxed&lt;T&gt; (-1 without it): what holds, as an <c>any</c>, a value that is neither an object nor a value
+        /// with a box of its own: an array, a function value, a pointer.
+        /// </summary>
+        internal int BoxedClass => boxedClass != -2 ? boxedClass
+            : boxedClass = Assembly.Types.FindIndex(t => t.FullName == "System.Boxed" && t.Kind == H.TypeKind.Class && t.Generics.Count == 1);
 
         /// <summary>The type that gives a value its members: its own (value types, enums), a primitive's provider (Int32).</summary>
         internal TypeInfo? ValueInfo(H.HirType type) => type switch
@@ -464,7 +495,7 @@ namespace Larva.Hir.Lowering
             int table = b.Local(vtType, null, mutable: true);
             b.Assign(table, Rvalue.ZeroFiller(vtType));
             var interfaces = ImplementedInterfaces(info).Select(i => (info, i, own, (Func<string, int?>)(key => thunks.TryGetValue(key, out int f) ? f : null))).ToList();
-            FillInterfaces(b, new Place(table), interfaces);
+            FillInterfaces(b, new Place(table), interfaces, own.Length > 0 ? [IrType.Struct(box.Struct, own)] : null);
             for (int s = 0; s < slotFunctions.Length; s++)
             {
                 var (function, isOwn) = slotFunctions[s];

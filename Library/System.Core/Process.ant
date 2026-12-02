@@ -4,6 +4,7 @@
 // Standard error goes where this program's goes; standard input is this program's.
 
 import System.IO;
+import System.Text;
 
 into namespace System.Diagnostics
 {

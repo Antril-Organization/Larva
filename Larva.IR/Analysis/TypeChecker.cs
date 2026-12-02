@@ -154,14 +154,14 @@ namespace Larva.IR.Analysis
 
                     case StructType st:
                         var def = context.Module.Structs[st.Id];
-                        CheckArguments(def.Name, def.Generics, st.Arguments, context, item, at, errors);
+                        CheckArguments(def.Name, def.Generics, st.Arguments, context, item, at, errors, gc);
                         break;
                 }
             }
         }
 
         private static void CheckArguments(string target, GenericParam[] parameters, IrType[] arguments, TypeContext context,
-            string item, Location? at, List<TypeError> errors)
+            string item, Location? at, List<TypeError> errors, GcConfig gc)
         {
             if (parameters.Length != arguments.Length)
             {
@@ -170,12 +170,18 @@ namespace Larva.IR.Analysis
                 return;
             }
 
+            // A type argument is copied by the generic code bit for bit: a value holding objects is one wherever no
+            // reference is counted.
+            var copies = context.For(gc);
             for (int i = 0; i < parameters.Length; i++)
             {
-                if (!Constraints.Satisfies(arguments[i], parameters[i].Constraint, context))
+                if (!Constraints.Satisfies(arguments[i], parameters[i].Constraint, copies))
                     errors.Add(new(item, at, TypeErrorKind.UnsatisfiedConstraint,
                         $"`{IrPrinter.FormatType(arguments[i], context.Module, context.Generics)}` does not satisfy " +
-                        $"`{parameters[i].Name}: {IrPrinter.FormatConstraint(parameters[i].Constraint, context.Module, parameters)}` required by `{target}`"));
+                        $"`{parameters[i].Name}: {IrPrinter.FormatConstraint(parameters[i].Constraint, context.Module, parameters)}` required by `{target}`"
+                        // Where references are counted, what stops it may be only that: said, with the way out.
+                        + (!copies.HandlesCopyFreely && Constraints.Satisfies(arguments[i], parameters[i].Constraint, context with { HandlesCopyFreely = true })
+                            ? " (with `gc: refcount` a value or tuple that holds objects is not a type argument: generic code copies its values without counting them; make it a class, or use another gc)" : "")));
                 foreach (var requirement in parameters[i].Requirements)
                 {
                     var instantiated = requirement.Substitute(arguments);
@@ -427,7 +433,7 @@ namespace Larva.IR.Analysis
                         var target = module.Functions[reference.Function];
                         foreach (var typeArgument in reference.TypeArguments)
                             CheckType(typeArgument, context, gc, function.Name, at, errors);
-                        CheckArguments(target.Name, target.Generics, reference.TypeArguments, context, function.Name, at, errors);
+                        CheckArguments(target.Name, target.Generics, reference.TypeArguments, context, function.Name, at, errors, gc);
                         if (target.Generics.Length == reference.TypeArguments.Length)
                         {
                             var signature = new FunctionType([.. target.Locals.Skip(1).Take(target.ArgumentCount).Select(l => l.Type.Substitute(reference.TypeArguments))],
@@ -598,7 +604,7 @@ namespace Larva.IR.Analysis
                         foreach (var typeArgument in call.TypeArguments)
                             CheckType(typeArgument, context, gc, function.Name, at, errors);
                         var callee = module.Functions[call.Function];
-                        CheckArguments(callee.Name, callee.Generics, call.TypeArguments, context, function.Name, at, errors);
+                        CheckArguments(callee.Name, callee.Generics, call.TypeArguments, context, function.Name, at, errors, gc);
                         break;
                 }
             }

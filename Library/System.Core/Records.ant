@@ -2,7 +2,9 @@
 // element by element and a value of a type parameter by what its type has (nullable fields are handled inline: null is
 // "null", hashes to 0 and equals null).
 
-into namespace System
+import System.Text;
+
+into namespace System.Runtime
 {
 	public static class Records
 	{

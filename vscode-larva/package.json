@@ -2,7 +2,7 @@
   "name": "larva",
   "displayName": "Larva",
   "description": "The Larva toolchain in VS Code: the language server (larva lsp) for every language installed in Larva, .queen projects, and commands to create, run, check and build projects and to bind native libraries.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "larva",
   "license": "UNLICENSED",
   "engines": {
@@ -33,7 +33,7 @@
       {
         "id": "queen",
         "aliases": [
-          "Queen project",
+          "Queen file",
           "queen"
         ],
         "extensions": [
@@ -56,8 +56,8 @@
         ],
         "configuration": "./queen-configuration.json",
         "icon": {
-          "light": "./images/queen-file.svg",
-          "dark": "./images/queen-file.svg"
+          "light": "./images/tqueen-file.svg",
+          "dark": "./images/tqueen-file.svg"
         }
       },
       {
@@ -71,6 +71,71 @@
         "icon": {
           "light": "./images/bind-file.svg",
           "dark": "./images/bind-file.svg"
+        }
+      },
+      {
+        "id": "larva-library",
+        "aliases": [
+          "Larva library"
+        ],
+        "extensions": [
+          ".lva"
+        ],
+        "icon": {
+          "light": "./images/lva-file.svg",
+          "dark": "./images/lva-file.svg"
+        }
+      },
+      {
+        "id": "larva-object",
+        "aliases": [
+          "Larva object file"
+        ],
+        "extensions": [
+          ".lvo"
+        ],
+        "icon": {
+          "light": "./images/lvo-file.svg",
+          "dark": "./images/lvo-file.svg"
+        }
+      },
+      {
+        "id": "larva-module",
+        "aliases": [
+          "Larva module"
+        ],
+        "extensions": [
+          ".lvm"
+        ],
+        "icon": {
+          "light": "./images/lvm-file.svg",
+          "dark": "./images/lvm-file.svg"
+        }
+      },
+      {
+        "id": "hive-package",
+        "aliases": [
+          "Hive package"
+        ],
+        "extensions": [
+          ".hive"
+        ],
+        "icon": {
+          "light": "./images/hive-file.svg",
+          "dark": "./images/hive-file.svg"
+        }
+      },
+      {
+        "id": "queen-binary",
+        "aliases": [
+          "Binary queen file"
+        ],
+        "extensions": [
+          ".qbin"
+        ],
+        "icon": {
+          "light": "./images/qbin-file.svg",
+          "dark": "./images/qbin-file.svg"
         }
       }
     ],
@@ -137,6 +202,23 @@
         "command": "larva.restartServer",
         "title": "Restart Language Server",
         "category": "Larva"
+      },
+      {
+        "command": "larva.newProfile",
+        "title": "New Queen Profile (for this repository)",
+        "category": "Larva"
+      },
+      {
+        "command": "larva.openProfile",
+        "title": "Open the Profile of This File",
+        "category": "Larva",
+        "icon": "$(symbol-namespace)"
+      },
+      {
+        "command": "larva.refreshProfiles",
+        "title": "Refresh Queen Profiles",
+        "category": "Larva",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -166,6 +248,33 @@
         {
           "command": "larva.bindProfile",
           "when": "editorLangId in larva.languages"
+        },
+        {
+          "command": "larva.openProfile",
+          "when": "resourceExtname == .queen"
+        },
+        {
+          "command": "larva.refreshProfiles",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "larva.newProfile",
+          "when": "view == larvaProfiles",
+          "group": "navigation"
+        },
+        {
+          "command": "larva.refreshProfiles",
+          "when": "view == larvaProfiles",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "larva.openProfile",
+          "when": "resourceExtname == .queen",
+          "group": "navigation"
         }
       ]
     },
@@ -182,7 +291,7 @@
         "larva.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The `larva` command (`larva.exe`, `larva`, or `larva.dll`): `larva lsp` is the language server, and **Larva: Run**, **Check** and **Build** call `larva build`. Empty: `LARVA_HOME`, then where the Larva installer puts it (`%LOCALAPPDATA%\\Programs\\Larva`; `~/.local/share/larva` on Linux, `~/Library/Application Support/Larva` on macOS), then `larva` on the PATH. Larva is installed on its own, not with the extension."
+          "markdownDescription": "The `larva` command (`larva.exe`, `larva`, or `larva.dll`): `larva lsp` is the language server, and **Larva: Run**, **Check** and **Build** call `larva build`. Empty: `LARVA_HOME`, then where the Larva installer puts it (`%LOCALAPPDATA%\\Programs\\larva`; `~/.local/share/larva` on Linux, `~/Library/Application Support/larva` on macOS), then `larva` on the PATH. Larva is installed on its own, not with the extension."
         },
         "larva.trace.server": {
           "type": "string",
@@ -232,6 +341,31 @@
         "id": "bitflags",
         "superType": "enum",
         "description": "An enum of flags."
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "larvaProfiles",
+          "name": "Queen Profiles",
+          "icon": "./images/queen-file.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "larvaProfiles",
+        "contents": "No queen profiles yet (the language server starts with a project or a queen file).\n[New Queen Profile](command:larva.newProfile)"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "tqueen",
+        "path": "./snippets/tqueen.json"
+      },
+      {
+        "language": "queen",
+        "path": "./snippets/queen.json"
       }
     ]
   },

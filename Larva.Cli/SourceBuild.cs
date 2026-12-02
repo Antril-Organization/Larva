@@ -239,7 +239,7 @@ internal static class SourceBuild
         string? output = null, core = null;
         string backend = "llvm";
         int optimization = 3;
-        bool showTimings = false, noCache = false, dll = false, check = false, tool = false;
+        bool showTimings = false, noCache = false, dll = false, check = false, tool = false, plugin = false;
         // `--entry Namespace.Type.Function`: the program starts there instead of at Main (a static function without
         // parameters; what tools build to run a project's code their own way).
         string? entryChosen = null;
@@ -290,6 +290,8 @@ internal static class SourceBuild
         // `gc: custom`: the class the entry installs as the program's collector (`gc.collector`).
         string? collector = null;
         var externals = new List<Larva.Build.QueenProject>();
+        // The project built (its TYPE values are checked against the linked program).
+        Larva.Build.QueenProject? built = null;
         // Compiled libraries (`.dll` or `.lva`: from `larva bind` or `larva lib`): referenced by the frontend and linked, not compiled.
         var assemblies = new List<string>();
         for (int i = inputs.Count - 1; i >= 0; i--)
@@ -298,10 +300,14 @@ internal static class SourceBuild
                 continue;
             var diagnostics = new List<Larva.Build.QueenDiagnostic>();
             var project = Larva.Build.QueenProject.Load(Path.GetFullPath(inputs[i]), null, diagnostics, Hive.HiveResolver.Create());
+            built ??= project;
             foreach (var diagnostic in diagnostics)
                 Console.Error.WriteLine(diagnostic);
             if (project is null)
                 return 1;
+            // Queen profiles: checked, nothing compiled.
+            if (project.Kind == Larva.Build.ProjectKind.Profile)
+                return ProfileProject.Check(project, "larva build");
             inputs.RemoveAt(i);
             var foreign = project.Dependencies.Where(d => d.Gc != project.Gc).ToList();
             var foreignSources = new HashSet<string>(foreign.SelectMany(d => d.AllSources()), StringComparer.OrdinalIgnoreCase);
@@ -323,6 +329,7 @@ internal static class SourceBuild
                 if (project.Kind == Larva.Build.ProjectKind.Library)
                     dll = true;
                 tool = project.Kind == Larva.Build.ProjectKind.Tool;
+                plugin = project.Kind == Larva.Build.ProjectKind.Plugin;
                 if (output is null && !check)
                 {
                     string chosen = project.Output is { } written ? Path.GetFullPath(Path.Combine(project.Folder, written)) : project.DefaultOutput(native: true);
@@ -412,7 +419,8 @@ internal static class SourceBuild
             return 1;
         timings.Mark(cached ? "System.Core (compiled library)" : "System.Core (compiled now)");
 
-        string name = Path.GetFileNameWithoutExtension(output);
+        // The program's assembly: its project's name (what Assembly.Entry says), else the output's.
+        string name = built is { Name.Length: > 0 } ? built.Name : Path.GetFileNameWithoutExtension(output);
         var coreReference = CoreReference(coreBytes, corePath);
         var references = new List<JsonObject> { coreReference };
         var externalObjects = new List<LarvaObject>();
@@ -499,6 +507,16 @@ internal static class SourceBuild
                 Console.Error.WriteLine($"larva: {error}");
             return 1;
         }
+        // The project file's TYPE values (`gc.collector`…): types of the program now that it is linked.
+        if (built?.Profile is { } builtProfile)
+        {
+            var typeProblems = new List<Larva.Build.QueenDiagnostic>();
+            Larva.Build.Profiles.QueenValidator.CheckTypes(built.Document, builtProfile, TypeIndex.Of(linked.Assembly!, built.AllSources()), typeProblems);
+            foreach (var problem in typeProblems)
+                Console.Error.WriteLine(problem);
+            if (typeProblems.Any(p => p.IsError))
+                return 1;
+        }
         // Quoted functions passed to parameters that name a translator ([CompileWith]): translated now (a library's own
         // code reads them), their errors the build's.
         var builtLibraries = new HashSet<string>(StringComparer.Ordinal) { CoreAssemblyName, corePath ?? CoreAssemblyName };
@@ -517,6 +535,12 @@ internal static class SourceBuild
             }
             entryToken = named;
         }
+        // A plugin (loaded with Assembly.Load) and a program that loads plugins are built for an open world, on the shared
+        // runtime (see OpenWorldBuilder): a plugin has no Main, its assembly is what it gives. The call may be in a library
+        // the program is built with (an engine that loads its mods), not only in the program's own code.
+        bool openWorld = plugin || programBytes.Concat(assemblyBytes).Concat(externalBytes).Any(LoadsPlugins);
+        if (plugin)
+            entryToken = null;
         bool programEntry = false;
         if (entryToken is { } declared && !dll)
         {
@@ -536,6 +560,8 @@ internal static class SourceBuild
             ExternalAssemblies = externals.Select(e => e.Name).ToHashSet(),
             // System.Core was checked when it was built: only what the program reaches of it is lowered.
             ReachedOnly = name == CoreAssemblyName ? new HashSet<string>() : new HashSet<string> { CoreAssemblyName },
+            OpenWorld = openWorld,
+            Plugin = plugin,
         });
         timings.Mark("lowering");
         if (!lowered.Success)
@@ -552,7 +578,7 @@ internal static class SourceBuild
             var files = new HashSet<string>(inputs.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
             var borrowErrors = checkedModule.Functions
                 .Where(f => !f.IsDeclaration && f.Positions is { Count: > 0 } at && at.Values.Any(p => files.Contains(Path.GetFullPath(p.File))))
-                .SelectMany(f => Larva.IR.Analysis.BorrowChecker.Check(f, checkedModule)).ToList();
+                .SelectMany(f => Larva.IR.Analysis.BorrowChecker.Check(f, checkedModule, rootGc)).ToList();
             foreach (var error in borrowErrors)
                 Console.Error.WriteLine(borrowMode == BorrowCheckMode.Warn ? error with { Severity = Larva.IR.Analysis.Severity.Warning } : error);
             timings.Mark("borrow check");
@@ -565,7 +591,7 @@ internal static class SourceBuild
             Console.WriteLine($"no errors ({inputs.Count} file{(inputs.Count == 1 ? "" : "s")}; {timings})");
             return 0;
         }
-        if (entryToken is null && !dll)
+        if (entryToken is null && !dll && !plugin)
         {
             Console.Error.WriteLine("larva: the program has no Main (a library for C: --dll, with [Export] functions)");
             return 1;
@@ -592,7 +618,15 @@ internal static class SourceBuild
                 Console.Error.WriteLine($"larva: {error}");
             return 1;
         }
-        var ir = Linker.Link([objectFile.Object!, .. externalObjects], dll
+        string? pluginMain = plugin ? module.Functions.FirstOrDefault(f => f.Name.EndsWith("$Plugin.Main", StringComparison.Ordinal))?.Name : null;
+        if (plugin && pluginMain is null)
+        {
+            Console.Error.WriteLine("larva: the plugin gives no assembly ($Plugin.Main): a System.Core older than this larva?");
+            return 1;
+        }
+        var ir = Linker.Link([objectFile.Object!, .. externalObjects], plugin
+            ? new LinkOptions { Entry = pluginMain, LowerToIl = false, Compilation = compilation }
+            : dll
             ? new LinkOptions { CLibrary = true, Entry = entryToken is { } libraryEntry ? lowered.FunctionName(libraryEntry) : "$none", LowerToIl = false, Compilation = compilation, MixedDomains = externals.Count > 0 }
             : new LinkOptions { Entry = lowered.FunctionName(entryToken!.Value), LowerToIl = false, Compilation = compilation, MixedDomains = externals.Count > 0 });
         timings.Mark("IR link");
@@ -625,7 +659,10 @@ internal static class SourceBuild
             Compilation = compilation,
             Cpu = cpu,
         };
-        var (success, message) = posix is not null ? PosixBuilder.BuildExecutable(ir, output, posix, executableOptions)
+        string identity = OpenWorldBuilder.Identity(coreBytes, LvaFormat.Version, rootGc);
+        var (success, message) = plugin ? OpenWorldBuilder.BuildPlugin(ir, output, identity, executableOptions)
+            : openWorld && !dll ? OpenWorldBuilder.BuildProgram(ir, output, identity, executableOptions)
+            : posix is not null ? PosixBuilder.BuildExecutable(ir, output, posix, executableOptions)
             : dll ? ExecutableBuilder.BuildLibrary(ir, output, executableOptions) : ExecutableBuilder.Build(ir, output, executableOptions);
         timings.Mark($"native ({(posix is null ? backend : posix.Name)})");
         if (!success)
@@ -638,6 +675,14 @@ internal static class SourceBuild
         if (showTimings)
             Console.WriteLine($"timings: {timings}");
         return 0;
+    }
+
+    /// <summary>Whether a compiled assembly calls Assembly.Load or Assembly.TryLoad (a program that loads plugins: built for an open world).</summary>
+    internal static bool LoadsPlugins(byte[] assembly)
+    {
+        var read = Larva.Hir.Encoding.LvaFormat.Read(assembly);
+        return read.MemberRefs.Any(m => m.Name is "Load" or "TryLoad" && !m.Parent.IsDefinition && ~m.Parent.Value is var index
+            && index >= 0 && index < read.TypeRefs.Count && read.TypeRefs[index] is { Namespace: "System.Reflection", Name: "Assembly" });
     }
 
     /// <summary>The platform larva runs on (null on a processor it does not build for).</summary>
@@ -676,6 +721,11 @@ internal static class SourceBuild
     private static (LarvaObject Object, byte[] Lva)? DomainLibrary(Larva.Build.QueenProject dependency, byte[] coreBytes, JsonObject coreReference)
     {
         var sources = dependency.AllSources().ToList();
+        if (sources.Count == 0)
+        {
+            Console.Error.WriteLine($"larva: {dependency.Name} ({dependency.File}): the project has no source files (it has a gc of its own, so it is built from its sources)");
+            return null;
+        }
         if (Language(sources) is not { } language)
             return null;
         var compiled = Compile(language, sources, dependency.Name, [coreReference], options: dependency.FrontendOptions());
@@ -758,7 +808,7 @@ internal static class SourceBuild
             hash.AppendData(File.ReadAllBytes(file));
         }
         string key = Convert.ToHexString(hash.GetHashAndReset())[..16];
-        string cacheFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "cache");
+        string cacheFolder = global::Larva.Build.LarvaFolders.DataOf("cache");
         string cachePath = Path.Combine(cacheFolder, $"System.Core-{key}.lva");
         if (!noCache && File.Exists(cachePath))
         {

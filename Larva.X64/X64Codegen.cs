@@ -74,13 +74,15 @@ namespace Larva.X64
                 return symbol;
             var global = module.Globals[index];
             var bytes = new byte[slotOnly ? 8 : Math.Max(1, Layouts.Of(global.Type, module)!.Size)];
-            if (global.Initial is { } initial)
+            // A slot holds its cell's address: a shared static's initial value goes into the cell (see OpenWorldBuilder).
+            if (global.Initial is { } initial && !slotOnly)
             {
                 var value = initial.Sign < 0 ? initial + (BigInteger.One << (bytes.Length * 8)) : initial;
                 var raw = value.ToByteArray(isUnsigned: true, isBigEndian: false);
                 raw.AsSpan(0, Math.Min(raw.Length, bytes.Length)).CopyTo(bytes);
             }
-            symbol = $"larva.global.{index}";
+            // A shared static's slot (see GlobalDef.Shared): exported by name, so a plugin's is set to the program's cell.
+            symbol = slotOnly && global.Shared is { } shared ? GlobalDef.SharedSymbol(shared, Layouts.Of(global.Type, module)!.Size) : $"larva.global.{index}";
             Data.Add(new X64Data(symbol, bytes, Writable: true));
             return globalSymbols[index] = symbol;
         }
@@ -953,7 +955,7 @@ namespace Larva.X64
         private void GlobalAddress(int index)
         {
             var global = module.Globals[index];
-            if (global.IsPlain(module))
+            if (!global.InCell(module))
             {
                 a.LeaRip(Reg.Rax, cg.GlobalSymbol(index));
                 return;

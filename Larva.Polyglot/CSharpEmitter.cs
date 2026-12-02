@@ -456,11 +456,16 @@ namespace Larva.Polyglot
                 .OfType<PolyglotType>().Select(type => (type, ExceptionClass(type)));
 
         /// <summary>The C# exception class of one of the library's exception types (<c>ParseError</c> → <c>ParseException</c>).</summary>
-        private static string ExceptionClass(PolyglotType type)
+        private string ExceptionClass(PolyglotType type)
         {
             string name = type.Names[CS];
             string bare = name.EndsWith("Error", StringComparison.Ordinal) ? name[..^5] : name.EndsWith("Exception", StringComparison.Ordinal) ? name[..^9] : name;
-            return "global::" + type.Namespaces[CS] + "." + bare + "Exception";
+            string made = bare + "Exception";
+            // A class of the library has that name there already (the error's own, when it is named `…Exception`): it
+            // gets a `_` after its name, as a member that would hide another does.
+            if (model.Types.Any(t => t.Owner is null && t.Namespaces[CS] == type.Namespaces[CS] && t.Names[CS] == made))
+                made += "_";
+            return "global::" + type.Namespaces[CS] + "." + made;
         }
 
         private string ErrorCases()

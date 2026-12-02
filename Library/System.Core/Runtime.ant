@@ -1,5 +1,9 @@
 // The program and its surroundings: the command line and the environment, time, other programs, the collector.
 
+import System.Collections;
+import System.Runtime;
+import System.Text;
+
 into namespace System
 {
 	public static class Environment
@@ -52,7 +56,10 @@ into namespace System
 			/// The number of the thread that asks (1: the program's first).
 			static i32 CurrentManagedThreadId { get => (i32)ThreadNumber(); }
 	}
+}
 
+into namespace System.Runtime
+{
 	/// A collector the program writes (`gc: custom` and `gc.collector` in its project, or GC.Install): where the memory
 	/// of long-lived objects comes from and goes back to, and when to collect. The runtime still finds what is alive; the
 	/// collector decides where it lives and how often to look. Its methods run inside the runtime: what they allocate

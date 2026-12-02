@@ -5,6 +5,7 @@
 
 import System.Reflection;
 import System.Threading;
+import System.Collections;
 
 into namespace System
 {
@@ -531,6 +532,18 @@ into namespace System
 			/// Whether an attribute of `attributeType` is written on the type.
 			IsDefined(Type attributeType) : bool => GetCustomAttributes(attributeType).Length > 0;
 
+			/// The documentation the source wrote for the type (its `///` lines), or null when it has none.
+			str? Documentation { get => describer.Documentation(-1); }
+
+			/// The assembly that declares the type (for a generic type, the one of its definition), or null for the types
+			/// made from others (arrays, pointers, nullables, functions).
+			Assembly? Assembly { get => Assemblies.Named(describer.AssemblyName()); }
+
+			/// The type of that full name (`Shop.Order`, `System.Collections.List`) in the program's assemblies (plugins
+			/// loaded with Assembly.Load among them), or null. Generic types are found by their instances only
+			/// (`typeof(List<i32>)`), not by name.
+			static Find(str fullName) : Type? => Assemblies.FindType(fullName);
+
 			/// `T[]`.
 			MakeArrayType() : Type
 			{
@@ -598,6 +611,23 @@ into namespace System
 			Type Friend { get => friend; }
 	}
 
+	/// A value of the wrong type given to a member through reflection (or a target that is not the member's).
+	public class InvalidCastError : Exception
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// Something reflection cannot do (setting a field of a boxed value, a value that is not an object).
+	public class NotSupportedError : Exception
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+}
+
+into namespace System.Reflection
+{
 	/// Objects of types known at run time.
 	public static class Activator
 	{
@@ -634,23 +664,6 @@ into namespace System
 			new(str message) : base(message) { }
 	}
 
-	/// A value of the wrong type given to a member through reflection (or a target that is not the member's).
-	public class InvalidCastError : Exception
-	{
-		public:
-			new(str message) : base(message) { }
-	}
-
-	/// Something reflection cannot do (setting a field of a boxed value, a value that is not an object).
-	public class NotSupportedError : Exception
-	{
-		public:
-			new(str message) : base(message) { }
-	}
-}
-
-into namespace System.Reflection
-{
 	/// Which members to look at: instance or static ones, public or not, only the type's own.
 	public bitflag enum BindingFlags { Default = 0, DeclaredOnly = 2, Instance = 4, Static = 8, Public = 16, NonPublic = 32 }
 
@@ -693,6 +706,9 @@ into namespace System.Reflection
 			GetCustomAttributes(Type attributeType) : any[] => Attributes.Of(GetCustomAttributes(), attributeType);
 
 			IsDefined(Type attributeType) : bool => GetCustomAttributes(attributeType).Length > 0;
+
+			/// The documentation the source wrote for the member (its `///` lines), or null when it has none.
+			str? Documentation { get => describer.Documentation(AttributeKey()); }
 
 			override ToString() : str => name;
 	}
@@ -883,13 +899,15 @@ into namespace System.Reflection
 			/// A method with its own type parameters (it cannot be called through Invoke).
 			bool IsGenericMethod { get => Has(32); }
 
-			/// Calls the method on `target` (null for a static method) with `arguments`: its result, boxed (null for none).
-			Invoke(any? target, any?[] arguments) : any?
+			/// Calls the method on `target` (null for a static method) with `arguments` (null for none): its result, boxed
+			/// (null for none).
+			Invoke(any? target, any?[]? arguments) : any?
 			{
-				Check(arguments);
+				any?[] given = arguments ?? [];
+				Check(given);
 				if (IsGenericMethod)
 					throw new NotSupportedError(Name + " has type parameters: it cannot be called through reflection");
-				return Describer.Invoke(Index, target, arguments);
+				return Describer.Invoke(Index, target, given);
 			}
 
 			override ToString() : str => returnType.FullName + " " + Name + "(" + Parameters.Text(GetParameters()) + ")";
@@ -901,11 +919,12 @@ into namespace System.Reflection
 		internal new(Type declaring, i32 flags, TypeDescriber describer, i32 index, ParameterInfo[] parameters) : base(declaring, ".ctor", flags, describer, index, parameters) { }
 
 		public:
-			/// A new object (a value type's comes boxed).
-			Invoke(any?[] arguments) : any
+			/// A new object (a value type's comes boxed), made with `arguments` (null for none).
+			Invoke(any?[]? arguments) : any
 			{
-				Check(arguments);
-				return Describer.Construct(Index, arguments);
+				any?[] given = arguments ?? [];
+				Check(given);
+				return Describer.Construct(Index, given);
 			}
 
 			override ToString() : str => "Void .ctor(" + Parameters.Text(GetParameters()) + ")";
@@ -958,11 +977,251 @@ into namespace System.Reflection
 			virtual EnumValues() : i64[] => [];
 			/// The custom attributes of member `member` (-1: of the type).
 			virtual Attributes(i32 member) : any[] => [];
+			/// The documentation of member `member` (-1: of the type), numbered as for Attributes; null when none.
+			virtual Documentation(i32 member) : str? => null;
+			/// The name of the type's assembly (null: none, or the program does not ask).
+			virtual AssemblyName() : str? => null;
 			virtual GetField(i32 index, any? target) : any? { throw new NotSupportedError("no field " + index); }
 			virtual SetField(i32 index, any? target, any? value) { throw new NotSupportedError("no field " + index); }
 			virtual Invoke(i32 index, any? target, any?[] arguments) : any? { throw new NotSupportedError("no method " + index); }
 			/// A new object through constructor `index` (-1: a value type's zero value).
 			virtual Construct(i32 index, any?[] arguments) : any { throw new NotSupportedError("no constructor " + index); }
+	}
+
+	/// An assembly of the program: the program itself or a library it was built with (System.Core among them), with its
+	/// types. `Assembly.Entry` is the program's; `Assembly.Loaded` all of them; `typeof(T).Assembly` the one of a type.
+	public final class Assembly
+	{
+		readonly str name;
+		readonly str version;
+		readonly bool entry;
+		readonly AssemblyDescriber describer;
+		Type[]? types;
+		/// Where a plugin's DLL was loaded from (empty for the program's own assemblies).
+		str location = "";
+
+		/// The program's assemblies, made once; plugins that load are added (Arrive).
+		static Assembly[]? loaded;
+		static Reentrant sync = new Reentrant();
+		/// The last assembly a plugin handed over (what Load gives).
+		static Assembly? arrived;
+
+		extern("plugin.load") static LoadNative(u8[] path) : i64;
+
+		internal new(str name, str version, bool entry, AssemblyDescriber describer)
+		{
+			this.name = name;
+			this.version = version;
+			this.entry = entry;
+			this.describer = describer;
+		}
+
+		public:
+			/// The assembly's name (`System.Core`, the program's project name).
+			str Name { get => name; }
+
+			/// Its version, as its project gives it (`1.0`).
+			str Version { get => version; }
+
+			/// The name and the version: `System.Core, 1.0`.
+			str FullName { get => name + ", " + version; }
+
+			/// Whether it is the program itself (the assembly with the entry point).
+			bool IsEntry { get => entry; }
+
+			/// The program's assemblies: the program and each library it was built with.
+			static Assembly[] Loaded
+			{
+				get
+				{
+					if (loaded is Assembly[] known)
+						return known;
+					sync.Enter();
+					if (loaded == null)
+						loaded = Assemblies.All();
+					Assembly[] all = loaded ?? [];
+					sync.Exit();
+					return all;
+				}
+			}
+
+			/// The program itself (null when the program has no entry point, as a library's tests).
+			static Assembly? Entry
+			{
+				get
+				{
+					loop (Assembly assembly in Loaded)
+					{
+						if (assembly.entry)
+							return assembly;
+					}
+					return null;
+				}
+			}
+
+			/// Loads the plugin at `path` (a DLL built with `type: plugin` for this program's runtime and System.Core) and
+			/// gives its assembly, now one of Assembly.Loaded: its types are made, called and looked at through reflection,
+			/// and its objects are this program's (one heap, one collector). Loading the same file again gives the same
+			/// assembly. An AssemblyLoadError says what failed. Native programs on Windows only: the interpreter and
+			/// WebAssembly load no plugins.
+			static Load(str path) : Assembly
+			{
+				Assembly[] before = Loaded;
+				sync.Enter();
+				arrived = null;
+				i64 code = LoadNative(path.Units());
+				Assembly? made = arrived;
+				if (made is Assembly first)
+					first.location = path;
+				sync.Exit();
+				if (code == 0 && made is Assembly done)
+					return done;
+				if (code == 0)
+				{
+					// Loaded before (the system keeps a DLL once): the assembly it gave then.
+					loop (Assembly known in Loaded)
+					{
+						if (known.location == path)
+							return known;
+					}
+				}
+				throw new AssemblyLoadError(Failure(path, code == 0 ? 2 : code));
+			}
+
+			/// What a plugin's start gives the program: its assembly, added to Assembly.Loaded (see $Plugin.Main, which the
+			/// compiler writes for a plugin; this runs in the plugin's code, on the statics it shares with the program).
+			internal static Arrive(str name, str version, AssemblyDescriber describer)
+			{
+				Assembly made = new Assembly(name, version, false, describer);
+				sync.Enter();
+				List<Assembly> grown = new List<Assembly>();
+				loop (Assembly known in Loaded)
+					grown.Add(known);
+				grown.Add(made);
+				loaded = grown.ToArray();
+				arrived = made;
+				sync.Exit();
+			}
+
+			internal static Failure(str path, i64 code) : str
+			{
+				if (code == 1)
+					return "cannot load `" + path + "`: no such file, or not a DLL this program can load";
+				if (code == 2)
+					return "`" + path + "` is not a Larva plugin (build it with `type: plugin`)";
+				if (code == 3)
+					return "`" + path + "` was built for another runtime or System.Core than this program's: build it again with this larva";
+				return "`" + path + "` failed to start";
+			}
+
+			/// Where a plugin was loaded from (Assembly.Load's path); empty for the program and the libraries it was built with.
+			str Location { get => location; }
+
+			/// Load, or null when the plugin cannot be loaded.
+			static TryLoad(str path) : Assembly?
+			{
+				try
+				{
+					return Load(path);
+				}
+				catch (AssemblyLoadError e)
+				{
+					return null;
+				}
+			}
+
+			/// The assembly of that name among the program's, or null.
+			static Named(str name) : Assembly?
+			{
+				loop (Assembly assembly in Loaded)
+				{
+					if (assembly.name == name)
+						return assembly;
+				}
+				return null;
+			}
+
+			/// The types the assembly declares (nested ones too), in declaration order. Generic types are left out: their
+			/// Type exists only for each instance (`typeof(List<i32>)`).
+			GetTypes() : Type[]
+			{
+				if (types is Type[] known)
+					return known;
+				Type[] made = describer.Types();
+				types = made;
+				return made;
+			}
+
+			/// The public ones of GetTypes().
+			GetExportedTypes() : Type[]
+			{
+				List<Type> found = new List<Type>();
+				loop (Type type in GetTypes())
+				{
+					if (type.IsPublic)
+						found.Add(type);
+				}
+				return found.ToArray();
+			}
+
+			/// The type of that full name (`Shop.Order`, `Shop.Order.Line` for a nested one), or null.
+			GetType(str fullName) : Type?
+			{
+				loop (Type type in GetTypes())
+				{
+					if (type.FullName == fullName)
+						return type;
+				}
+				return null;
+			}
+
+			/// The custom attributes written on the assembly.
+			GetCustomAttributes() : any[] => describer.Attributes();
+
+			/// Those of the attribute class `attributeType` (or a class below it).
+			GetCustomAttributes(Type attributeType) : any[] => Attributes.Of(GetCustomAttributes(), attributeType);
+
+			/// Whether an attribute of `attributeType` is written on the assembly.
+			IsDefined(Type attributeType) : bool => GetCustomAttributes(attributeType).Length > 0;
+
+			override ToString() : str => FullName;
+	}
+
+	/// What the compiler writes for each assembly when the program asks for assemblies: its types and attributes.
+	public base class AssemblyDescriber
+	{
+		public:
+			virtual Types() : Type[] => [];
+			virtual Attributes() : any[] => [];
+	}
+
+	/// The program's assemblies: the compiler writes All() when the program asks for them (else there are none).
+	internal static class Assemblies
+	{
+		public:
+			All() : Assembly[] => [];
+
+			/// The assembly of that name among the program's (null: none).
+			Named(str? name) : Assembly? => name is str some ? Assembly.Named(some) : null;
+
+			/// A type by full name in any of the program's assemblies.
+			FindType(str fullName) : Type?
+			{
+				loop (Assembly assembly in Assembly.Loaded)
+				{
+					if (assembly.GetType(fullName) is Type found)
+						return found;
+				}
+				return null;
+			}
+	}
+
+	/// An assembly that could not be loaded (Assembly.Load): no such file, not a Larva plugin, or a plugin built for another
+	/// runtime or System.Core than the program's.
+	public class AssemblyLoadError : Exception
+	{
+		public:
+			new(str message) : base(message) { }
 	}
 
 	/// Types made from others (arrays, pointers, nullables, functions): their parts.

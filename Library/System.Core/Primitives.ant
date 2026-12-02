@@ -1,6 +1,8 @@
 ﻿// The members of the primitive types: `i32` and `System.Int32` are one type; these declarations give it its members and
 // interfaces (methods take `this` as the value itself).
 
+import System.Text;
+
 into namespace System
 {
 	[Primitive("i32")]

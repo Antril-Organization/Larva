@@ -26,7 +26,7 @@ namespace Larva.Build.Profiles
         public const string SupportedVersion = "1.0";
 
         /// <summary>The type keywords (completion and the meta-schema).</summary>
-        public static readonly string[] TypeKeywords = ["TEXT", "IDENTIFIER", "NAME", "INT", "NUMBER", "BOOL", "VERSION", "PATH", "RPATH", "APATH", "FILE", "FOLDER", "GLOB", "URL", "REGEX", "LIST"];
+        public static readonly string[] TypeKeywords = ["TEXT", "IDENTIFIER", "NAME", "TYPE", "BYTES", "INT", "NUMBER", "BOOL", "VERSION", "PATH", "RPATH", "APATH", "FILE", "FOLDER", "GLOB", "URL", "REGEX", "LIST"];
 
         /// <summary>The words a key line takes after its type.</summary>
         public static readonly string[] Modifiers = ["required", "many", "only", "when", "deprecated", "example"];
@@ -199,7 +199,7 @@ namespace Larva.Build.Profiles
                 Error("TQ010", "a chunk is `chunk NAME:` (upper-case letters, digits and `_`)", line, tokens[0].Column);
                 return null;
             }
-            bool required = false, open = false;
+            bool required = false, open = false, many = false;
             ValueType other = new PathType(PathKind.Any);
             int i = 2;
             for (; i < tokens.Count && tokens[i].Text != ":"; i++)
@@ -208,6 +208,9 @@ namespace Larva.Build.Profiles
                 {
                     case "required":
                         required = true;
+                        break;
+                    case "many":
+                        many = true;
                         break;
                     case "open":
                         open = true;
@@ -221,13 +224,13 @@ namespace Larva.Build.Profiles
                         }
                         break;
                     default:
-                        Error("TQ011", $"a chunk takes `required` and `open`, not `{tokens[i].Text}`", tokens[i].Line, tokens[i].Column);
+                        Error("TQ011", $"a chunk takes `required`, `many` and `open`, not `{tokens[i].Text}`", tokens[i].Line, tokens[i].Column);
                         break;
                 }
             }
             if (i >= tokens.Count)
                 Error("TQ012", $"expected `:` after `chunk {tokens[1].Text}`", line, tokens[^1].Column);
-            return new ChunkSpec { Name = tokens[1].Text, Doc = doc, Required = required, Open = open, OtherKeys = other, Line = line };
+            return new ChunkSpec { Name = tokens[1].Text, Doc = doc, Required = required, Many = many, Open = open, OtherKeys = other, Line = line };
         }
 
         private static bool IsChunkName(string name) =>
@@ -375,6 +378,26 @@ namespace Larva.Build.Profiles
                 case "RPATH": return new PathType(PathKind.Relative);
                 case "APATH": return new PathType(PathKind.Absolute);
                 case "FOLDER": return new FolderType();
+                case "TYPE":
+                {
+                    // `TYPE`, `TYPE(implements Namespace.Interface)`.
+                    if (arguments is null or [])
+                        return new TypeType(null);
+                    if (arguments is [{ Text: "implements" }, { IsWord: true } wanted])
+                        return new TypeType(wanted.Text);
+                    Error("TQ029", "`TYPE` takes what the type implements: `TYPE(implements System.Runtime.IGarbageCollector)`", token.Line, token.Column);
+                    return new TypeType(null);
+                }
+                case "BYTES":
+                {
+                    // `BYTES`, `BYTES(max 2MB)`.
+                    if (arguments is null or [])
+                        return new BytesType(null);
+                    if (arguments is [{ Text: "max" }, .. var size] && size.Count > 0 && BytesType.ParseSize(string.Concat(size.Select(a => a.Text))) is { } max)
+                        return new BytesType(max);
+                    Error("TQ030", "`BYTES` takes how many at most: `BYTES(max 2MB)` (B, KB, MB or GB)", token.Line, token.Column);
+                    return new BytesType(null);
+                }
                 case "GLOB": return new GlobType();
                 case "URL": return new UrlType();
                 case "INT":
@@ -545,7 +568,7 @@ namespace Larva.Build.Profiles
         }
 
         /// <summary><c>gc</c>, <c>gc.collector</c> (a key of the same chunk) or <c>BUILD.gc</c> (an upper-case chunk first).</summary>
-        internal static KeyRef Reference(string text)
+        public static KeyRef Reference(string text)
         {
             int dot = text.IndexOf('.');
             return dot > 0 && IsChunkName(text[..dot]) ? new KeyRef(text[..dot], text[(dot + 1)..]) : new KeyRef(null, text);

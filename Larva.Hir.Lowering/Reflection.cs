@@ -95,6 +95,29 @@ namespace Larva.Hir.Lowering
 
             /// <summary>Whether the program asks for members (fields, methods, properties, constructors): describers then give them.</summary>
             public bool Members;
+            /// <summary>A type is asked for by a name the program computes: every type has its members described.</summary>
+            public bool EveryMember;
+
+            /// <summary>
+            /// System.Reflection.Assembly, its describer's base and System.Reflection.Assemblies (-1 when System.Core has
+            /// none), and whether the program asks for its assemblies (<c>Assembly</c>, <c>Type.Assembly</c>,
+            /// <c>Type.Find</c>): each assembly then gets a describer of its types, and each type's says its assembly.
+            /// </summary>
+            public int AssemblyClass = -1, AssemblyDescriber = -1, Assemblies = -1;
+            public bool WantsAssemblies;
+
+            /// <summary>The program's assemblies (when it asks for them), in the order Assembly.Loaded gives them.</summary>
+            public List<H.HirOrigin> Origins = [];
+
+            /// <summary>Which of <see cref="Origins"/> has the program's entry point (-1: none).</summary>
+            public int Entry = -1;
+
+            /// <summary>Where type <paramref name="type"/>'s assembly is in <see cref="Origins"/> (-1: none).</summary>
+            public int OriginIndex(int type) => Origins.FindIndex(o => type >= o.FirstType && type < o.FirstType + o.TypeCount);
+
+            /// <summary>Whether the program reads documentation (<c>Documentation</c> of a type or a member): describers then give it.</summary>
+            public bool WantsDocumentation;
+            public int MemberInfo = -1;
 
             /// <summary>
             /// The types whose describers give members: the program's own, and the library's that it names in a
@@ -128,16 +151,26 @@ namespace Larva.Hir.Lowering
             };
             if (new[] { kit.Type, kit.Describer, kit.FieldInfo, kit.PropertyInfo, kit.MethodInfo, kit.ConstructorInfo, kit.ParameterInfo, kit.Fail, kit.Object, kit.String }.Any(t => t < 0))
                 return;
+            kit.AssemblyClass = Find("System.Reflection.Assembly");
+            kit.AssemblyDescriber = Find("System.Reflection.AssemblyDescriber");
+            kit.Assemblies = Find("System.Reflection.Assemblies");
+            kit.MemberInfo = Find("System.Reflection.MemberInfo");
             int getType = Assembly.Types[kit.Object].Methods.FindIndex(m => m.Name == "GetType" && m.Parameters.Count == 0);
             var named = new HashSet<int>();
-            var (types, members) = UsesReflection(kit, getType >= 0 ? H.MemberToken.Def(kit.Object, getType) : null, named);
-            if (!types)
+            var use = UsesReflection(kit, getType >= 0 ? H.MemberToken.Def(kit.Object, getType) : null, named);
+            if (!use.Types && !Options.Plugin)
                 return;
-            kit.Members = members;
+            // A plugin is looked at through reflection by the program that loads it: its types, members, documentation and
+            // assembly are all described.
+            kit.Members = use.Members || Options.Plugin;
+            kit.WantsAssemblies = (use.Assemblies || Options.Plugin) && kit.AssemblyClass >= 0 && kit.AssemblyDescriber >= 0 && kit.Assemblies >= 0;
+            kit.WantsDocumentation = use.Documentation || Options.Plugin;
+            if (kit.WantsAssemblies)
+                kit.Origins = AssemblyOrigins();
             for (int t = 0; t < Assembly.Types.Count; t++)
             {
                 string space = Assembly.Types[t].Namespace;
-                if (named.Contains(t) || t == kit.Object || space != "System" && !space.StartsWith("System.", StringComparison.Ordinal))
+                if (kit.EveryMember || named.Contains(t) || t == kit.Object || space != "System" && !space.StartsWith("System.", StringComparison.Ordinal))
                     kit.WithMembers.Add(t);
             }
             try
@@ -181,6 +214,8 @@ namespace Larva.Hir.Lowering
                     if ((Assembly.Types[t].Flags & H.TypeFlags.Generated) == 0)
                         new Describing(this, kit, t).Run();
                 }
+                if (kit.WantsAssemblies)
+                    AssemblyTable(kit, count);
             }
             catch (LoweringException e)
             {
@@ -225,6 +260,111 @@ namespace Larva.Hir.Lowering
             }
         }
 
+        /// <summary>
+        /// The program's assemblies: the inputs it was linked from (System.Core and the other libraries first, the program
+        /// last), or the assembly itself when it was compiled whole; and which has the entry point.
+        /// </summary>
+        private List<H.HirOrigin> AssemblyOrigins()
+        {
+            var origins = Assembly.Origins.Count > 0 ? [.. Assembly.Origins]
+                : new List<H.HirOrigin> { new(Assembly.Name, 0, Assembly.Types.Count) { Version = Assembly.Version, AttributeCount = Assembly.Attributes.Count } };
+            return origins;
+        }
+
+        /// <summary>
+        /// For each assembly, a describer (<c>System.Reflection.$Assembly{n}</c>) that gives its types (those of the first
+        /// <paramref name="count"/> that a program can name: not generic, not made by the compiler) and its attributes; and
+        /// <c>Assemblies.All()</c>, which makes the program's <c>Assembly</c> objects (Assembly.Loaded asks once).
+        /// </summary>
+        private void AssemblyTable(ReflectionKit kit, int count)
+        {
+            var assemblyType = new H.NamedType(H.TypeToken.Def(kit.AssemblyClass), []);
+            var describerBase = new H.NamedType(H.TypeToken.Def(kit.AssemblyDescriber), []);
+            var assemblyConstructor = Constructor(kit.AssemblyClass, 4);
+            H.Expr Text(string text) => new H.LiteralExpr(new H.StringConstant(text), kit.Text);
+            int entryType = Assembly.EntryPoint is { IsDefinition: true } e ? e.Type : -1;
+            kit.Entry = entryType >= 0 ? kit.OriginIndex(entryType) : -1;
+            var made = new List<H.Expr>();
+            for (int o = 0; o < kit.Origins.Count; o++)
+            {
+                var origin = kit.Origins[o];
+                // A plugin describes its own assembly only: the program that loads it has the others.
+                if (Options.Plugin && origin.Assembly != Assembly.Name)
+                    continue;
+                var describer = new H.TypeDef
+                {
+                    Namespace = "System.Reflection",
+                    Name = "$Assembly" + o,
+                    Kind = H.TypeKind.Class,
+                    Flags = H.TypeFlags.Final | H.TypeFlags.Generated,
+                    Access = H.Access.Internal,
+                    Base = describerBase,
+                };
+                int index = Assembly.Add(describer).Index;
+                var self = new H.NamedType(H.TypeToken.Def(index), []);
+                int constructor = AddMethod(describer, ".new", H.HirType.Void, [], Block(), H.MethodFlags.None, H.MethodKind.Constructor);
+                var types = new List<H.Expr>();
+                int end = Math.Min(origin.FirstType + origin.TypeCount, count);
+                for (int t = origin.FirstType; t < end; t++)
+                {
+                    var type = Assembly.Types[t];
+                    if ((type.Flags & H.TypeFlags.Generated) != 0 || type.Generics.Count > 0 || type.Name.Contains('$') || !kit.Described.TryGetValue(t, out var described))
+                        continue;
+                    types.Add(new H.CallExpr(null, H.MemberToken.Def(described.Describer, described.TypeMethod), [], [], kit.TypeType));
+                }
+                var flags = H.MethodFlags.Virtual | H.MethodFlags.Override | H.MethodFlags.Cold;
+                AddMethod(describer, "Types", new H.ArrayType(kit.TypeType), [],
+                    Return(new H.ArrayLiteralExpr(kit.TypeType, [.. types], new H.ArrayType(kit.TypeType))), flags);
+                if (origin.AttributeCount > 0 && kit.Described.TryGetValue(kit.Object, out _))
+                {
+                    var attributes = Assembly.Attributes.Skip(origin.FirstAttribute).Take(origin.AttributeCount);
+                    AddMethod(describer, "Attributes", new H.ArrayType(kit.Any), [], Return(new Describing(this, kit, kit.Object).AttributeObjects(attributes)), flags);
+                }
+                string version = origin.Version.Length > 0 ? string.Join('.', origin.Version) : "1.0";
+                var describerValue = Convert(new H.NewExpr(H.MemberToken.Def(index, constructor), [], [], self), H.ConversionKind.Upcast, describerBase);
+                if (Options.Plugin)
+                {
+                    PluginMain(kit, Text(origin.Assembly), Text(version), describerValue);
+                    continue;
+                }
+                made.Add(new H.NewExpr(assemblyConstructor,
+                    [Text(origin.Assembly), Text(version), new H.LiteralExpr(new H.BoolConstant(o == kit.Entry), H.HirType.Bool),
+                        Convert(new H.NewExpr(H.MemberToken.Def(index, constructor), [], [], self), H.ConversionKind.Upcast, describerBase)],
+                    [], assemblyType));
+            }
+            if (Options.Plugin)
+                return;
+            var assemblies = Assembly.Types[kit.Assemblies];
+            int all = assemblies.Methods.FindIndex(m => m.Name == "All" && m.Parameters.Count == 0);
+            if (all < 0)
+                throw new LoweringException("System.Reflection.Assemblies has no All()");
+            assemblies.Methods[all].Body = new H.HirBody([], Block(Return(new H.ArrayLiteralExpr(assemblyType, [.. made], new H.ArrayType(assemblyType)))));
+        }
+
+        /// <summary>
+        /// A plugin's <c>$Plugin.Main()</c>, which <c>larva_plugin_start</c> calls once the plugin's ids are set and its
+        /// static constructors have run: <c>Assembly.Arrive</c> adds the plugin's assembly to the program's
+        /// (Assembly.Loaded, a static the plugin shares with the program), where Assembly.Load finds it.
+        /// </summary>
+        private void PluginMain(ReflectionKit kit, H.Expr name, H.Expr version, H.Expr describer)
+        {
+            int arrive = Assembly.Types[kit.AssemblyClass].Methods.FindIndex(m => m.Name == "Arrive" && m.Parameters.Count == 3 && m.IsStatic);
+            if (arrive < 0)
+                throw new LoweringException("System.Reflection.Assembly has no Arrive(name, version, describer): a System.Core older than this larva");
+            var plugin = new H.TypeDef
+            {
+                Namespace = "",
+                Name = "$Plugin",
+                Kind = H.TypeKind.Class,
+                Flags = H.TypeFlags.Static | H.TypeFlags.Generated,
+                Access = H.Access.Public,
+            };
+            Assembly.Add(plugin);
+            AddMethod(plugin, "Main", H.HirType.Void, [],
+                Block(Exec(new H.CallExpr(null, H.MemberToken.Def(kit.AssemblyClass, arrive), [], [name, version, describer], H.HirType.Void)), Return(null)),
+                H.MethodFlags.Static);
+        }
+
         private H.MemberToken Constructor(int type, int parameters)
         {
             int m = Assembly.Types[type].Methods.FindIndex(x => x.Kind == H.MethodKind.Constructor && x.Parameters.Count == parameters);
@@ -253,15 +393,15 @@ namespace Larva.Hir.Lowering
         /// reflection has the whole lowering done again reading them all here (<see cref="readAllForReflection"/>), so the
         /// result is the same as reading every body first, without decoding the library's bodies a program never runs.
         /// </remarks>
-        private (bool Types, bool Members) UsesReflection(ReflectionKit kit, H.MemberToken? getType, HashSet<int> named)
+        private (bool Types, bool Members, bool Assemblies, bool Documentation) UsesReflection(ReflectionKit kit, H.MemberToken? getType, HashSet<int> named)
         {
-            int activator = Assembly.Types.FindIndex(t => t.FullName == "System.Activator");
+            int activator = Assembly.Types.FindIndex(t => t.FullName == "System.Reflection.Activator");
             bool Skipped(int t)
             {
                 var type = Assembly.Types[t];
                 return type.Name.EndsWith(".$Describer", StringComparison.Ordinal) || t == kit.Type || t == activator || type.Namespace == "System.Reflection";
             }
-            var walker = new ReflectionUse(Assembly, kit.Type, activator, getType, named);
+            var walker = new ReflectionUse(Assembly, kit, activator, getType, named);
             void Read(int t)
             {
                 foreach (var method in Assembly.Types[t].Methods)
@@ -289,13 +429,13 @@ namespace Larva.Hir.Lowering
             {
                 reflectionProbe = body =>
                 {
-                    var probe = new ReflectionUse(Assembly, kit.Type, activator, getType, []);
+                    var probe = new ReflectionUse(Assembly, kit, activator, getType, []);
                     probe.Visit(body.Block);
                     return probe.Types;
                 };
                 reflectionProbeSkips = Skipped;
             }
-            return (walker.Types, walker.Members);
+            return (walker.Types, walker.Members, walker.Assemblies, walker.Documentation);
         }
 
         /// <summary>Set on a lowering done again because a library body reached late used reflection: every body is read first.</summary>
@@ -316,9 +456,10 @@ namespace Larva.Hir.Lowering
                 reflectionMissed = true;
         }
 
-        private sealed class ReflectionUse(H.HirAssembly assembly, int typeClass, int activator, H.MemberToken? getType, HashSet<int> named) : H.HirWalker
+        private sealed class ReflectionUse(H.HirAssembly assembly, ReflectionKit kit, int activator, H.MemberToken? getType, HashSet<int> named) : H.HirWalker
         {
-            public bool Types, Members;
+            private readonly int typeClass = kit.Type;
+            public bool Types, Members, Assemblies, Documentation;
 
             private void Name(H.HirType type)
             {
@@ -352,11 +493,58 @@ namespace Larva.Hir.Lowering
                 }
                 if (getType is { } g && e is H.CallExpr { Method: var called } && called == g)
                     Types = true;
+                // A type parameter's value as an `any` and back: boxed the way its type is, which each type's description gives.
+                if (e is H.ConvertExpr { Kind: H.ConversionKind.Box, Value.Type: H.GenericParamType } or H.ConvertExpr { Kind: H.ConversionKind.Unbox, Type: H.GenericParamType })
+                    Types = true;
                 if (e is H.CallExpr { Method: { IsDefinition: true } method }
                     && (method.Type == activator || method.Type == typeClass && MemberQueries.Contains(assembly.Types[typeClass].Methods[method.Member].Name)))
                 {
                     Types = true;
                     Members = true;
+                }
+                if (e is H.CallExpr { Method: { IsDefinition: true } m })
+                {
+                    string name = assembly.Types[m.Type].Methods[m.Member].Name;
+                    if (m.Type == kit.AssemblyClass || m.Type == typeClass && name is "get_Assembly" or "Find")
+                    {
+                        Types = true;
+                        Assemblies = true;
+                    }
+                    // A type asked for by its name (`Type.Find("System.Console")`, `assembly.GetType(name)`) is asked about as
+                    // one named with `typeof`: its members are described. A name known only when the program runs may be
+                    // any type's, so then every type's are.
+                    if ((m.Type == typeClass && name == "Find" || m.Type == kit.AssemblyClass && name == "GetType") && e is H.CallExpr { Arguments: [var asked, ..] })
+                    {
+                        while (asked is H.ConvertExpr converted)
+                            asked = converted.Value;
+                        if (asked is H.LiteralExpr { Value: H.StringConstant { Value: var fullName } })
+                        {
+                            int found = assembly.Types.FindIndex(t => t.FullName == fullName);
+                            if (found >= 0)
+                                named.Add(found);
+                        }
+                        else
+                            kit.EveryMember = true;
+                    }
+                    if (name == "get_Documentation" && (m.Type == typeClass || m.Type == kit.MemberInfo))
+                    {
+                        Types = true;
+                        Documentation = true;
+                    }
+                }
+                if (e is H.PropertyExpr { Property: { IsDefinition: true } p })
+                {
+                    string name = assembly.Types[p.Type].Properties[p.Member].Name;
+                    if (p.Type == kit.AssemblyClass || p.Type == typeClass && name == "Assembly")
+                    {
+                        Types = true;
+                        Assemblies = true;
+                    }
+                    if (name == "Documentation" && (p.Type == typeClass || p.Type == kit.MemberInfo))
+                    {
+                        Types = true;
+                        Documentation = true;
+                    }
                 }
                 base.Visit(e);
             }
@@ -523,6 +711,39 @@ namespace Larva.Hir.Lowering
 
                 Overrides();
                 AttributeTable();
+                if (kit.WantsDocumentation)
+                    DocumentationTable();
+                if (kit.WantsAssemblies && kit.OriginIndex(index) is var origin and >= 0)
+                    Override("AssemblyName", new H.NullableType(kit.Text), [], Return(Convert(Text(kit.Origins[origin].Assembly), H.ConversionKind.Wrap, new H.NullableType(kit.Text))));
+            }
+
+            /// <summary>
+            /// <c>Documentation(member)</c>: the documentation the source wrote for the type (-1) and, when the type gives
+            /// members, for its fields, methods and constructors, and properties (numbered as for <c>Attributes</c>).
+            /// </summary>
+            private void DocumentationTable()
+            {
+                var sections = new List<H.SwitchSection>();
+                var docType = new H.NullableType(kit.Text);
+                void Add(int key, string? doc)
+                {
+                    if (!string.IsNullOrEmpty(doc))
+                        sections.Add(Section(key, Return(Convert(Text(doc), H.ConversionKind.Wrap, docType))));
+                }
+                Add(-1, def.Doc);
+                if (kit.Members && kit.WithMembers.Contains(index))
+                {
+                    for (int f = 0; f < def.Fields.Count; f++)
+                        Add(1000000 + f, def.Fields[f].Doc);
+                    for (int m = 0; m < def.Methods.Count; m++)
+                        Add(2000000 + m, def.Methods[m].Doc);
+                    for (int p = 0; p < def.Properties.Count; p++)
+                        Add(3000000 + p, def.Properties[p].Doc);
+                }
+                if (sections.Count == 0)
+                    return;
+                Override("Documentation", docType, [new H.Parameter("member", H.HirType.I32)],
+                    Block(new H.SwitchStmt(new H.ParamExpr(0, H.HirType.I32), [.. sections]), Return(Null(docType))));
             }
 
             /// <summary>
@@ -565,6 +786,9 @@ namespace Larva.Hir.Lowering
                 Override("Attributes", anyArray, [new H.Parameter("member", H.HirType.I32)],
                     Block(new H.SwitchStmt(new H.ParamExpr(0, H.HirType.I32), [.. sections]), Return(Array(kit.Any, []))));
             }
+
+            /// <summary>Attributes written elsewhere (on an assembly) as new objects.</summary>
+            internal H.Expr AttributeObjects(IEnumerable<H.HirAttribute> attributes) => Objects(attributes);
 
             /// <summary>The attributes as new objects (each call makes new ones).</summary>
             private H.Expr Objects(IEnumerable<H.HirAttribute> attributes) => Array(kit.Any, attributes.Select(attribute =>
@@ -961,6 +1185,27 @@ namespace Larva.Hir.Lowering
                         new H.LiteralExpr(new H.BoolConstant(false), H.HirType.Bool))), n + 1);
             }
             Add("$UnknownTypeOf", "$typeof" + Requirements.FallbackSuffix, kit.TypeType, [new H.Parameter("p", new H.PointerType(T(0)))], Return(Call(kit.Unknown, kit.TypeType)), 1);
+
+            // Arrays, function values and pointers as `any?` and back: in a System.Boxed of their type (see BodyLowerer.OpaqueBox).
+            if (BoxedClass >= 0 && Assembly.Types[BoxedClass].Methods.FindIndex(m => m.Kind == H.MethodKind.Constructor && m.Parameters.Count == 2) is var boxedConstructor and >= 0)
+            {
+                var fullName = LibraryMethod(kit.Type, "get_FullName", 0);
+                void Opaque(string name, H.HirType held, int generics)
+                {
+                    var boxType = new H.NamedType(H.TypeToken.Def(BoxedClass), [held]);
+                    var text = new H.CallExpr(Of(held), fullName, [], [], kit.Text);
+                    var made = new H.NewExpr(H.MemberToken.Def(BoxedClass, boxedConstructor), [new H.ParamExpr(0, held), text], [], boxType);
+                    Add("$Box" + name, "$box", kit.AnyNullable, [new H.Parameter("value", held)],
+                        Return(Convert(Convert(made, H.ConversionKind.Upcast, kit.Any), H.ConversionKind.Wrap, kit.AnyNullable)), generics);
+                    Add("$Unbox" + name, "$unbox", held, [new H.Parameter("value", kit.AnyNullable)],
+                        Return(Convert(new H.ParamExpr(0, kit.AnyNullable), H.ConversionKind.Unbox, held)), generics);
+                }
+                for (int rank = 1; rank <= 8; rank++)
+                    Opaque($"Array{rank}", new H.ArrayType(T(0), rank), 1);
+                for (int n = 0; n <= MaxFuncParameters; n++)
+                    Opaque($"Func{n}", new H.FuncType([.. Enumerable.Range(0, n).Select(T)], T(n)), n + 1);
+                Opaque("Pointer", new H.PointerType(T(0)), 1);
+            }
 
             // Nullable values as `any?` and back (null stays null), and the last resorts.
             var nullable = new H.NullableType(T(0));

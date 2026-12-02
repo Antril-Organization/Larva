@@ -104,14 +104,19 @@ namespace Larva.Llvm
         private readonly Dictionary<int, LLVMValueRef> statics = [];
         private readonly Dictionary<int, LLVMValueRef> globals = [];
 
-        internal LLVMValueRef GlobalVariable(int index, IrType type, Func<LLVMValueRef> initializer, LLVMTypeRef? storage = null)
+        internal LLVMValueRef GlobalVariable(int index, IrType type, Func<LLVMValueRef> initializer, LLVMTypeRef? storage = null, string? exported = null)
         {
             if (globals.TryGetValue(index, out var global))
                 return global;
-            global = Module.AddGlobal(storage ?? ValueType(type), $"larva.global.{index}");
+            global = Module.AddGlobal(storage ?? ValueType(type), exported ?? $"larva.global.{index}");
             global.Initializer = initializer();
             global.Alignment = 16;
-            if (partitioned)
+            if (exported is not null)
+            {
+                // A shared static's slot (see GlobalDef.Shared): one per image, found by name when a plugin loads.
+                global.Linkage = LLVMLinkage.LLVMExternalLinkage;
+            }
+            else if (partitioned)
             {
                 // Every object that uses it defines it; the linker keeps one (the same initial value everywhere).
                 global.Linkage = LLVMLinkage.LLVMLinkOnceAnyLinkage;
@@ -429,6 +434,10 @@ namespace Larva.Llvm
             Runtime("larva_init_unlock", v);
             Runtime("larva_runtime_callout", v);
             Runtime("larva_runtime_callin", v);
+            Runtime("larva_class_is", i64, i32, i32, i32);
+            Runtime("larva_ids_publish", v, ptr);
+            Runtime("larva_ids_resolve", i64, ptr, ptr);
+            Runtime("larva_plugin_load", i64, ptr);
             Runtime("larva_math_sqrt", i64, i64);
             Runtime("larva_math_sin", i64, i64);
             Runtime("larva_math_cos", i64, i64);
@@ -1785,11 +1794,12 @@ namespace Larva.Llvm
             private LLVMValueRef Global(int index)
             {
                 var global = module.Globals[index];
-                if (!global.IsPlain(module))
+                if (global.InCell(module))
                 {
                     // Handles live in a heap cell the collector scans; the global keeps its address. The cell is made on
                     // first use: after that, reading the global is a load (which a loop can hoist), not a call.
-                    var slot = cg.GlobalVariable(index, global.Type, () => LLVMValueRef.CreateConstNull(cg.ptr), cg.ptr);
+                    var slot = cg.GlobalVariable(index, global.Type, () => LLVMValueRef.CreateConstNull(cg.ptr), cg.ptr,
+                        global.Shared is { } shared ? GlobalDef.SharedSymbol(shared, cg.LayoutOf(global.Type)!.Size) : null);
                     var cell = b.BuildLoad2(cg.ptr, slot, "global.cell");
                     var ready = b.InsertBlock;
                     var make = fn.AppendBasicBlock("global.make");
@@ -2060,7 +2070,9 @@ namespace Larva.Llvm
                 if (from == to)
                     return value;
                 var target = cg.ValueType(to);
-                if (IsWideFloat(from) || IsWideFloat(to))
+                // Wide floats, and an integer wider than 64 bits to or from any float: the runtime's routine (LLVM would
+                // call compiler-rt's, which nothing here provides).
+                if (IsWideFloat(from) || IsWideFloat(to) || IsWideInteger(from) && to.IsFloat || from.IsFloat && IsWideInteger(to))
                     return WideFloatConvert(value, from, to);
                 // Pointers (`T*`, `func*`) and addresses: the same pointer seen as another, or its bits as an integer.
                 bool fromAddress = value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind, toAddress = target.Kind == LLVMTypeKind.LLVMPointerTypeKind;
@@ -2079,6 +2091,9 @@ namespace Larva.Llvm
                 if (from.IsFloat)
                 {
                     // Saturating (as .NET converts): out of range gives the nearest limit and NaN gives 0, never poison.
+                    // A half goes through a float first (every half is one exactly): its conversion saturates the same way.
+                    if (value.TypeOf.Kind == LLVMTypeKind.LLVMHalfTypeKind)
+                        value = b.BuildFPExt(value, Ctx.FloatType, "");
                     string? source = value.TypeOf.Kind == LLVMTypeKind.LLVMDoubleTypeKind ? "f64" : value.TypeOf.Kind == LLVMTypeKind.LLVMFloatTypeKind ? "f32" : null;
                     if (source is not null)
                     {
@@ -2107,6 +2122,10 @@ namespace Larva.Llvm
             // ── Wide floats (f128, f256): the runtime's soft-float routines, over values in stack slots ──
 
             private static bool IsWideFloat(IrType type) => type is PrimitiveType { IsFloat: true, BitWidth: > 64 };
+
+            private static bool IsWideInteger(IrType type) => type is PrimitiveType { IsInteger: true, BitWidth: > 64 };
+
+            private static bool IsNarrowFloat(IrType type) => type is PrimitiveType { IsFloat: true, BitWidth: <= 64 };
 
             /// <summary>A stack slot made in the entry block (so a loop does not grow the stack).</summary>
             private LLVMValueRef EntryAlloca(LLVMTypeRef type, string name)
@@ -2163,14 +2182,29 @@ namespace Larva.Llvm
                     var magnitude = b.BuildAnd(value, LlvmCodegen.Integer(value.TypeOf, (BigInteger.One << (width - 1)) - 1, width), "");
                     return b.BuildICmp(LLVMIntPredicate.LLVMIntNE, magnitude, LlvmCodegen.Integer(value.TypeOf, BigInteger.Zero, width), "");
                 }
-                // Integers up to 64 bits go in and come out in their canonical 64-bit form (extended by signedness).
-                var source = !from.IsFloat && (from == IrType.Bool || from.BitWidth!.Value <= 64) ? ToI64(value, from) : value;
+                // Integers up to 64 bits go in and come out in their canonical 64-bit form (extended by signedness); a
+                // float of 64 bits or less as its bits, in a 64-bit slot.
+                LLVMValueRef source;
+                if (IsNarrowFloat(from))
+                {
+                    int width = from.BitWidth!.Value;
+                    var bits = b.BuildBitCast(value, Ctx.GetIntType((uint)width), "");
+                    source = width == 64 ? bits : b.BuildZExt(bits, Ctx.Int64Type, "");
+                }
+                else
+                    source = !from.IsFloat && (from == IrType.Bool || from.BitWidth!.Value <= 64) ? ToI64(value, from) : value;
                 var src = Spilled(source, "wf.src");
                 var wanted = cg.ValueType(to);
-                var slotType = !to.IsFloat && to.BitWidth!.Value <= 64 ? Ctx.Int64Type : wanted;
+                var slotType = to.BitWidth!.Value <= 64 ? Ctx.Int64Type : wanted;
                 var dst = EntryAlloca(slotType, "wf.dst");
                 cg.CallRuntime("larva_float_conv", src, dst, I32(FloatCode(from)), I32(FloatCode(to)));
                 var loaded = b.BuildLoad2(slotType, dst, "");
+                if (IsNarrowFloat(to))
+                {
+                    int width = to.BitWidth!.Value;
+                    var bits = width == 64 ? loaded : b.BuildTrunc(loaded, Ctx.GetIntType((uint)width), "");
+                    return b.BuildBitCast(bits, wanted, "");
+                }
                 return slotType == wanted ? loaded : b.BuildTrunc(loaded, wanted, "");
             }
 

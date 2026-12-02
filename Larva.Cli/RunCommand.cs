@@ -58,6 +58,8 @@ internal static class RunCommand
             Console.Error.WriteLine(diagnostic);
         if (project is null)
             return 1;
+        if (project.Kind == Larva.Build.ProjectKind.Profile)
+            return ProfileProject.Check(project, "larva run");
         if (project.Kind == Larva.Build.ProjectKind.Library)
         {
             Console.Error.WriteLine($"larva run: {project.Name} is a library (type: library): nothing to run");

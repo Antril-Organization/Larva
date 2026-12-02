@@ -1,7 +1,7 @@
 // Sorted maps and sets: a balanced binary tree (AVL) whose nodes live in arrays (a node is an index: no object per
 // node, and neighbours close in memory). Keys are IComparable; `loop` walks them in order.
 
-into namespace System
+into namespace System.Collections
 {
 	/// A map from keys to values kept in key order: Set, Get, `map[key]`, TryGet, ContainsKey, Remove, MinKey, MaxKey,
 	/// and `loop (KeyValuePair<K, V> pair in map)` from the smallest key.

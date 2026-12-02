@@ -29,7 +29,7 @@ internal static class LanguagesCommand
                                                                   into a folder registry
            registry: --provider, else `larva config languages.provider` (https://www.antril.org/languages-api/ built in), an
            https address or a folder; publishing needs HIVE_TOKEN. Languages install to LARVA_USER_LANGUAGES, else
-           %LOCALAPPDATA%/Larva/Languages.
+           %LOCALAPPDATA%/larva/languages.
         """;
 
     public static int Run(string[] args)

@@ -19,17 +19,18 @@ namespace Larva.IR.Analysis
     public static class BorrowChecker
     {
         /// <summary>Every function checked on its own, on as many threads as there are processors (errors in function order).</summary>
-        public static IReadOnlyList<BorrowError> Check(IrModule module)
+        /// <param name="gc">How the program's memory is managed (null: references counted, the strictest): where none is counted, a value holding objects is copied like any other.</param>
+        public static IReadOnlyList<BorrowError> Check(IrModule module, GcConfig? gc = null)
         {
             var results = new List<BorrowError>[module.Functions.Length];
-            Parallel.For(0, module.Functions.Length, f => results[f] = module.Functions[f].IsDeclaration ? [] : Check(module.Functions[f], module).ToList());
+            Parallel.For(0, module.Functions.Length, f => results[f] = module.Functions[f].IsDeclaration ? [] : Check(module.Functions[f], module, gc).ToList());
             return [.. results.SelectMany(r => r)];
         }
 
         /// <summary>A function's borrow errors, each with the source of its statement when the frontend gave one.</summary>
-        public static IReadOnlyList<BorrowError> Check(IrFunction function, IrModule module)
+        public static IReadOnlyList<BorrowError> Check(IrFunction function, IrModule module, GcConfig? gc = null)
         {
-            var errors = new FunctionChecker(function, module).Run();
+            var errors = new FunctionChecker(function, module, gc).Run();
             if (function.Positions is null || errors.Count == 0)
                 return errors;
             // `at bb3[0]` in a message: the line of that statement, when known.
@@ -49,9 +50,9 @@ namespace Larva.IR.Analysis
             Drop,
         }
 
-        private sealed class FunctionChecker(IrFunction function, IrModule module)
+        private sealed class FunctionChecker(IrFunction function, IrModule module, GcConfig? gc)
         {
-            private readonly TypeContext context = TypeContext.For(function, module);
+            private readonly TypeContext context = gc is null ? TypeContext.For(function, module) : TypeContext.For(function, module).For(gc);
             private readonly MoveAnalysis moves = new(function, module);
             private readonly LoanAnalysis loans = new(function, module);
             private Liveness? liveness; // computed when a local first holds a loan (see ActiveLoans)

@@ -2,7 +2,7 @@
 // culture: D decimal, X hexadecimal, B binary, N with thousands separators, F fixed point, E exponent, P percent,
 // G general, R round trip; a number after the letter is the precision.
 
-into namespace System
+into namespace System.Text
 {
 	/// A number's exact decimal digits: value = 0.d1 d2 … × 10^Point (digits 0..9, no leading zero; Count 0: zero).
 	final class DecimalDigits

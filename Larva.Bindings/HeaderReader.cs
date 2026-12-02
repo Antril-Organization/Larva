@@ -306,6 +306,11 @@ namespace Larva.Bindings
                     i++; // a line continuation
                     continue;
                 }
+                if (text[i] == '\\' && i + 2 < text.Length && text[i + 1] == '\r' && text[i + 2] == '\n')
+                {
+                    i += 2; // a line continuation in a header with Windows line endings
+                    continue;
+                }
                 if (text[i] == '/' && i + 1 < text.Length && text[i + 1] == '/')
                 {
                     while (i < text.Length && text[i] != '\n')
@@ -410,11 +415,17 @@ namespace Larva.Bindings
                         int lineStart2 = code.LastIndexOf('\n', Math.Max(0, i - 1)) + 1;
                         string text = code[lineStart2..i].Trim();
                         if (System.Text.RegularExpressions.Regex.IsMatch(text, @"^#\s*pragma\s+pack\s*\("))
-                            declarations.Add((PackMarker + text[(text.IndexOf('(') + 1)..text.LastIndexOf(')')], line));
+                        {
+                            // Without its `)` (text C would refuse): what is there.
+                            int packOpen = text.IndexOf('('), packClose = text.LastIndexOf(')');
+                            declarations.Add((PackMarker + (packClose > packOpen ? text[(packOpen + 1)..packClose] : text[(packOpen + 1)..]), line));
+                        }
                         else if (LineMarker.Match(text) is { Success: true } marker)
                         {
                             declarations.Add((FileMarker + MarkerPath(marker.Groups[1].Value), line));
-                            line = int.Parse(System.Text.RegularExpressions.Regex.Match(text, @"\d+").Value); // the next line's number in that file
+                            // The next line's number in that file (one too great to be a line number changes nothing).
+                            if (int.TryParse(System.Text.RegularExpressions.Regex.Match(text, @"\d+").Value, out int marked))
+                                line = marked;
                         }
                     }
                     continue;
@@ -455,6 +466,7 @@ namespace Larva.Bindings
                 if (c == ';' && depth == 0)
                 {
                     Take();
+                    parens = 0; // a `(` left open (text C would refuse) ends with its declaration
                     continue;
                 }
                 if (current.Length > 0 || !char.IsWhiteSpace(c))

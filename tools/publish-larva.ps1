@@ -1,5 +1,5 @@
 # Publishes the `larva` command line as a native (ahead-of-time compiled) program into artifacts/larva, with the language
-# packs next to it (Languages/<Name>/), their manifests completed and signed.
+# packs next to it (languages/<name>/), their manifests completed and signed.
 # A native larva starts compiling at once: no JIT, so a build of a small program spends its time in LLVM and the linker
 # (the frontend, HIR linking, lowering and IR checks take tens of milliseconds instead of a second).
 #
@@ -35,13 +35,13 @@ if (-not $key) {
     }
 }
 if (-not $Languages) { $Languages = @("$root/../Antril/artifacts/languages") }
-if (Test-Path "$out/Languages") { Remove-Item -Recurse -Force "$out/Languages" }
+if (Test-Path "$out/languages") { Remove-Item -Recurse -Force "$out/languages" }
 $found = 0
 foreach ($folder in $Languages) {
     if (-not (Test-Path $folder)) { Write-Warning "no language packs in $folder"; continue }
     foreach ($language in Get-ChildItem -Directory $folder) {
         if (-not (Test-Path "$($language.FullName)/language.json")) { continue }
-        $pack = "$out/Languages/$($language.Name)"
+        $pack = "$out/languages/$($language.Name.ToLowerInvariant())"
         Copy-Item -Recurse $language.FullName $pack
         & "$out/larva.exe" languages pack $pack --key $key
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

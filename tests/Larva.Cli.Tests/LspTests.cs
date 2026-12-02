@@ -138,10 +138,79 @@ public sealed class LspTests
         var labels = (completion?["items"] as JsonArray ?? []).Select(i => (string?)i!["label"]).ToList();
         Assert.True(labels.Contains("refcount") && labels.Contains("custom"), "the values of `gc` from the profile: " + string.Join(", ", labels));
 
+        // Paths are completed with the files and folders there are, a segment at a time, in lists too.
+        Directory.CreateDirectory(Path.Combine(app, "assets", "images"));
+        File.WriteAllText(Path.Combine(app, "assets", "logo.png"), "");
+        File.WriteAllText(Path.Combine(app, "Main.ant"), "");
+        Directory.CreateDirectory(Path.Combine(app, "bin"));
+        List<string> At(string path, int line, int character) =>
+            ((server.Request("textDocument/completion", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = Uri(path) },
+                ["position"] = new JsonObject { ["line"] = line, ["character"] = character },
+            })?["items"] as JsonArray) ?? []).Select(i => (string?)i!["label"] ?? "").ToList();
+        const string paths = "queen 1.0;\nchunk PROJ:\n   name: App\nchunk BUILD:\n   output: \nchunk FILES:\n   copy: [project.queen, assets/\n";
+        server.Notify("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(project), ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = paths }),
+        });
+        var top = At(project, 4, 11);
+        Assert.True(top.Contains("assets/") && top.Contains("Main.ant") && !top.Contains("bin/"), "a path: the files and folders there are: " + string.Join(", ", top));
+        var inside = At(project, 6, 32);
+        Assert.True(inside.SequenceEqual(["images/", "logo.png"]), "in a list, inside a folder: " + string.Join(", ", inside));
+
+        // A template: CHUNK. completes its keys in a rule, and a comparison the values of the key.
+        string rules = Path.Combine(world.Root, "profiles", "kiosk", "template.tqueen");
+        Directory.CreateDirectory(Path.GetDirectoryName(rules)!);
+        Open(rules, "tqueen 1.0;\nprofile kiosk: \"A kiosk\"\nchunk SETTINGS:\n   mode: [day, night] = day\n   lights: BOOL\nrules:\n   error when SETTINGS.\n   error when SETTINGS.mode == \n");
+        var keys = At(rules, 6, 23);
+        Assert.True(keys.Contains("mode") && keys.Contains("lights"), "SETTINGS. in a rule: its keys: " + string.Join(", ", keys));
+        var values = At(rules, 7, 31);
+        Assert.True(values.SequenceEqual(["day", "night"]), "SETTINGS.mode ==: its values: " + string.Join(", ", values));
+        var chunks = At(rules, 6, 14);
+        Assert.Contains("SETTINGS.", chunks);
+
+        // Hovers: what a keyword does (by where it is: `many` of a chunk, `only when`), a type, `CHUNK.key` in a rule.
+        string Hover(string path, int line, int character) =>
+            (string?)server.Request("textDocument/hover", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = Uri(path) },
+                ["position"] = new JsonObject { ["line"] = line, ["character"] = character },
+            })?["contents"]?["value"] ?? "";
+        server.Notify("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(rules), ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = "tqueen 1.0;\nprofile kiosk: \"A kiosk\"\nchunk SETTINGS many:\n   mode: [day, night] = day  only when lights == true\n   lights: BOOL\nrules:\n   error when SETTINGS.mode == night: \"no\"\n" }),
+        });
+        Assert.Contains("(of a chunk)", Hover(rules, 2, 17));
+        Assert.Contains("only when CONDITION", Hover(rules, 3, 31));
+        Assert.Contains("**BOOL**", Hover(rules, 4, 13));
+        Assert.Contains("**SETTINGS mode**", Hover(rules, 6, 24));
+        Assert.Contains("A rule", Hover(rules, 6, 5));
+        Assert.Contains("**chunk NAME:**", Hover(project, 1, 2));
+        Assert.Contains("**queen 1.0;**", Hover(project, 0, 2));
+
         string template = Path.Combine(world.Root, "profiles", "shop", "template.tqueen");
         Directory.CreateDirectory(Path.GetDirectoryName(template)!);
         Open(template, "tqueen 1.0;\nprofile shop: \"A shop\"\nchunk SHOP:\n   size: COLOR\n");
         Assert.True(Codes(server.Diagnostics(Uri(template))).Contains("TQ024"), "a template's own problems: TQ024 (an unknown type)\n" + server.Log);
+
+        // The profiles a place sees (larva/profiles) and a profile's template (larva/profile): a repository's own, and
+        // larva's built-in one with its text.
+        Directory.CreateDirectory(Path.Combine(world.Root, ".git"));
+        string own = Path.Combine(world.Root, ".larva", "profiles", "shop", "template.tqueen");
+        Directory.CreateDirectory(Path.GetDirectoryName(own)!);
+        File.WriteAllText(own, "tqueen 1.0;\nprofile shop: \"A shop\"\nchunk SHOP:\n   size: INT\n");
+        var seen = server.Request("larva/profiles", new JsonObject { ["uri"] = Uri(project) }) as JsonArray ?? [];
+        Assert.True(seen.Any(p => (string?)p!["name"] == "project" && (string?)p["kind"] == "builtin" && p["file"] is null)
+            && seen.Any(p => (string?)p!["name"] == "shop" && (string?)p["kind"] == "repository"), "larva/profiles: " + seen.ToJsonString());
+        var builtIn = server.Request("larva/profile", new JsonObject { ["uri"] = Uri(project) });
+        Assert.True((string?)builtIn?["name"] == "project" && builtIn?["file"] is null && ((string?)builtIn?["text"])?.Contains("chunk PROJ") == true,
+            "larva/profile of project.queen: the built-in template's text");
+        var shop = server.Request("larva/profile", new JsonObject { ["uri"] = Uri(project), ["name"] = "shop" });
+        Assert.True((string?)shop?["file"] == Path.GetFullPath(own), "larva/profile by name: the repository's file: " + shop?.ToJsonString());
+        Assert.Null(server.Request("larva/profile", new JsonObject { ["uri"] = Uri(old) }));
         server.Request("shutdown", null);
         server.Notify("exit", null);
     }

@@ -55,7 +55,7 @@ namespace Larva.Hir.Linking
                 offsets[a] = typeCount;
                 fileOffsets[a] = fileCount;
                 var view = views[a];
-                origins.Add(new HirOrigin(view.Name, typeCount, view.Types.Count));
+                origins.Add(new HirOrigin(view.Name, typeCount, view.Types.Count) { Version = view.Version });
                 for (int t = 0; t < view.Types.Count; t++)
                 {
                     var type = view.Types[t];
@@ -67,7 +67,6 @@ namespace Larva.Hir.Linking
             }
 
             var merged = new HirAssembly { Name = name };
-            merged.Origins.AddRange(origins);
             // Pass 2: each assembly read again with its tokens mapped into the merged numbering (references first).
             foreach (int a in order)
             {
@@ -101,6 +100,8 @@ namespace Larva.Hir.Linking
                 var linked = Read(a, new TokenMap(MapType, MapMember, fileOffsets[a]));
                 merged.Types.AddRange(linked.Types);
                 merged.Files.AddRange(linked.Files);
+                int position = merged.Origins.Count;
+                merged.Origins.Add(origins[position] with { FirstAttribute = merged.Attributes.Count, AttributeCount = linked.Attributes.Count });
                 merged.Attributes.AddRange(linked.Attributes);
                 merged.Resources.AddRange(linked.Resources);
                 if (linked.EntryPoint is { } entry)

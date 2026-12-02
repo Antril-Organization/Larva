@@ -4,6 +4,8 @@
 // of those, `\n \t \r \f \v` or a punctuation character (`\.`); any other (`\1`, `\x41`) is an ArgumentError.
 // Matching works on bytes: multi-byte characters match literally, and `.` or a class takes one byte of them.
 
+import System.Collections;
+
 into namespace System.Text
 {
 	/// A node of a parsed pattern. Kind: 0 the end of the pattern, 1 a literal unit, 2 a class (Table), 3 `.`, 4 a

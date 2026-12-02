@@ -103,6 +103,7 @@ internal static class BindCommand
                 Console.Error.WriteLine($"larva: {refusal}");
                 return 1;
             }
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
             LvaFormat.Save(assembly, output);
             Console.WriteLine($"{output}: {description.Class} with {description.Functions.Count} function(s) of {description.Library}{(description.Structs.Count > 0 ? $", {description.Structs.Count} struct(s)" : "")}");
             if (source is not null)

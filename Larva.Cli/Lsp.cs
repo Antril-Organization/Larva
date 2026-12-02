@@ -338,10 +338,10 @@ internal sealed class LspServer
                 return true;
             }
             case "textDocument/completion" when IsQueen(parameters!):
-                Reply(id!, QueenAt(parameters!, (p, t, l, c) => QueenFiles.Complete(p, t, l, c)));
+                Reply(id!, QueenAt(parameters!, (p, t, l, c) => QueenFiles.Complete(p, t, l, c, () => ProgramTypesNear(p))));
                 return true;
             case "textDocument/hover" when IsQueen(parameters!):
-                Reply(id!, QueenAt(parameters!, (p, t, l, c) => QueenFiles.Hover(p, t, l, c)));
+                Reply(id!, QueenAt(parameters!, (p, t, l, c) => QueenFiles.Hover(p, t, l, c, () => ProgramTypesNear(p))));
                 return true;
             case "textDocument/completion":
                 Reply(id!, At(parameters!, "lsp.completion"));
@@ -359,7 +359,7 @@ internal sealed class LspServer
                 Reply(id!, At(parameters!, "lsp.signatures"));
                 return true;
             case "textDocument/documentSymbol":
-                Reply(id!, Of(parameters!, "lsp.symbols") ?? new JsonArray());
+                Reply(id!, Named(Of(parameters!, "lsp.symbols") as JsonArray));
                 return true;
             case "textDocument/semanticTokens/full" when IsDecompiled(parameters!):
                 Reply(id!, DecompiledTokens(parameters!) ?? new JsonObject { ["data"] = new JsonArray() });
@@ -370,6 +370,50 @@ internal sealed class LspServer
             case "workspace/symbol":
                 Reply(id!, WorkspaceSymbols(parameters?["query"]?.GetValue<string>() ?? ""));
                 return true;
+            case "larva/profiles":
+            {
+                // The queen profiles a place sees (a document's folder, else the first workspace folder): { uri? } →
+                // [{ name, description, kind: builtin|tool|repository|global, file }].
+                string? near = parameters?["uri"]?.GetValue<string>() is { } at && at.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+                    ? Path.GetDirectoryName(Path.GetFullPath(PathOf(at))) : roots.FirstOrDefault();
+                var list = new JsonArray();
+                foreach (string name in Larva.Build.Profiles.ProfileCatalog.Names(near))
+                {
+                    var profile = Larva.Build.Profiles.ProfileCatalog.Get(name, near);
+                    string? file = Larva.Build.Profiles.ProfileCatalog.SourceOf(name, near);
+                    list.Add((JsonNode)new JsonObject
+                    {
+                        ["name"] = name,
+                        ["description"] = profile?.Description ?? "",
+                        ["kind"] = Larva.Build.Profiles.ProfileCatalog.KindOf(name, near),
+                        ["file"] = file is null || file.StartsWith("builtin:", StringComparison.Ordinal) ? null : file,
+                    });
+                }
+                Reply(id!, list);
+                return true;
+            }
+            case "larva/profile":
+            {
+                // One profile's template: { uri?, name? } (the name a queen file's says, by default) → { name, kind, file, text }, or null.
+                string? uri = parameters?["uri"]?.GetValue<string>();
+                string? path = uri is not null && uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase) ? Path.GetFullPath(PathOf(uri)) : null;
+                string? near = path is not null ? Path.GetDirectoryName(path) : roots.FirstOrDefault();
+                string? name = parameters?["name"]?.GetValue<string>() ?? (path is null ? null : Larva.Build.Profiles.ProfileCatalog.NameOf(path));
+                if (name is null || Larva.Build.Profiles.ProfileCatalog.TextOf(name, near) is not { } text)
+                {
+                    Reply(id!, null);
+                    return true;
+                }
+                string? source = Larva.Build.Profiles.ProfileCatalog.SourceOf(name, near);
+                Reply(id!, new JsonObject
+                {
+                    ["name"] = name,
+                    ["kind"] = Larva.Build.Profiles.ProfileCatalog.KindOf(name, near),
+                    ["file"] = source is null || source.StartsWith("builtin:", StringComparison.Ordinal) ? null : source,
+                    ["text"] = text,
+                });
+                return true;
+            }
             case "larva/decompile":
             {
                 // A type of the catalog as a language's source: { type, language?, bodies? }.
@@ -418,7 +462,7 @@ internal sealed class LspServer
             {
                 // Full text on each change, and a notice when a document is saved (a saved .queen reloads its project).
                 ["textDocumentSync"] = new JsonObject { ["openClose"] = true, ["change"] = 1, ["save"] = new JsonObject { ["includeText"] = false } },
-                ["completionProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray(".", ":") },
+                ["completionProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray(".", ":", "/", "[", "@") },
                 ["hoverProvider"] = true,
                 ["definitionProvider"] = true,
                 ["signatureHelpProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray("(", ",") },
@@ -655,6 +699,32 @@ internal sealed class LspServer
     private static bool IsQueen(JsonObject parameters) => IsQueen(parameters["textDocument"]!["uri"]!.GetValue<string>());
 
     /// <summary>A `.queen` feature at the request's position, over the document's current text.</summary>
+    /// <summary>
+    /// A language's outline as the editor takes it: a symbol with no name (a declaration still being written) is left
+    /// out, its children in its place; the editor refuses the whole outline for one of them.
+    /// </summary>
+    internal static JsonArray Named(JsonArray? symbols)
+    {
+        var named = new JsonArray();
+        foreach (var symbol in symbols ?? [])
+        {
+            if (symbol is not JsonObject item)
+                continue;
+            var children = item["children"] as JsonArray;
+            if (string.IsNullOrWhiteSpace((string?)item["name"]))
+            {
+                foreach (var child in Named(children))
+                    named.Add(child!.DeepClone());
+                continue;
+            }
+            var copy = (JsonObject)item.DeepClone();
+            if (children is not null)
+                copy["children"] = Named(children);
+            named.Add(copy);
+        }
+        return named;
+    }
+
     private JsonNode? QueenAt(JsonObject parameters, Func<string, string, int, int, JsonNode?> feature)
     {
         string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
@@ -662,6 +732,46 @@ internal sealed class LspServer
             return null;
         var position = parameters["position"]!;
         return feature(PathOf(uri), text, position["line"]!.GetValue<int>(), position["character"]!.GetValue<int>());
+    }
+
+    /// <summary>Whether a queen file sets a key whose type is a <c>TYPE</c>.</summary>
+    private static bool HasTypeValues(Larva.Build.QueenDocument document, Larva.Build.Profiles.QueenProfile profile) =>
+        document.Chunks.Any(c => profile.Chunk(c.Name) is { } spec && c.Entries.Any(e => Larva.Build.Profiles.QueenValidator.TypeOf(spec.Key(e.Key)?.Type) is not null));
+
+    /// <summary>The types of each project's program (for TYPE values), by project file, with what they were made from.</summary>
+    private readonly Dictionary<string, (string Key, Larva.Build.Profiles.ProgramTypes Types)> programTypes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The types of the program a queen file belongs to (its project's sources as the editor has them, its libraries),
+    /// compiled once and again only when a source changes; null when there is no project or it does not compile.
+    /// </summary>
+    private Larva.Build.Profiles.ProgramTypes? ProgramTypesNear(string queenPath)
+    {
+        if (ProjectOf(Path.GetFullPath(queenPath)) is not { Queen: { } queen } project || coreBytes is null)
+            return null;
+        var pack = project.Sources.Select(LanguageRegistry.ForFile).FirstOrDefault(p => p is not null);
+        if (pack is null)
+            return null;
+        var sources = project.Sources.Where(s => LanguageRegistry.ForFile(s) == pack).ToList();
+        var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (openUri, text) in documents)
+        {
+            if (openUri.StartsWith("file:", StringComparison.OrdinalIgnoreCase) && sources.Contains(PathOf(openUri), StringComparer.OrdinalIgnoreCase))
+                texts[PathOf(openUri)] = text;
+        }
+        string key = project.Key + string.Concat(sources.Select(s => "|" + (texts.TryGetValue(s, out var open) ? open.GetHashCode() : File.GetLastWriteTimeUtc(s).Ticks)));
+        if (programTypes.TryGetValue(queen.File, out var known) && known.Key == key)
+            return known.Types;
+        var references = project.References.Select(r => (JsonObject)r!.DeepClone()).ToList();
+        var compiled = SourceBuild.Compile(pack, sources, "Program", references, texts: texts, options: project.Options, quiet: true);
+        if (compiled?.Assembly is not { } programBytes)
+            return known.Types; // the last types there were (the program does not compile now)
+        var linked = Larva.Hir.Linking.HirLinker.Link("Program", [coreBytes, .. standardBytes, .. project.Assemblies.Select(AssemblyBytes), programBytes]);
+        if (!linked.Success || linked.Assembly is null)
+            return known.Types;
+        var types = TypeIndex.Of(linked.Assembly, sources);
+        programTypes[queen.File] = (key, types);
+        return types;
     }
 
     /// <summary>
@@ -686,6 +796,10 @@ internal sealed class LspServer
         }
         else
             Larva.Build.QueenProject.LoadText(path, text, problems);
+        // TYPE values: checked against the program's types (only when the file has one: the program is compiled for it).
+        if (!IsTemplate(uri) && !problems.Any(p => p.IsError) && Larva.Build.Profiles.ProfileCatalog.ForFile(path) is { } typed
+            && Larva.Build.QueenParser.Parse(text, path, []) is { } read && HasTypeValues(read, typed) && ProgramTypesNear(path) is { } types)
+            Larva.Build.Profiles.QueenValidator.CheckTypes(read, typed, types, problems);
         var diagnostics = new JsonArray();
         var lines = text.Split('\n');
         foreach (var problem in problems)
@@ -925,7 +1039,7 @@ internal sealed class LspServer
         {
             if (function.IsDeclaration || function.Positions is not { Count: > 0 } positions || !positions.Values.Any(p => files.Contains(Path.GetFullPath(p.File))))
                 continue;
-            errors.AddRange(Larva.IR.Analysis.BorrowChecker.Check(function, module));
+            errors.AddRange(Larva.IR.Analysis.BorrowChecker.Check(function, module, project.Queen?.Gc ?? Larva.IR.GcConfig.Default));
         }
         return errors;
     }
@@ -1210,7 +1324,7 @@ internal sealed class LspServer
         string type = decompiled["type"]!.GetValue<string>();
         string text = decompiled["text"]!.GetValue<string>();
         string extension = decompiled["extension"]?.GetValue<string>() ?? ".txt";
-        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Larva", "decompiled", assembly);
+        string folder = global::Larva.Build.LarvaFolders.DataOf("decompiled", assembly);
         Directory.CreateDirectory(folder);
         string file = Path.Combine(folder, type.Replace('$', '_') + extension);
         if (!File.Exists(file) || File.ReadAllText(file) != text)

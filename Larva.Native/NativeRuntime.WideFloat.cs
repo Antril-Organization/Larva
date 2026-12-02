@@ -81,7 +81,18 @@ namespace Larva.Native
                     WideWrite(target, toLimbs, SoftFloat.Convert(bits, format, FloatFormat.Of(toBits)));
                     return;
                 }
-                WriteInteger(target, toLimbs, toBits, (to & SignedCode) != 0, SoftFloat.ToInteger(bits, format));
+                // Saturating, as every float to integer conversion of Larva: out of range gives the nearest limit, NaN gives 0.
+                bool signed = (to & SignedCode) != 0;
+                var max = signed ? (BigInteger.One << (toBits - 1)) - 1 : (BigInteger.One << toBits) - 1;
+                var min = signed ? -max - 1 : BigInteger.Zero;
+                BigInteger whole;
+                if (SoftFloat.IsNaN(bits, format))
+                    whole = BigInteger.Zero;
+                else if (SoftFloat.IsInfinity(bits, format))
+                    whole = SoftFloat.IsNegative(bits, format) ? min : max;
+                else
+                    whole = BigInteger.Clamp(SoftFloat.ToInteger(bits, format), min, max);
+                WriteInteger(target, toLimbs, toBits, signed, whole);
                 return;
             }
             var value = WideRead(source, fromLimbs, (from & SignedCode) != 0);
