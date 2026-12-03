@@ -1,30 +1,137 @@
-# Larva's installers, each built on its own system (NativeAOT compiles for the system it runs on only):
+# Larva's installers, built and published as GitHub releases (antril.org lists them: /download the latest stable one,
+# /releases every one, betas marked as such). Each is built on its own system (NativeAOT compiles for the system it runs
+# on only):
 #   Windows   LarvaSetup-<version>-win-x64.exe and Larva-<version>-win-x64.zip   (tools/build-installer.ps1)
 #   Linux     Larva-<version>-linux-x64.tar.gz                                    (tools/build-installer.sh)
 #   macOS     Larva-<version>-osx-arm64.tar.gz                                    (tools/build-installer.sh)
+#
+# What is published, after every push to prod whose `ci` passed:
+#   a beta of the version Larva.Cli.csproj says: v<version>-beta.<n>, a pre-release (never the one /download offers);
+#   and, when that version went up, the stable release of the version before it: v<version>, built again from the
+#   commits of its last beta (Larva's and Antril's), and marked as GitHub's latest.
+# A version that already has its stable release gets no more betas. By hand (Actions → installers → Run workflow):
+# the same, or with `stable` the stable release of the current version (from its last beta) before the version goes up.
+#
 # The language packs shipped are built from their own repositories first (Antril: tools/publish-pack), next to Larva.
-# Each build also tries its installer (in a registry file or a home of its own) before uploading it.
+# Each build also tries its installer (in a registry file or a home of its own) before it is published.
 # The language packs are signed with the LARVA_SIGNING_KEY secret (a PEM file's text) when it is set.
 name: installers
 
 on:
+  workflow_run:
+    workflows: [ci]
+    branches: [prod]
+    types: [completed]
   workflow_dispatch:
-  push:
-    tags: ["v*"]
+    inputs:
+      stable:
+        description: Publish the current version as stable (from its last beta)
+        type: boolean
+        default: false
+
+# One publication at a time: the beta numbers are counted from the releases there are.
+concurrency:
+  group: releases
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.plan.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - name: What to publish
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE: ${{ inputs.stable || false }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          current=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Larva.Cli/Larva.Cli.csproj | head -n 1)
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName -q '.[].tagName')
+          antril=$(git ls-remote https://github.com/Antril-Organization/Antril refs/heads/prod | cut -f1)
+          has() { grep -qxF "$1" <<<"$tags"; }
+          betas() { { grep -F "v$1-beta." <<<"$tags" | grep -E '^v[0-9.]+-beta\.[0-9]+$' || true; } | sort -V; }
+          older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
+          releases='[]'
+          add() {
+            releases=$(jq -c --arg v "$1" --argjson p "$2" --arg l "$3" --arg a "$4" --arg n "$5" \
+              '. + [{version: $v, tag: ("v" + $v), prerelease: $p, larva: $l, antril: $a, notes: $n}]' <<<"$releases")
+          }
+
+          # The stable release: of the version before the current one (its betas there, it not), or of the current one by hand.
+          stable=""
+          if [ "$STABLE" = "true" ]; then
+            stable=$current
+          else
+            for v in $({ grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' <<<"$tags" || true; } | sed 's/^v//; s/-beta\.[0-9]*$//' | sort -uV); do
+              if older "$v" "$current" && ! has "v$v"; then stable=$v; fi
+            done
+          fi
+          if [ -n "$stable" ]; then
+            last=$(betas "$stable" | tail -n 1)
+            if has "v$stable"; then
+              echo "::warning::v$stable is published already"
+            elif [ -z "$last" ]; then
+              echo "::warning::$stable has no beta to make stable"
+            else
+              larva=$(git rev-list -n 1 "$last")
+              from=$(gh release view "$last" --repo "$GITHUB_REPOSITORY" --json body -q .body | sed -n 's/^Antril: \([0-9a-f]\{40\}\).*/\1/p' | head -n 1)
+              add "$stable" false "$larva" "${from:-$antril}" "Larva $stable, the stable release: what ${last#v} was.
+
+          Larva: $larva
+          Antril: ${from:-$antril}"
+            fi
+          fi
+
+          # The beta of the current version.
+          if [ "$STABLE" != "true" ]; then
+            last=$(betas "$current" | tail -n 1)
+            if has "v$current"; then
+              echo "::notice::v$current is published as stable: no more betas of it (raise the version in Larva.Cli.csproj)"
+            elif [ -n "$last" ] && [ "$(git rev-list -n 1 "$last")" = "$sha" ]; then
+              echo "::notice::$last is this commit already"
+            else
+              n=1
+              [ -n "$last" ] && n=$(( ${last##*.} + 1 ))
+              add "$current-beta.$n" true "$sha" "$antril" "Beta $n of Larva $current: a pre-release, built from prod as it is.
+
+          Larva: $sha
+          Antril: $antril"
+            fi
+          fi
+
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
+          jq . <<<"$releases"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.releases != '[]'
     strategy:
       fail-fast: false
       matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
+        system: [windows, linux, macos]
         include:
-          - os: windows-latest
+          - system: windows
+            os: windows-latest
             pack: pwsh -File Antril/tools/publish-pack.ps1
             script: pwsh -File Larva/tools/build-installer.ps1
-          - os: ubuntu-latest
+          - system: linux
+            os: ubuntu-latest
             pack: sh Antril/tools/publish-pack.sh
             script: sh Larva/tools/build-installer.sh
-          - os: macos-latest
+          - system: macos
+            os: macos-latest
             pack: sh Antril/tools/publish-pack.sh
             script: sh Larva/tools/build-installer.sh
     runs-on: ${{ matrix.os }}
@@ -32,10 +139,12 @@ jobs:
       # Larva and Antril side by side, as the build scripts expect them (../Antril from Larva, ../Larva from Antril).
       - uses: actions/checkout@v4
         with:
+          ref: ${{ matrix.release.larva }}
           path: Larva
       - uses: actions/checkout@v4
         with:
           repository: Antril-Organization/Antril
+          ref: ${{ matrix.release.antril }}
           path: Antril
       - uses: actions/setup-dotnet@v4
         with:
@@ -43,6 +152,15 @@ jobs:
       - name: NativeAOT prerequisites (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      # The release's version (a beta's included) is the one larva says and the files are named with.
+      - name: Version ${{ matrix.release.version }}
+        shell: bash
+        env:
+          VERSION: ${{ matrix.release.version }}
+        run: |
+          sed -i.bak "s#<Version>[^<]*</Version>#<Version>$VERSION</Version>#" Larva/Larva.Cli/Larva.Cli.csproj
+          rm Larva/Larva.Cli/Larva.Cli.csproj.bak
+          grep -n "<Version>" Larva/Larva.Cli/Larva.Cli.csproj
       - name: Signing key
         shell: bash
         env:
@@ -58,9 +176,37 @@ jobs:
         run: ${{ matrix.script }}
       - uses: actions/upload-artifact@v4
         with:
-          name: larva-${{ runner.os }}
+          name: larva-${{ matrix.release.tag }}-${{ matrix.system }}
           path: |
             Larva/artifacts/installer/*.exe
             Larva/artifacts/installer/*.zip
             Larva/artifacts/installer/*.tar.gz
           if-no-files-found: error
+
+  # A release is published only with every system's files.
+  publish:
+    needs: [plan, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: larva-${{ matrix.release.tag }}-*
+          path: files
+          merge-multiple: true
+      - name: Publish ${{ matrix.release.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.release.tag }}
+          VERSION: ${{ matrix.release.version }}
+          LARVA: ${{ matrix.release.larva }}
+          NOTES: ${{ matrix.release.notes }}
+          PRERELEASE: ${{ matrix.release.prerelease }}
+        run: |
+          set -euo pipefail
+          ls -l files
+          if [ "$PRERELEASE" = "true" ]; then kind=(--prerelease --latest=false); else kind=(--latest); fi
+          gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --target "$LARVA" --title "Larva $VERSION" --notes "$NOTES" "${kind[@]}"
