@@ -535,7 +535,7 @@ internal static class LanguageInstaller
     {
         if (Json.Number(version, "abi") is { } abi && abi != LanguagePack.Abi)
             return $"it answers requests of version {abi}; this larva makes those of version {LanguagePack.Abi}";
-        if (Json.Text(version, "larva") is { } needed && LarvaVersion.Compare(LarvaVersion.Current, needed) < 0)
+        if (Json.Text(version, "larva") is { } needed && !LarvaVersion.AtLeast(needed))
             return $"it needs larva {needed} or later (this is {LarvaVersion.Current})";
         return null;
     }
