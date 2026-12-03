@@ -33,6 +33,7 @@ on:
 concurrency:
   group: releases
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: write
@@ -57,7 +58,8 @@ jobs:
           set -euo pipefail
           sha=$(git rev-parse HEAD)
           current=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Larva.Cli/Larva.Cli.csproj | head -n 1)
-          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName -q '.[].tagName')
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name')
           antril=$(git ls-remote https://github.com/Antril-Organization/Antril refs/heads/prod | cut -f1)
           has() { grep -qxF "$1" <<<"$tags"; }
           betas() { { grep -F "v$1-beta." <<<"$tags" | grep -E '^v[0-9.]+-beta\.[0-9]+$' || true; } | sort -V; }
@@ -96,10 +98,19 @@ jobs:
           # The beta of the current version.
           if [ "$STABLE" != "true" ]; then
             last=$(betas "$current" | tail -n 1)
+            # Git peels annotated tags here; only published beta tags count.
+            target_tags=$(git tag --points-at "$sha" --list 'v*-beta.*')
+            existing=""
+            while IFS= read -r tag; do
+              if [[ "$tag" =~ ^v[0-9.]+-beta\.[0-9]+$ ]] && has "$tag"; then
+                existing=$tag
+                break
+              fi
+            done <<<"$target_tags"
             if has "v$current"; then
               echo "::notice::v$current is published as stable: no more betas of it (raise the version in Larva.Cli.csproj)"
-            elif [ -n "$last" ] && [ "$(git rev-list -n 1 "$last")" = "$sha" ]; then
-              echo "::notice::$last is this commit already"
+            elif [ -n "$existing" ]; then
+              echo "::notice::$existing is this commit already"
             else
               n=1
               [ -n "$last" ] && n=$(( ${last##*.} + 1 ))
@@ -209,4 +220,18 @@ jobs:
           set -euo pipefail
           ls -l files
           if [ "$PRERELEASE" = "true" ]; then kind=(--prerelease --latest=false); else kind=(--latest); fi
+          # A canceled gh release create can leave a partially uploaded draft. Rebuild it from the new artifacts.
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == true)' |
+            jq -c --arg tag "$TAG" 'select(.tag_name == $tag)')
+          if [ -n "$drafts" ]; then
+            draft_ids=$(jq -er --arg title "Larva $VERSION" '
+              if .name == $title and ((.body // "") | test("\\nLarva: [0-9a-f]{40}\\nAntril: [0-9a-f]{40}$"))
+              then .id
+              else error("Existing draft does not match the installer workflow format")
+              end' <<<"$drafts")
+            while IFS= read -r id; do
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+            done <<<"$draft_ids"
+          fi
           gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --target "$LARVA" --title "Larva $VERSION" --notes "$NOTES" "${kind[@]}"
