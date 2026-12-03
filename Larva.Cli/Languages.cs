@@ -120,7 +120,7 @@ internal sealed unsafe class LanguagePack
             return "its manifest has no `abi`";
         if (abi != Abi)
             return $"it answers requests of version {abi}; this larva makes those of version {Abi}";
-        if (Text("larva") is { } needed && LarvaVersion.Compare(LarvaVersion.Current, needed) < 0)
+        if (Text("larva") is { } needed && !LarvaVersion.AtLeast(needed))
             return $"it needs larva {needed} or later (this is {LarvaVersion.Current})";
         if (Manifest["hir"] is JsonValue hir && hir.GetValue<int>() != LvaFormat.Version)
             return $"it writes Larva libraries of format {hir}; this larva reads format {LvaFormat.Version}";
@@ -465,6 +465,21 @@ internal static class LarvaVersion
 {
     public static string Current { get; } = typeof(LarvaVersion).Assembly.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false)
         is [AssemblyInformationalVersionAttribute { InformationalVersion: var informational }, ..] ? informational.Split('+')[0] : "0.0.0";
+
+    /// <summary>Whether this larva is <paramref name="needed"/> or later: see <see cref="Satisfies"/>.</summary>
+    public static bool AtLeast(string needed) => Satisfies(Current, needed);
+
+    /// <summary>
+    /// Whether <paramref name="version"/> is <paramref name="needed"/> or later, for what a language pack needs. A beta of
+    /// a version counts as that version (<c>0.8.0-beta.1</c> satisfies <c>0.8.0</c>): the betas are built from the code the
+    /// version is released from, with the packs it ships. A pre-release that is needed is compared as it is.
+    /// </summary>
+    public static bool Satisfies(string version, string needed)
+    {
+        if (Split(needed).Prerelease is null && Split(version).Prerelease is not null)
+            version = string.Join('.', Split(version).Numbers);
+        return Compare(version, needed) >= 0;
+    }
 
     /// <summary>
     /// Negative when <paramref name="a"/> is older than <paramref name="b"/>, as semantic versioning orders them: the
