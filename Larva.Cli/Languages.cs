@@ -264,11 +264,25 @@ internal sealed unsafe class LanguagePack
             throw new LanguagePackException($"the language pack {Name} writes Larva libraries of format {hir}; this larva reads format {LvaFormat.Version}");
     }
 
+    /// <summary>
+    /// Whether the entry is a .NET library: a PE file with metadata. A native pack off Windows is an ELF or Mach-O file
+    /// (.so, .dylib), which is no PE file at all and so is native: only the first two bytes say it, before PEReader looks.
+    /// </summary>
     private static bool IsManaged(string path)
     {
         using var stream = File.OpenRead(path);
-        using var pe = new PEReader(stream);
-        return pe.HasMetadata;
+        if (stream.ReadByte() != 'M' || stream.ReadByte() != 'Z')
+            return false;
+        stream.Position = 0;
+        try
+        {
+            using var pe = new PEReader(stream);
+            return pe.HasMetadata;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
     }
 
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Only a JIT larva (a working copy) loads .NET packs.")]
