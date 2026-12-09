@@ -446,7 +446,10 @@ public sealed class HiveFormatTests : IDisposable
             // The zip reader itself may refuse the entry first.
             refused = "zip: " + e.Message;
         }
-        Assert.True(refused == "`lib/a.lvo` is larger than the package says" || refused.StartsWith("zip: ", StringComparison.Ordinal), refused);
+        // Refused either way: by its size, by the zip reader, or (a reader that stops at the size its directory says) by
+        // its hash, as the bytes read are not the file the manifest lists.
+        Assert.True(refused == "`lib/a.lvo` is larger than the package says" || refused.StartsWith("zip: ", StringComparison.Ordinal)
+            || refused == "`lib/a.lvo` in T/Geo 1.0.0 does not match its hash: the package is damaged or was changed", refused);
     }
 
     private static int LastIndexOf(byte[] data, byte[] pattern)
