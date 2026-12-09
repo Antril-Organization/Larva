@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 using Hive;
@@ -421,32 +422,20 @@ public sealed class HiveFormatTests : IDisposable
         Assert.Equal("`lib/a.lvo`" + damaged, Refused(Zip(("hive.json", Manifest(wrongSize)), ("lib/a.lvo", A))));
     }
 
-    /// <summary>What a zip says a file unpacks to is not believed: the bytes that really come out are counted.</summary>
     [Fact]
     public void A_file_that_unpacks_to_more_than_the_zip_says_is_refused()
     {
         byte[] large = new byte[5000];
+        A.CopyTo(large, 0); // If the reader clips the entry, the visible bytes still match the manifest.
         byte[] package = Zip(("hive.json", Manifest(Listed("lib/a.lvo", A))), ("lib/a.lvo", large));
-        // The zip's directory now says the entry is as small as the manifest lists it.
         int directory = LastIndexOf(package, [0x50, 0x4B, 0x01, 0x02]);
         Assert.True(directory > 0);
-        BitConverter.TryWriteBytes(package.AsSpan(directory + 24, 4), (uint)A.Length);
-        string refused;
-        try
-        {
-            HiveArchive.Open(package, null, false);
-            refused = "(opened)";
-        }
-        catch (HiveException e)
-        {
-            refused = e.Message;
-        }
-        catch (InvalidDataException e)
-        {
-            // The zip reader itself may refuse the entry first.
-            refused = "zip: " + e.Message;
-        }
-        Assert.True(refused == "`lib/a.lvo` is larger than the package says" || refused.StartsWith("zip: ", StringComparison.Ordinal), refused);
+        BinaryPrimitives.WriteUInt32LittleEndian(package.AsSpan(directory + 24, 4), (uint)A.Length);
+
+        string refused = Refused(package);
+        Assert.True(refused == "`lib/a.lvo` is larger than the package says"
+            || refused == "`lib/a.lvo` does not match its ZIP checksum: the package is damaged"
+            || refused.StartsWith("not a Hive package: ", StringComparison.Ordinal), refused);
     }
 
     private static int LastIndexOf(byte[] data, byte[] pattern)
