@@ -422,20 +422,27 @@ public sealed class HiveFormatTests : IDisposable
         Assert.Equal("`lib/a.lvo`" + damaged, Refused(Zip(("hive.json", Manifest(wrongSize)), ("lib/a.lvo", A))));
     }
 
-    [Fact]
-    public void A_file_that_unpacks_to_more_than_the_zip_says_is_refused()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_file_that_unpacks_to_more_than_the_zip_says_is_refused(bool clippedBytesMatchManifest)
     {
         byte[] large = new byte[5000];
-        A.CopyTo(large, 0); // If the reader clips the entry, the visible bytes still match the manifest.
+        if (clippedBytesMatchManifest)
+            A.CopyTo(large, 0);
         byte[] package = Zip(("hive.json", Manifest(Listed("lib/a.lvo", A))), ("lib/a.lvo", large));
         int directory = LastIndexOf(package, [0x50, 0x4B, 0x01, 0x02]);
         Assert.True(directory > 0);
         BinaryPrimitives.WriteUInt32LittleEndian(package.AsSpan(directory + 24, 4), (uint)A.Length);
 
         string refused = Refused(package);
+        // Readers can expose the overrun, reject the ZIP, or stop at the size its directory advertises.
+        // In the last case the ZIP checksum detects the truncation even if the manifest hash matches.
         Assert.True(refused == "`lib/a.lvo` is larger than the package says"
             || refused == "`lib/a.lvo` does not match its ZIP checksum: the package is damaged"
-            || refused.StartsWith("not a Hive package: ", StringComparison.Ordinal), refused);
+            || refused.StartsWith("not a Hive package: ", StringComparison.Ordinal)
+            || (!clippedBytesMatchManifest
+                && refused == "`lib/a.lvo` in T/Geo 1.0.0 does not match its hash: the package is damaged or was changed"), refused);
     }
 
     private static int LastIndexOf(byte[] data, byte[] pattern)
