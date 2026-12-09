@@ -255,9 +255,20 @@ internal sealed unsafe class LanguagePack
             LoadManaged(path);
         else
         {
-            nint library = NativeLibrary.Load(path);
-            call = (delegate* unmanaged<byte*, int, int*, byte*>)NativeLibrary.GetExport(library, "larva_language_call");
-            free = (delegate* unmanaged<byte*, void>)NativeLibrary.GetExport(library, "larva_language_free");
+            // What the system says of a file it cannot load (dlopen's text off Windows is several lines): one line of it.
+            if (!NativeLibrary.TryLoad(path, out nint library))
+            {
+                string why;
+                try { NativeLibrary.Load(path); why = "it could not be loaded"; }
+                catch (Exception e) when (e is DllNotFoundException or BadImageFormatException) { why = e.Message; }
+                why = why.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+                throw new LanguagePackException($"the language pack {Name}: {path} is not a library this system loads ({why.TrimEnd('.')})");
+            }
+            if (!NativeLibrary.TryGetExport(library, "larva_language_call", out nint callAddress)
+                || !NativeLibrary.TryGetExport(library, "larva_language_free", out nint freeAddress))
+                throw new LanguagePackException($"the language pack {Name}: {path} has no larva_language_call and larva_language_free");
+            call = (delegate* unmanaged<byte*, int, int*, byte*>)callAddress;
+            free = (delegate* unmanaged<byte*, void>)freeAddress;
         }
         info = Call("info", []) as JsonObject ?? throw new LanguagePackException($"{Name}: no answer to `info`");
         if (info["hir"]?.GetValue<int>() is { } hir && hir != LvaFormat.Version)
