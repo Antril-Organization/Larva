@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.IO.Hashing;
 
 namespace Hive
 {
@@ -222,7 +223,11 @@ namespace Hive
                     throw new HiveException($"`{entry.FullName}` is larger than the package says");
                 output.Write(buffer, 0, read);
             }
-            return output.ToArray();
+            byte[] bytes = output.ToArray();
+            // Some ZIP readers stop at the declared length. Check the ZIP checksum even when no overrun was exposed.
+            if (Crc32.HashToUInt32(bytes) != entry.Crc32)
+                throw new HiveException($"`{entry.FullName}` does not match its ZIP checksum: the package is damaged");
+            return bytes;
         }
 
         public static string Short(string? fingerprint) => fingerprint is null ? "(none)" : fingerprint[..Math.Min(16, fingerprint.Length)];
