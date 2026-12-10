@@ -19,6 +19,8 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 dotnet publish "$root/Larva.Cli/Larva.Cli.csproj" -c Release -r "$rid" -p:PublishAot=true -o "$out"
+# The launcher (installed as <folder>/bin/larva): runs the version of larva a command, a project or the default asks for.
+dotnet publish "$root/Larva.Launcher/Larva.Launcher.csproj" -c Release -r "$rid" -p:PublishAot=true -o "$out"
 
 key=${LARVA_SIGNING_KEY:-}
 if [ -z "$key" ]; then

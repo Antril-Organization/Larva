@@ -23,7 +23,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 #    each project's language writes them as its source), a note.
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
-foreach ($file in @("larva.exe", "LLVM-C.dll", "libLLVMSharp.dll")) {
+foreach ($file in @("larva.exe", "larva-launcher.exe", "LLVM-C.dll", "libLLVMSharp.dll")) {
     Copy-Item "$root/artifacts/larva/$file" "$stage/$file"
 }
 Copy-Item -Recurse "$root/artifacts/larva/languages" "$stage/languages"
@@ -46,6 +46,8 @@ foreach ($template in Get-ChildItem -Directory "$root/Templates") {
 @"
 Larva $version
 
+larva-launcher.exe installed as bin\larva.exe: runs the version installed that a command (larva +<version>), a project
+                   (PROJ larva:) or larva versions default asks for, else the newest stable; larva versions lists them
 larva.exe          the toolchain: larva new, larva build, larva lsp (the editor's language server), larva bind, larva hive
                    (packages), larva tool (tools installed from Hive, run as larva <command>), larva types
 System.Core.dll    the standard library programs are built with (compiled)
@@ -87,5 +89,18 @@ if ($removed -match "Larva\.") { throw "the uninstaller leaves file types behind
 # A class Windows made for an extension (no icon): larva's icon while installed, none once uninstalled.
 if ($registered -notmatch "lvm_auto_file =\s+icon .*file-lvm\.ico") { throw "the setup does not give lvm_auto_file larva's icon`n$types" }
 if ($removed -match "lvm_auto_file =\s+icon") { throw "the uninstaller leaves its icon on lvm_auto_file`n$types" }
+# 5. The setup, tried in a folder of its own (no PATH, no Settings > Apps entry, no file types, no settings): installed,
+#    larva answering through the launcher, and removed again.
+$check = Join-Path ([IO.Path]::GetTempPath()) "larva-setup-check-$PID"
+$setup = Start-Process "$out/setup/LarvaSetup.exe" -ArgumentList @("--silent", "--dir", "`"$check`"", "--no-path", "--no-registry", "--no-hive", "--no-types") -Wait -PassThru -NoNewWindow
+if ($setup.ExitCode -ne 0) { throw "the setup failed ($($setup.ExitCode))" }
+$answer = & "$check/bin/larva.exe" --version
+if ($answer -ne "larva $version") { throw "the launcher ran `"$answer`", not larva $version" }
+& "$check/bin/larva.exe" versions
+$removal = Start-Process "$check/uninstall.exe" -ArgumentList @("--uninstall", "--silent", "--dir", "`"$check`"", "--version", $version, "--no-path", "--no-registry") -Wait -PassThru -NoNewWindow
+if ($removal.ExitCode -ne 0) { throw "the uninstaller failed ($($removal.ExitCode))" }
+Start-Sleep -Seconds 3  # the uninstaller removes itself once it has ended
+if (Test-Path "$check/versions") { throw "the uninstaller left $check/versions behind" }
+Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
 Write-Host "installer: $out/LarvaSetup-$version-win-x64.exe"
 Write-Host "zip:       $zip"

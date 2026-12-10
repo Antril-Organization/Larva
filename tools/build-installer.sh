@@ -22,7 +22,7 @@ esac
 stage="$out/Larva-$version-$rid"
 rm -rf "$stage"
 mkdir -p "$stage/icons"
-cp "$root/artifacts/larva/larva" "$stage/"
+cp "$root/artifacts/larva/larva" "$root/artifacts/larva/larva-launcher" "$stage/"
 for file in "$root"/artifacts/larva/*.so* "$root"/artifacts/larva/*.dylib; do
     if [ -f "$file" ]; then cp "$file" "$stage/"; fi
 done
@@ -37,11 +37,13 @@ for name in lva lvo lvm bind queen tqueen qbin hive; do
 done
 cp "$root/brand/larva-app.svg" "$root/brand/larva-app.icns" "$stage/icons/"
 cp "$root/tools/installer/install.sh" "$stage/install.sh"
-chmod +x "$stage/install.sh" "$stage/larva"
+chmod +x "$stage/install.sh" "$stage/larva" "$stage/larva-launcher"
 cat > "$stage/README.txt" <<EOF
 Larva $version
 
 ./install.sh       installs larva for the current user (./install.sh --help lists its options; --uninstall removes it)
+larva-launcher     installed as the `larva` command: runs the version installed that a command (larva +<version>), a
+                   project (PROJ larva:) or larva versions default asks for, else the newest stable; larva versions
 larva              the toolchain: larva new, larva build, larva lsp (the editor's language server), larva bind, larva hive
                    (packages), larva types
 System.Core.dll    the standard library programs are built with (compiled)
@@ -59,15 +61,25 @@ archive="$out/Larva-$version-$rid.tar.gz"
 rm -f "$archive"
 tar -czf "$archive" -C "$out" "Larva-$version-$rid"
 
-# 3. The installer, tried in a home of its own (never the user's): installed, larva answering, file types registered,
-#    and all of it removed again.
+# 3. The installer, tried in a home of its own (never the user's): installed next to an older pre-release (so the one
+#    built runs by default, stable or beta), larva answering,
+#    file types registered, and all of it removed again.
 check=$(mktemp -d)
-HOME="$check/home" XDG_DATA_HOME="$check/home/.local/share" LARVA_CONFIG="$check/defaults.json" \
-    sh "$stage/install.sh" --prefix "$check/larva" --no-path
-"$check/home/.local/bin/larva" --version
-HOME="$check/home" XDG_DATA_HOME="$check/home/.local/share" LARVA_CONFIG="$check/defaults.json" \
-    sh "$check/larva/install.sh" --uninstall --prefix "$check/larva"
-if [ -e "$check/larva/larva" ] || [ -e "$check/home/.local/bin/larva" ]; then
+run() { HOME="$check/home" XDG_DATA_HOME="$check/home/.local/share" LARVA_CONFIG="$check/defaults.json" "$@"; }
+older="$check/Larva-0.1.0-alpha.1-$rid"
+mkdir -p "$older"
+printf '#!/bin/sh\necho "larva 0.1.0-alpha.1"\n' > "$older/larva"
+cp "$stage/install.sh" "$older/install.sh"
+chmod +x "$older/larva"
+run sh "$older/install.sh" --prefix "$check/larva" --no-path --no-hive --no-types
+run sh "$stage/install.sh" --prefix "$check/larva" --no-path
+run "$check/home/.local/bin/larva" --version | grep -q "larva $version" || { echo "build-installer.sh: larva did not run $version, the newest" >&2; exit 1; }
+run "$check/home/.local/bin/larva" +0.1.0-alpha.1 --version | grep -q "larva 0.1.0-alpha.1" || { echo "build-installer.sh: larva +0.1.0-alpha.1 did not run 0.1.0-alpha.1" >&2; exit 1; }
+run "$check/home/.local/bin/larva" versions
+run sh "$check/larva/versions/$version/install.sh" --uninstall --prefix "$check/larva"
+[ -x "$check/larva/versions/0.1.0-alpha.1/larva" ] || { echo "build-installer.sh: removing $version took 0.1.0-alpha.1 too" >&2; exit 1; }
+run sh "$check/larva/versions/0.1.0-alpha.1/install.sh" --uninstall --prefix "$check/larva"
+if [ -e "$check/larva" ] || [ -e "$check/home/.local/bin/larva" ]; then
     echo "build-installer.sh: the uninstaller left larva behind" >&2
     exit 1
 fi

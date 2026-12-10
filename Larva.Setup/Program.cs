@@ -10,7 +10,7 @@ using static Larva.Setup.Native;
 /// <code>
 /// LarvaSetup.exe [--dir &lt;folder&gt;] [--no-path] [--no-registry] [--no-hive] [--no-types]              the wizard
 /// LarvaSetup.exe --silent [--dir &lt;folder&gt;] [--no-path] [--no-registry] [--no-hive] [--no-types]     no questions
-/// LarvaSetup.exe --uninstall [--silent] [--dir &lt;folder&gt;] [--no-path] [--no-registry]
+/// LarvaSetup.exe --uninstall [--silent] [--dir &lt;folder&gt;] [--version &lt;version&gt;] [--no-path] [--no-registry]
 /// </code>
 /// </summary>
 internal static class Program
@@ -19,7 +19,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         bool silent = false, uninstall = false, path = true, registry = true, hive = true, types = true;
-        string? folder = null, test = null;
+        string? folder = null, test = null, version = null, add = null;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i].ToLowerInvariant())
@@ -31,6 +31,8 @@ internal static class Program
                 case "--no-hive": hive = false; break;
                 case "--no-types": types = false; break;
                 case "--dir" when i + 1 < args.Length: folder = Path.GetFullPath(args[++i]); break;
+                case "--version" when i + 1 < args.Length: version = Larva.Launcher.Versions.Normal(args[++i]); break;
+                case "--add-version" when i + 1 < args.Length: add = Larva.Launcher.Versions.Normal(args[++i]); break;
                 case "--types-test" when i + 1 < args.Length: return TypesTest(Path.GetFullPath(args[++i]));
                 case "--wizard-test" when i + 1 < args.Length: test = Path.GetFullPath(args[++i]); break;
                 case "--help" or "-h" or "/?":
@@ -41,10 +43,12 @@ internal static class Program
 
                           LarvaSetup.exe [--dir <folder>] [--no-path] [--no-registry] [--no-hive] [--no-types]              the wizard
                           LarvaSetup.exe --silent [--dir <folder>] [--no-path] [--no-registry] [--no-hive] [--no-types]     no questions
-                          LarvaSetup.exe --uninstall [--silent] [--dir <folder>] [--no-path] [--no-registry]
+                          LarvaSetup.exe --uninstall [--silent] [--dir <folder>] [--version <version>] [--no-path] [--no-registry]
 
-                        Installs larva for the current user into %LOCALAPPDATA%\Programs\larva (or --dir), puts that folder on
-                        the user's PATH (not with --no-path), registers it in Settings > Apps (not with --no-registry) and
+                        Installs larva {Installer.Version} for the current user into %LOCALAPPDATA%\Programs\larva (or --dir), next
+                        to the versions already there (versions\<version>; `larva versions` lists them, and larva runs the
+                        newest stable one unless `larva +<version>`, a project's `PROJ larva:` or `larva versions default`
+                        asks for another), puts its bin folder on the user's PATH (not with --no-path), registers it in Settings > Apps (not with --no-registry) and
                         makes https://www.antril.org/hive-api larva's default package registry (not with --no-hive) and
                         shows larva's files (.lva, .lvo, .queen, .tqueen, .qbin, .hive, source files) with their icons (not with --no-types).
                         """);
@@ -59,10 +63,23 @@ internal static class Program
         if (!uninstall && test is null && Path.GetFileNameWithoutExtension(Environment.ProcessPath) is { } name
             && name.Equals(Installer.UninstallerName, StringComparison.OrdinalIgnoreCase))
             uninstall = true;
-        if (silent)
+        if (silent || add is not null)
             AttachConsole(-1);
+        // A version `larva versions install` put in the root, entered in Settings > Apps.
+        if (add is not null)
+        {
+            string root = folder ?? Path.GetDirectoryName(Environment.ProcessPath)!;
+            if (!File.Exists(Path.Combine(Installer.VersionFolder(root, add), "larva.exe")))
+            {
+                Console.Error.WriteLine($"LarvaSetup: no larva {add} in {root}");
+                return 1;
+            }
+            if (registry)
+                Installer.Register(root, add);
+            return 0;
+        }
         if (uninstall)
-            return Uninstall(folder ?? Path.GetDirectoryName(Environment.ProcessPath)!, silent, path, registry);
+            return Uninstall(folder ?? Path.GetDirectoryName(Environment.ProcessPath)!, version, silent, path, registry);
         if (!silent)
             return Wizard.Run(folder ?? Installer.InstalledFolder() ?? Installer.DefaultFolder, path, registry, hive, types, test);
         return Silent(folder ?? Installer.DefaultFolder, path, registry, hive, types);
@@ -80,7 +97,10 @@ internal static class Program
         }
         Console.WriteLine($"Installed: {result.Installed}");
         if (path)
-            Console.WriteLine($"{folder} is on your PATH (new terminals see it).");
+            Console.WriteLine($"{Installer.BinFolder(folder)} is on your PATH (new terminals see it).");
+        var installed = Installer.InstalledVersions(folder);
+        if (installed.Count > 1)
+            Console.WriteLine($"Installed side by side: {string.Join(", ", installed)}; larva runs {Larva.Launcher.Versions.Choose(folder, null, Environment.CurrentDirectory).Version} unless a project or `larva +<version>` asks for another.");
         var (msvc, clang, node) = Installer.Prerequisites();
         Console.WriteLine(msvc
             ? "  ok   MSVC build tools (native executables)"
@@ -90,13 +110,20 @@ internal static class Program
         return 0;
     }
 
-    private static int Uninstall(string folder, bool silent, bool path, bool registry)
+    private static int Uninstall(string folder, string? version, bool silent, bool path, bool registry)
     {
         var t = Texts.Current;
         string caption = string.Format(t.Window, Installer.Version);
-        if (!silent && MessageBox(0, string.Format(t.UninstallConfirm, Installer.InstalledVersion() ?? Installer.Version, folder), caption, MB_YESNO | MB_ICONQUESTION) != IDYES)
+        // The versions side by side: the one named, or (none named) all of them; else an older Larva's folder.
+        var versions = version is not null ? [version] : Installer.InstalledVersions(folder);
+        string shown = versions.Count > 0 ? string.Join(", ", versions) : Installer.InstalledVersion() ?? Installer.Version;
+        if (!silent && MessageBox(0, string.Format(t.UninstallConfirm, shown, version is null ? folder : Installer.VersionFolder(folder, version)), caption, MB_YESNO | MB_ICONQUESTION) != IDYES)
             return 1;
-        string? error = Installer.Uninstall(folder, path, registry);
+        string? error = null;
+        if (versions.Count == 0)
+            error = Installer.Uninstall(folder, path, registry);
+        foreach (string each in versions)
+            error ??= Installer.UninstallVersion(folder, each, path, registry);
         if (silent)
         {
             if (error is null)

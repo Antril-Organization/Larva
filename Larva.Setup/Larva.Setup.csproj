@@ -35,6 +35,11 @@
     <InternalsVisibleTo Include="Larva.Cli.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The versions installed side by side, as the launcher (bin/larva.exe) finds and orders them. -->
+    <Compile Include="..\Larva.Launcher\Versions.cs" Link="Versions.cs" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(Payload)' != ''">
     <EmbeddedResource Include="$(Payload)" LogicalName="payload.zip" />
   </ItemGroup>

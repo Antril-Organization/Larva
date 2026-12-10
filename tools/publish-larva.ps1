@@ -23,6 +23,9 @@ if ($Offline) {
 }
 & dotnet publish "$root/Larva.Cli/Larva.Cli.csproj" @common -o $out
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# The launcher (installed as <folder>\bin\larva.exe): runs the version of larva a command, a project or the default asks for.
+& dotnet publish "$root/Larva.Launcher/Larva.Launcher.csproj" @common -o $out
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # The key the language packs are signed with.
 $key = $env:LARVA_SIGNING_KEY

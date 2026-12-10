@@ -10,7 +10,7 @@ internal sealed class Texts
     public required string WelcomeTitle, WelcomeBody;
     public required string OptionsTitle, OptionsSubtitle, Folder, AddToPath, AddToApps, AddHive, AddTypes, Space, Free;
     public required string ReadyTitle, ReadySubtitle, ReadyFolder, ReadyOptions, ReadyPath, ReadyApps, ReadyHive, ReadyTypes, ReadyNoOptions;
-    public required string Upgrade, Reinstall, Replace, ReadyNeeds, ReadyNeedsNote, ReadyGo;
+    public required string Upgrade, SideBySide, Reinstall, Replace, ReadyNeeds, ReadyNeedsNote, ReadyGo;
     public required string Msvc, MsvcMissing, Clang, ClangMissing, Node, NodeMissing;
     public required string InstallingTitle, InstallingSubtitle, Copying, StepPath, StepApps, StepHive, StepTypes, StepCheck;
     public required string DoneTitle, DoneSubtitle, DoneBody, DoneOnPath, DoneNotOnPath, OpenFolder;
@@ -56,7 +56,8 @@ internal sealed class Texts
         ReadyTypes = "Show Larva's files with their icons",
         ReadyNoOptions = "None",
         Upgrade = "Larva {0} will be upgraded to version {1}.",
-        Reinstall = "Larva {0} will be reinstalled over the existing installation.",
+        SideBySide = "Larva {1} will be installed next to the versions already installed ({0}). larva runs the newest stable version unless a project (PROJ larva:) or `larva +<version>` asks for another; `larva versions` lists them.",
+        Reinstall = "Larva {0} is already installed: it will be reinstalled.",
         Replace = "The Larva installation already in this folder will be replaced.",
         ReadyNeeds = "Optional system components:",
         ReadyNeedsNote = "Missing components can be installed later.",

@@ -5,6 +5,8 @@
   <ItemGroup>
     <!-- Built first; the tests run its larva.dll with dotnet. -->
     <ProjectReference Include="..\..\Larva.Cli\Larva.Cli.csproj" ReferenceOutputAssembly="false" />
+    <!-- The launcher (bin/larva), on every system: its Versions is also compiled into the setup, so it is reached as launcher::. -->
+    <ProjectReference Include="..\..\Larva.Launcher\Larva.Launcher.csproj" Aliases="launcher" />
   </ItemGroup>
 
   <!-- The Windows setup's registry-free helpers (Installer*Tests): the setup is a Windows-only program, so on Windows only. -->

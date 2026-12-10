@@ -36,9 +36,48 @@ internal static class Installer
         return archive.Entries.Sum(e => e.Length);
     }
 
-    /// <summary>Where larva is installed now (Settings > Apps knows), or null.</summary>
+    // ── Versions side by side ──────────────────────────
+    //
+    // <root>\versions\<version>\   each version complete (larva.exe, its libraries, languages, templates, icons)
+    // <root>\bin\larva.exe         the launcher: runs the version a command, a project or the default asks for
+    // <root>\uninstall.exe          this program (the newest one installed), which removes a version
+    // <root>\default                the version chosen for everything (`larva versions default`), when one is
+    //
+    // The user's PATH has <root>\bin; Settings > Apps has an entry per version ("Larva 0.9.0").
+
+    /// <summary>The launcher's name in a version's folder (copied to <c>bin\larva.exe</c>).</summary>
+    public const string LauncherName = "larva-launcher.exe";
+
+    public static string VersionFolder(string root, string version) => Larva.Launcher.Versions.Of(root, version);
+
+    public static string BinFolder(string root) => Path.Combine(root, "bin");
+
+    /// <summary>The versions installed in <paramref name="root"/>, the newest first.</summary>
+    public static List<string> InstalledVersions(string root) => Larva.Launcher.Versions.Installed(root);
+
+    private static string KeyOf(string version) => $"{UninstallKey} {version}";
+
+    /// <summary>The entries of the versions in Settings > Apps (<c>Larva &lt;version&gt;</c>): version and root.</summary>
+    private static List<(string Version, string Root)> RegisteredVersions()
+    {
+        using var uninstall = Registry.CurrentUser.OpenSubKey(Path.GetDirectoryName(UninstallKey)!);
+        var found = new List<(string, string)>();
+        foreach (string name in uninstall?.GetSubKeyNames() ?? [])
+        {
+            if (!name.StartsWith(Product + " ", StringComparison.Ordinal))
+                continue;
+            using var key = uninstall!.OpenSubKey(name);
+            if (key?.GetValue("DisplayVersion") is string version && key.GetValue("Root") is string root)
+                found.Add((version, root));
+        }
+        return found.OrderByDescending(f => f.Item1, Comparer<string>.Create(Larva.Launcher.Versions.Compare)).ToList();
+    }
+
+    /// <summary>Where larva is installed now (Settings > Apps knows): the root of its versions, or an older Larva's folder; or null.</summary>
     public static string? InstalledFolder()
     {
+        if (RegisteredVersions() is [var newest, ..])
+            return newest.Root;
         using var key = Registry.CurrentUser.OpenSubKey(UninstallKey);
         // An older Larva's `Programs\Larva` is the default folder, now in lower case (installing renames it).
         return key?.GetValue("InstallLocation") is string folder && string.Equals(Path.TrimEndingDirectorySeparator(folder), DefaultFolder, StringComparison.OrdinalIgnoreCase)
@@ -46,9 +85,11 @@ internal static class Installer
             : key?.GetValue("InstallLocation") as string;
     }
 
-    /// <summary>The version installed now (Settings > Apps knows), or null.</summary>
+    /// <summary>The newest version installed now (Settings > Apps knows), or null.</summary>
     public static string? InstalledVersion()
     {
+        if (RegisteredVersions() is [var newest, ..])
+            return newest.Version;
         using var key = Registry.CurrentUser.OpenSubKey(UninstallKey);
         return key?.GetValue("DisplayVersion") as string;
     }
@@ -142,9 +183,11 @@ internal static class Installer
     public sealed record Result(bool Success, string? Installed, string? Error);
 
     /// <summary>
-    /// Installs into <paramref name="folder"/>; <paramref name="progress"/> hears each step (0 to 1, and what it is).
+    /// Installs this version into <c>&lt;root&gt;\versions\&lt;version&gt;</c>, next to the versions already there (an
+    /// older Larva installed straight into <paramref name="root"/> becomes one of them); the launcher and the uninstaller
+    /// are the newest version's. <paramref name="progress"/> hears each step (0 to 1, and what it is).
     /// </summary>
-    public static Result Install(string folder, bool path, bool registry, bool hive, bool types, Action<double, string>? progress = null)
+    public static Result Install(string root, bool path, bool registry, bool hive, bool types, Action<double, string>? progress = null)
     {
         void Step(double fraction, string what) => progress?.Invoke(fraction, what);
         try
@@ -152,32 +195,41 @@ internal static class Installer
             using var payload = Payload();
             if (payload is null)
                 return new Result(false, null, "this setup carries no larva (build it with tools/build-installer.ps1)");
-            folder = Path.GetFullPath(folder);
-            Directory.CreateDirectory(folder);
+            root = Path.GetFullPath(root);
+            Directory.CreateDirectory(root);
+            string folder = VersionFolder(root, Version);
             string? self = Environment.ProcessPath is { } running ? Path.GetFullPath(running) : null;
-            string uninstaller = Path.Combine(folder, "uninstall.exe");
             string inside = Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar;
             using var archive = new ZipArchive(payload, ZipArchiveMode.Read);
             // Folders are not entries to extract (they are made for their files): `name/`, or `name\` as Windows
             // PowerShell's Compress-Archive writes them.
             var entries = archive.Entries.Where(e => !e.FullName.EndsWith('/') && !e.FullName.EndsWith('\\')).ToList();
-            // What stands in the way is found before anything is replaced or removed: larva running from the folder,
-            // and a file in use that this setup must overwrite or take away (an earlier Larva's).
+            if (!entries.Any(e => e.FullName == LauncherName))
+                return new Result(false, null, $"this setup carries no {LauncherName} (build it with tools/build-installer.ps1)");
+            // What stands in the way is found before anything is replaced or removed: larva running from this version's
+            // folder (or from an older Larva's, which moves), and a file in use that this setup must overwrite or take away.
+            bool flat = File.Exists(Path.Combine(root, "larva.exe"));
             var previous = Installed(folder);
-            if (RunningFrom(folder) > 0)
-                return new Result(false, null, $"larva is running from {folder}");
-            if (InUse(folder, previous.Concat(entries.Select(e => e.FullName)).Append("uninstall.exe"), keep: self) is { } busy)
+            if (RunningFrom(flat ? root : folder) > 0)
+                return new Result(false, null, $"larva is running from {(flat ? root : folder)}");
+            if ((InUse(folder, previous.Concat(entries.Select(e => e.FullName)), keep: self) ?? (flat ? InUse(root, Installed(root), keep: self) : null)) is { } busy)
                 return new Result(false, null, $"{busy} is in use");
             // Folders in lower case: an older Larva's (`Programs\Larva`, `Languages`, `Templates`) renamed, as Windows
             // keeps a folder's case when files are written into it; the user's folders too.
-            MatchCase(folder);
+            MatchCase(root);
+            MatchUserCase();
+            if (flat)
+            {
+                KeepFlat(root, path, registry, self);
+                previous = Installed(folder); // the version moved in may be this one: what it had goes if not brought again
+            }
+            Directory.CreateDirectory(folder);
             foreach (string directory in entries.Select(e => Path.GetDirectoryName(e.FullName.Replace('\\', '/')) ?? "").Where(d => d.Length > 0).Distinct())
             {
                 string so = folder;
                 foreach (string part in directory.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
                     MatchCase(so = Path.Combine(so, part));
             }
-            MatchUserCase();
             var installed = new List<string>();
             long total = Math.Max(1, entries.Sum(e => e.Length)), done = 0;
             foreach (var entry in entries)
@@ -185,31 +237,34 @@ internal static class Installer
                 string target = Path.GetFullPath(Path.Combine(folder, entry.FullName));
                 if (!target.StartsWith(inside, StringComparison.OrdinalIgnoreCase))
                     continue; // never outside the folder
-                Step(0.85 * done / total, entry.FullName.Replace('/', '\\'));
+                Step(0.85 * done / total, Path.Combine("versions", Version, entry.FullName.Replace('/', '\\')));
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 entry.ExtractToFile(target, overwrite: true);
                 installed.Add(Path.GetRelativePath(folder, target));
                 done += entry.Length;
             }
-            // This program, as the installed folder's uninstaller.
-            Step(0.88, "uninstall.exe");
-            if (self is not null && !string.Equals(self, uninstaller, StringComparison.OrdinalIgnoreCase))
-                File.Copy(self, uninstaller, overwrite: true);
-            installed.Add("uninstall.exe");
-            // What an earlier Larva put here and this one does not bring (0.7.0's System.Core sources): only its files,
-            // and only now that the new ones are in place.
+            // What an earlier install of this version put here and this one does not bring: only its files, and only now
+            // that the new ones are in place.
             RemoveFiles(folder, Stale(previous, installed), keep: self);
             // The list of what is ours: the uninstaller removes these and nothing else that shares the folder.
             File.WriteAllLines(Path.Combine(folder, ManifestName), installed);
+            // The launcher and the uninstaller: the newest version's (each knows every version older than itself).
+            Step(0.88, @"bin\larva.exe");
+            bool newest = InstalledVersions(root).FirstOrDefault() == Version;
+            string launcher = Path.Combine(BinFolder(root), "larva.exe"), uninstaller = Path.Combine(root, "uninstall.exe");
+            if (newest || !File.Exists(launcher))
+                Replace(Path.Combine(folder, LauncherName), launcher);
+            if (self is not null && !string.Equals(self, uninstaller, StringComparison.OrdinalIgnoreCase) && (newest || !File.Exists(uninstaller)))
+                Replace(self, uninstaller);
             if (path)
             {
                 Step(0.92, StepPath);
-                AddToPath(folder);
+                AddToPath(BinFolder(root));
             }
             if (registry)
             {
                 Step(0.95, StepApps);
-                Register(folder);
+                Register(root, Version);
             }
             if (hive)
             {
@@ -219,18 +274,90 @@ internal static class Installer
             if (types)
             {
                 Step(0.97, StepTypes);
-                RegisterFileTypes(folder);
+                UnregisterFileTypes(root);
+                RegisterFileTypes(VersionFolder(root, InstalledVersions(root)[0]));
             }
             Step(0.98, StepCheck);
-            string? answer = Run(Path.Combine(folder, "larva.exe"), "--version");
+            string? answer = Run(launcher, $"+{Version} --version");
             Step(1, "");
             return answer is { Length: > 0 }
                 ? new Result(true, answer, null)
-                : new Result(false, null, $"{Path.Combine(folder, "larva.exe")} did not answer `--version`");
+                : new Result(false, null, $"{launcher} did not run larva {Version} (`larva +{Version} --version`)");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return new Result(false, null, e.Message);
+        }
+    }
+
+    /// <summary>
+    /// An older Larva installed straight into <paramref name="root"/> (larva.exe there) kept as one of the versions: its
+    /// files moved into <c>versions\&lt;its version&gt;</c>, its entry in Settings > Apps and its PATH entry replaced by
+    /// the versions'. One whose version cannot be told (larva.exe does not answer) is removed.
+    /// </summary>
+    private static void KeepFlat(string root, bool path, bool registry, string? self)
+    {
+        var files = Installed(root).Where(f => !string.Equals(Normal(f), "uninstall.exe", StringComparison.OrdinalIgnoreCase)).ToList();
+        string? version = null;
+        bool entry = false; // Settings > Apps' entry is this folder's (and not another Larva's)
+        using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey))
+        {
+            if (key?.GetValue("InstallLocation") is string at && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(at)), root, StringComparison.OrdinalIgnoreCase))
+            {
+                version = key.GetValue("DisplayVersion") as string;
+                entry = true;
+            }
+        }
+        if (version is null && Run(Path.Combine(root, "larva.exe"), "--version") is { } answer && answer.StartsWith("larva ", StringComparison.Ordinal))
+            version = answer[6..].Trim();
+        UnregisterFileTypes(root);
+        if (version is not null && Larva.Launcher.Versions.IsVersion(version) && !Directory.Exists(VersionFolder(root, version)))
+        {
+            string target = VersionFolder(root, version);
+            var moved = new List<string>();
+            foreach (string file in files)
+            {
+                string from = Path.Combine(root, file), to = Path.Combine(target, file);
+                if (!File.Exists(from))
+                    continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Move(from, to);
+                moved.Add(file);
+            }
+            File.WriteAllLines(Path.Combine(target, ManifestName), moved);
+            if (registry)
+                Register(root, version);
+        }
+        RemoveFiles(root, files.Append("uninstall.exe"), keep: self);
+        string manifest = Path.Combine(root, ManifestName);
+        if (File.Exists(manifest))
+            File.Delete(manifest);
+        if (registry && entry)
+            Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false);
+        if (path)
+            RemoveFromPath(root);
+    }
+
+    /// <summary>
+    /// <paramref name="target"/> replaced by a copy of <paramref name="source"/>, even while it runs (the launcher of an
+    /// editor's `larva lsp`): a running program can be renamed, so it is moved aside and removed when it can be.
+    /// </summary>
+    private static void Replace(string source, string target)
+    {
+        string folder = Path.GetDirectoryName(target)!;
+        Directory.CreateDirectory(folder);
+        foreach (string old in Directory.EnumerateFiles(folder, Path.GetFileName(target) + ".*.old"))
+        {
+            try { File.Delete(old); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        try
+        {
+            File.Copy(source, target, overwrite: true);
+        }
+        catch (IOException)
+        {
+            File.Move(target, $"{target}.{Environment.ProcessId}.old");
+            File.Copy(source, target);
         }
     }
 
@@ -299,18 +426,20 @@ internal static class Installer
 
     // ── Settings > Apps ────────────────────────────────
 
-    private static void Register(string folder)
+    /// <summary>The version's entry in Settings > Apps: <c>Larva &lt;version&gt;</c>, removed by the root's uninstaller.</summary>
+    public static void Register(string root, string version)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(UninstallKey, writable: true);
-        string uninstaller = Path.Combine(folder, "uninstall.exe");
-        long kilobytes = new DirectoryInfo(folder).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) / 1024;
-        key.SetValue("DisplayName", $"{Product} {Version}");
-        key.SetValue("DisplayVersion", Version);
+        using var key = Registry.CurrentUser.CreateSubKey(KeyOf(version), writable: true);
+        string folder = VersionFolder(root, version), uninstaller = Path.Combine(root, "uninstall.exe");
+        long kilobytes = Directory.Exists(folder) ? new DirectoryInfo(folder).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) / 1024 : 0;
+        key.SetValue("DisplayName", $"{Product} {version}");
+        key.SetValue("DisplayVersion", version);
         key.SetValue("Publisher", Product);
         key.SetValue("InstallLocation", folder);
+        key.SetValue("Root", root);
         key.SetValue("DisplayIcon", uninstaller);
-        key.SetValue("UninstallString", $"\"{uninstaller}\" --uninstall");
-        key.SetValue("QuietUninstallString", $"\"{uninstaller}\" --uninstall --silent");
+        key.SetValue("UninstallString", $"\"{uninstaller}\" --uninstall --version {version}");
+        key.SetValue("QuietUninstallString", $"\"{uninstaller}\" --uninstall --silent --version {version}");
         key.SetValue("EstimatedSize", (int)Math.Min(kilobytes, int.MaxValue), RegistryValueKind.DWord);
         key.SetValue("NoModify", 1, RegistryValueKind.DWord);
         key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
@@ -425,11 +554,11 @@ internal static class Installer
             foreign.DeleteSubKey("DefaultIcon", throwOnMissingSubKey: false);
     }
 
-    public static void UnregisterFileTypes(string folder)
+    public static bool UnregisterFileTypes(string folder)
     {
         using var classes = Registry.CurrentUser.OpenSubKey(Classes, writable: true);
         if (classes is null)
-            return;
+            return false;
         string inside = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
         var ours = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string name in classes.GetSubKeyNames().Where(n => n.StartsWith("Larva.", StringComparison.OrdinalIgnoreCase)))
@@ -439,7 +568,7 @@ internal static class Installer
                 ours.Add(name);
         }
         if (ours.Count == 0)
-            return;
+            return false;
         foreach (string extension in classes.GetSubKeyNames().Where(n => n.StartsWith('.')))
         {
             using var key = classes.OpenSubKey(extension, writable: true);
@@ -473,6 +602,7 @@ internal static class Installer
         foreach (string name in ours)
             classes.DeleteSubKeyTree(name, throwOnMissingSubKey: false);
         Native.AssociationsChanged();
+        return true;
     }
 
     /// <summary>
@@ -677,14 +807,90 @@ internal static class Installer
     }
 
     /// <summary>
+    /// Takes back one version installed side by side in <paramref name="root"/>: its folder's files, its entry in Settings
+    /// > Apps, and the default when it was that version. The last one takes larva with it: the launcher, the user's PATH
+    /// entry, the file types and the uninstaller. Null, or what went wrong.
+    /// </summary>
+    public static string? UninstallVersion(string root, string version, bool path, bool registry)
+    {
+        root = Path.GetFullPath(root);
+        string folder = VersionFolder(root, version);
+        if (!File.Exists(Path.Combine(folder, "larva.exe")))
+            return $"no larva {version} in {root}";
+        try
+        {
+            string? self = Environment.ProcessPath is { } p ? Path.GetFullPath(p) : null;
+            // A version `larva versions install` put there has no list of its files: the whole folder is its.
+            var files = File.Exists(Path.Combine(folder, ManifestName))
+                ? Installed(folder)
+                : Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(folder, f)).ToList();
+            if (RunningFrom(folder) > 0)
+                return $"larva {version} is running from {folder}: close what uses it (an editor with the Larva extension runs `larva lsp`; a build, a `larva run`) and uninstall again";
+            if (InUse(folder, files, keep: self) is { } busy)
+                return $"{busy} is in use by another program: close it and uninstall again";
+            RemoveFiles(folder, files, keep: self);
+            string manifest = Path.Combine(folder, ManifestName);
+            if (File.Exists(manifest))
+                File.Delete(manifest);
+            if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+                Directory.Delete(folder);
+            if (registry && RegisteredVersions().Any(r => r.Version == version && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Root)), root, StringComparison.OrdinalIgnoreCase)))
+                Registry.CurrentUser.DeleteSubKeyTree(KeyOf(version), throwOnMissingSubKey: false); // this root's entry, not another's
+            if (Larva.Launcher.Versions.Default(root) == version)
+                Larva.Launcher.Versions.SetDefault(root, null);
+            bool hadTypes = UnregisterFileTypes(folder);
+            var left = InstalledVersions(root);
+            if (left.Count > 0)
+            {
+                if (hadTypes)
+                    RegisterFileTypes(VersionFolder(root, left[0]));
+                return null;
+            }
+            // The last version: larva itself goes.
+            UnregisterFileTypes(root);
+            string bin = BinFolder(root);
+            string? launcher = null; // running (`larva versions remove` waits for this program): removed once it has ended
+            foreach (string file in Directory.Exists(bin) ? Directory.EnumerateFiles(bin, "larva.exe*").ToList() : [])
+            {
+                try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { launcher = file; }
+            }
+            DeleteIfEmpty(bin);
+            DeleteIfEmpty(Larva.Launcher.Versions.Folder(root));
+            Larva.Launcher.Versions.SetDefault(root, null);
+            if (path)
+                RemoveFromPath(bin);
+            string uninstaller = Path.Combine(root, "uninstall.exe");
+            if (string.Equals(self, uninstaller, StringComparison.OrdinalIgnoreCase))
+                DeleteAfterExit(self!, root, launcher);
+            else
+            {
+                if (File.Exists(uninstaller))
+                    File.Delete(uninstaller);
+                DeleteIfEmpty(root);
+            }
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+    }
+
+    private static void DeleteIfEmpty(string folder)
+    {
+        if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+            Directory.Delete(folder);
+    }
+
+    /// <summary>
     /// The uninstaller cannot delete itself while it runs: a script of its own waits until this process has ended (its
     /// last message closed too), then deletes <paramref name="self"/>, the folder with it only if nothing else is left
     /// there (rmdir without /s), and itself.
     /// </summary>
-    private static void DeleteAfterExit(string self, string folder)
+    private static void DeleteAfterExit(string self, string folder, string? launcher = null)
     {
         string script = Path.Combine(Path.GetTempPath(), $"larva-uninstall-{Environment.ProcessId}.cmd");
-        File.WriteAllText(script, DeleteAfterExitScript(Environment.ProcessId, self, folder));
+        File.WriteAllText(script, DeleteAfterExitScript(Environment.ProcessId, self, folder, launcher));
         Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{script}\"")
         {
             UseShellExecute = false,
@@ -698,7 +904,7 @@ internal static class Installer
     /// <paramref name="pid"/> is gone, then deletes <paramref name="self"/>, <paramref name="folder"/> if empty, and the
     /// script.
     /// </summary>
-    internal static string DeleteAfterExitScript(int pid, string self, string folder) =>
+    internal static string DeleteAfterExitScript(int pid, string self, string folder, string? launcher = null) =>
         "@echo off\r\n"
         + "set n=0\r\n"
         + ":wait\r\n"
@@ -710,6 +916,18 @@ internal static class Installer
         + "goto wait\r\n"
         + ":gone\r\n"
         + $"del /f /q \"{self}\"\r\n"
+        // The launcher that ran this program (`larva versions remove`) ends just after it: a few tries, then its folder.
+        + (launcher is null ? "" :
+            "set m=0\r\n"
+            + ":launcher\r\n"
+            + $"del /f /q \"{launcher}\" 2>nul\r\n"
+            + $"if not exist \"{launcher}\" goto bin\r\n"
+            + "set /a m+=1\r\n"
+            + "if %m% gtr 30 goto bin\r\n"
+            + "ping -n 2 127.0.0.1 >nul\r\n"
+            + "goto launcher\r\n"
+            + ":bin\r\n"
+            + $"rmdir \"{Path.GetDirectoryName(launcher)}\" 2>nul\r\n")
         + $"rmdir \"{folder}\"\r\n"
         + "del \"%~f0\"\r\n";
 }

@@ -165,6 +165,16 @@ A chunk a template declares `many` (`chunk ENDPOINT many:`) may be written any n
 | Linux x64 | Supported: `install.sh` installs for your user; native programs are built with LLVM and linked by `cc`, and the tests run on Linux in CI. From Windows, `larva build --target linux-x64` builds Linux programs through WSL. larva's LLVM needs `libz3-4` and `libxml2` (`libxml2.so.2`). |
 | macOS arm64 | Preview: `install.sh` installs for your user, and macOS programs go through the same builder as Linux, but this platform is not tested yet. |
 
+### Several versions side by side
+
+Each installer adds its version next to the ones already installed (`versions/<version>`); the `larva` command is a small launcher that runs one of them:
+- `larva +0.9.0-beta.1 build` uses that version for one command;
+- else a project's `PROJ larva: "0.9.0-beta.1"` (in `project.queen`) uses it inside that project;
+- else `larva versions default <version>` uses it for everything (`larva versions default stable` goes back);
+- else the newest stable version installed runs (the newest beta when no stable one is).
+
+`larva versions` lists them and says which runs here and why. `larva versions install <version|stable|latest>` downloads one from the releases, and `larva versions remove <version>` removes one. On Windows each version has its own entry in Settings > Apps.
+
 Optional tools:
 - **MSVC Build Tools** (C++ workload) link native executables on Windows.
 - **clang** preprocesses C headers for `larva bind`.
@@ -215,6 +225,7 @@ The [`installers`](.github/workflows/installers.yml) workflow builds all three o
 | `Larva.Native` | The native runtime: garbage collectors, exceptions, I/O. |
 | `Larva.Build`, `Hive.Core`, `Larva.Bindings` | Project files, the Hive package manager, and native bindings. |
 | `Larva.Cli` | The `larva` command. |
+| `Larva.Launcher` | The `larva` launcher: runs the installed version a command, a project or the default asks for; `larva versions`. |
 | `Larva.Setup` | The Windows installer. `tools/installer/install.sh` installs on Linux and macOS. |
 | `Library` | The standard library (`System.Core`, `System.Bindings`). |
 | `Templates` | The templates of `larva new`. |
