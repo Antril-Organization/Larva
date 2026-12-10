@@ -1,0 +1,339 @@
+// JavaScript, for programs built for WebAssembly (--target wasm-llvm): a JsValue holds any JavaScript value (an object,
+// a function, a number, text...), read and called by name; Document, Element and Event are the page, over JsValue.
+// Elsewhere (a native program, the VM) using them stops the program: JavaScript is reached only from WebAssembly.
+
+import System.Collections;
+import System.Text;
+
+into namespace System.Web
+{
+	/// What a JavaScript value is (its `typeof`, with null apart).
+	public enum JsKind { Undefined, Null, Bool, Number, String, Function, Object, BigInt, Symbol }
+
+	/// An error JavaScript threw: its message, and the value thrown.
+	public class JsError : Exception
+	{
+		JsValue thrown;
+
+		public:
+			new(str message, JsValue thrown) : base(message) { this.thrown = thrown; }
+
+			/// What JavaScript threw (an `Error` object, usually).
+			JsValue Thrown { get => thrown; }
+
+			override TypeName() : str => "System.Web.JsError";
+	}
+
+	/// A JavaScript value the program holds (until the JsValue is collected, or Dispose).
+	public final class JsValue
+	{
+		extern("js.global") GlobalNative(u8[] name) : i64;
+		extern("js.string") StringNative(u8[] text) : i64;
+		extern("js.number") NumberNative(f64 value) : i64;
+		extern("js.bool") BoolNative(bool value) : i64;
+		extern("js.get") GetNative(i64 handle, u8[] key) : i64;
+		extern("js.set") SetNative(i64 handle, u8[] key, i64 value) : i64;
+		extern("js.arg") ArgNative(i64 handle);
+		extern("js.call") CallNative(i64 handle, u8[] name) : i64;
+		extern("js.new") NewNative(i64 handle) : i64;
+		extern("js.kind") KindNative(i64 handle) : i64;
+		extern("js.to.number") NumberOf(i64 handle) : f64;
+		extern("js.text") TextNative(i64 handle) : i64;
+		extern("js.text.take") TakeNative(u8[] bytes);
+		extern("js.free") FreeNative(i64 handle);
+		extern("js.thrown") ThrownNative() : i64;
+		extern("js.callback") CallbackNative(func body) : i64;
+		extern("js.callback.count") CountNative() : i64;
+		extern("js.callback.arg") ArgOfNative(i64 index) : i64;
+		extern("js.callback.return") ReturnNative(i64 handle);
+		extern("js.same") SameNative(i64 a, i64 b) : i64;
+		extern("js.eval") EvalNative(u8[] code) : i64;
+
+		i64 handle;
+
+		/// The result of a call: the value, or the error JavaScript threw (-1).
+		static Checked(i64 handle, str what) : JsValue
+		{
+			if (handle == -1)
+			{
+				JsValue thrown = new JsValue(ThrownNative());
+				str message = thrown.Kind == JsKind.Object && thrown.Has("message") ? thrown.Get("message").ToString() : thrown.ToString();
+				throw new JsError(what + ": " + message, thrown);
+			}
+			return new JsValue(handle);
+		}
+
+		static Push(JsValue[] args)
+		{
+			loop (i32 i = 0; i < args.Length; i++)
+				ArgNative(args[i].handle);
+		}
+
+		/// The text of a value (as JavaScript's `String(value)`).
+		static TextOf(i64 handle) : str
+		{
+			i64 length = TextNative(handle);
+			u8[] bytes = new u8[(i32)length];
+			TakeNative(bytes);
+			return new String<u8>(bytes);
+		}
+
+		internal:
+			new(i64 handle) { this.handle = handle; }
+
+			i64 Handle { get => handle; }
+
+		public:
+			/// JavaScript's global object (`globalThis`: `window` in a page).
+			static JsValue Global { get => new JsValue(GlobalNative("".Units())); }
+
+			/// A global by its name (`document`, `JSON`, `Math`...).
+			static Named(str name) : JsValue => new JsValue(GlobalNative(name.Units()));
+
+			static JsValue Undefined { get => new JsValue(0); }
+			static JsValue Null { get => Named("JSON").Call("parse", From("null")); }
+
+			static From(str text) : JsValue => new JsValue(StringNative(text.Units()));
+			static From(f64 number) : JsValue => new JsValue(NumberNative(number));
+			static From(i32 number) : JsValue => new JsValue(NumberNative(number));
+			static From(bool value) : JsValue => new JsValue(BoolNative(value));
+
+			/// The value of a JavaScript expression (`Eval("[1, 2, 3]")`).
+			static Eval(str code) : JsValue => Checked(EvalNative(code.Units()), "eval");
+
+			/// A JavaScript function that runs `body` with the arguments it is called with, and returns what it gives.
+			/// It lives as long as JavaScript holds it: a page may call it any time (an event handler).
+			static Function(func<List<JsValue>> : JsValue body) : JsValue
+			{
+				return new JsValue(CallbackNative(() =>
+				{
+					i32 count = (i32)CountNative();
+					List<JsValue> args = new List<JsValue>();
+					loop (i32 i = 0; i < count; i++)
+						args.Add(new JsValue(ArgOfNative(i)));
+					try
+					{
+						JsValue result = body(args);
+						ReturnNative(result.handle);
+					}
+					catch (Exception e)
+					{
+						Console.WriteLine("larva: an exception escaped a JavaScript callback: " + e.ToString());
+					}
+				}));
+			}
+
+			/// The same, for a function that returns nothing.
+			static Action(func<List<JsValue>> body) : JsValue => Function(args => { body(args); return Undefined; });
+
+			JsKind Kind { get => (JsKind)(i32)KindNative(handle); }
+			bool IsUndefined { get => Kind == JsKind.Undefined; }
+			bool IsNull { get => Kind == JsKind.Null; }
+
+			/// Null or undefined.
+			bool IsNullish { get => handle == 0 || Kind == JsKind.Null; }
+
+			/// A property (`value.name`).
+			Get(str name) : JsValue => Checked(GetNative(handle, name.Units()), name);
+
+			/// Whether it has the property (`name in value`, for objects).
+			Has(str name) : bool
+			{
+				JsKind kind = Kind;
+				if (kind != JsKind.Object && kind != JsKind.Function)
+					return false;
+				return !Get(name).IsUndefined;
+			}
+
+			/// Sets a property (`value.name = to`).
+			Set(str name, JsValue to)
+			{
+				Checked(SetNative(handle, name.Units(), to.handle), name);
+			}
+
+			Set(str name, str to) { Set(name, From(to)); }
+			Set(str name, f64 to) { Set(name, From(to)); }
+			Set(str name, i32 to) { Set(name, From(to)); }
+			Set(str name, bool to) { Set(name, From(to)); }
+
+			/// Calls a method (`value.name(args...)`).
+			Call(str name, variadic JsValue[] args) : JsValue
+			{
+				Push(args);
+				return Checked(CallNative(handle, name.Units()), name);
+			}
+
+			/// Calls the value itself, a function (`value(args...)`).
+			Invoke(variadic JsValue[] args) : JsValue
+			{
+				Push(args);
+				return Checked(CallNative(handle, "".Units()), "call");
+			}
+
+			/// Makes an object of the value, a class (`new value(args...)`).
+			New(variadic JsValue[] args) : JsValue
+			{
+				Push(args);
+				return Checked(NewNative(handle), "new");
+			}
+
+			/// The value as a number (JavaScript's `Number(value)`).
+			AsNumber() : f64 => NumberOf(handle);
+
+			/// The value as an integer (truncated).
+			AsInt() : i32 => (i32)NumberOf(handle);
+
+			/// Whether JavaScript takes the value as true (`Boolean(value)`).
+			AsBool() : bool => Named("Boolean").Invoke(this).AsNumber() != 0;
+
+			/// The same JavaScript value (`===`).
+			Same(JsValue other) : bool => SameNative(handle, other.handle) != 0;
+
+			/// Its text (JavaScript's `String(value)`).
+			override ToString() : str => TextOf(handle);
+
+			/// Lets JavaScript's value go now (JavaScript may still hold it; this JsValue is undefined after).
+			Dispose()
+			{
+				if (handle > 0)
+					FreeNative(handle);
+				handle = 0;
+			}
+
+			destroy()
+			{
+				if (handle > 0)
+					FreeNative(handle);
+			}
+	}
+
+	/// An event a page gives a handler (`click`, `input`, `keydown`...).
+	public final class Event
+	{
+		JsValue js;
+
+		public:
+			new(JsValue js) { this.js = js; }
+
+			/// The JavaScript event.
+			JsValue Js { get => js; }
+
+			str Type { get => js.Get("type").ToString(); }
+
+			/// The element it happened on.
+			Element? Target { get => Element.Of(js.Get("target")); }
+
+			/// The key of a keyboard event (`Enter`, `a`).
+			str Key { get => js.Get("key").ToString(); }
+
+			PreventDefault() { js.Call("preventDefault"); }
+	}
+
+	/// An element of the page.
+	public final class Element
+	{
+		JsValue js;
+
+		public:
+			new(JsValue js) { this.js = js; }
+
+			/// The element of a value, or null for null and undefined.
+			static Of(JsValue value) : Element? => value.IsNullish ? null : new Element(value);
+
+			/// The JavaScript element.
+			JsValue Js { get => js; }
+
+			/// Its text (`textContent`).
+			str Text
+			{
+				get => js.Get("textContent").ToString();
+				set { js.Set("textContent", value); }
+			}
+
+			/// Its HTML (`innerHTML`).
+			str Html
+			{
+				get => js.Get("innerHTML").ToString();
+				set { js.Set("innerHTML", value); }
+			}
+
+			/// An input's value.
+			str Value
+			{
+				get => js.Get("value").ToString();
+				set { js.Set("value", value); }
+			}
+
+			GetAttribute(str name) : str? => Attribute(js.Call("getAttribute", JsValue.From(name)));
+
+			static Attribute(JsValue value) : str? => value.IsNullish ? null : value.ToString();
+
+			SetAttribute(str name, str value) { js.Call("setAttribute", JsValue.From(name), JsValue.From(value)); }
+
+			/// Sets a style property (`color`, `background-color`).
+			Style(str property, str value) { js.Get("style").Call("setProperty", JsValue.From(property), JsValue.From(value)); }
+
+			AddClass(str name) { js.Get("classList").Call("add", JsValue.From(name)); }
+			RemoveClass(str name) { js.Get("classList").Call("remove", JsValue.From(name)); }
+			ToggleClass(str name) { js.Get("classList").Call("toggle", JsValue.From(name)); }
+
+			/// Adds a child at the end.
+			Append(Element child) { js.Call("append", child.js); }
+
+			/// Takes the element out of the page.
+			Remove() { js.Call("remove"); }
+
+			/// The first element inside it that matches a CSS selector.
+			Find(str selector) : Element? => Of(js.Call("querySelector", JsValue.From(selector)));
+
+			/// Runs `handler` on each `type` event (`click`, `input`, `submit`...).
+			On(str type, func<Event> handler)
+			{
+				js.Call("addEventListener", JsValue.From(type), JsValue.Action(args => handler(new Event(args[0]))));
+			}
+	}
+
+	/// The page (`document`).
+	public static class Document
+	{
+		public:
+			static JsValue Js { get => JsValue.Named("document"); }
+
+			static str Title
+			{
+				get => Js.Get("title").ToString();
+				set { Js.Set("title", value); }
+			}
+
+			static Element Body { get => new Element(Js.Get("body")); }
+
+			static ById(str id) : Element? => Element.Of(Js.Call("getElementById", JsValue.From(id)));
+
+			/// The first element that matches a CSS selector.
+			static Find(str selector) : Element? => Element.Of(Js.Call("querySelector", JsValue.From(selector)));
+
+			/// A new element (`div`, `li`...), not yet in the page.
+			static Create(str tag) : Element => new Element(Js.Call("createElement", JsValue.From(tag)));
+	}
+
+	/// The browser's window.
+	public static class Window
+	{
+		public:
+			static JsValue Js { get => JsValue.Global; }
+
+			static Alert(str message) { Js.Call("alert", JsValue.From(message)); }
+
+			/// Runs `action` once, after `milliseconds`.
+			static Timeout(i32 milliseconds, func action)
+			{
+				Js.Call("setTimeout", JsValue.Action(args => action()), JsValue.From(milliseconds));
+			}
+
+			/// Runs `action` every `milliseconds`.
+			static Interval(i32 milliseconds, func action)
+			{
+				Js.Call("setInterval", JsValue.Action(args => action()), JsValue.From(milliseconds));
+			}
+	}
+}

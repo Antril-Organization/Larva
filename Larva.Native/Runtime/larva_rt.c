@@ -5254,6 +5254,31 @@ static void bind_shared(HMODULE plugin) {
 }
 #endif
 
+/* JavaScript (js.*): only a WebAssembly build reaches it; here each service stops the program. */
+LARVA_API void larva_panic(int32_t code, int64_t a, int64_t b);
+#define LARVA_NO_JS larva_panic(8, 0, 0)
+LARVA_API int64_t larva_js_global(const int64_t *name) { (void)name; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_string(const int64_t *text) { (void)text; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_number(int64_t bits) { (void)bits; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_bool(int32_t value) { (void)value; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_get(int64_t handle, const int64_t *key) { (void)handle; (void)key; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_set(int64_t handle, const int64_t *key, int64_t value) { (void)handle; (void)key; (void)value; LARVA_NO_JS; return 0; }
+LARVA_API void larva_js_arg(int64_t handle) { (void)handle; LARVA_NO_JS; }
+LARVA_API int64_t larva_js_call(int64_t handle, const int64_t *name) { (void)handle; (void)name; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_new(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_kind(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_to_number(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_text(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
+LARVA_API void larva_js_text_take(int64_t *bytes) { (void)bytes; LARVA_NO_JS; }
+LARVA_API void larva_js_free(int64_t handle) { (void)handle; LARVA_NO_JS; }
+LARVA_API int64_t larva_js_thrown(void) { LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_callback(void *code, void *environment) { (void)code; (void)environment; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_callback_count(void) { LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_callback_arg(int64_t index) { (void)index; LARVA_NO_JS; return 0; }
+LARVA_API void larva_js_callback_return(int64_t handle) { (void)handle; LARVA_NO_JS; }
+LARVA_API int64_t larva_js_same(int64_t a, int64_t b) { (void)a; (void)b; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_eval(const int64_t *code) { (void)code; LARVA_NO_JS; return 0; }
+
 /* Loads the plugin at `path` (length, then UTF-8 bytes) into this program: 0, or 1 it cannot be loaded, 2 it is not a
    Larva plugin, 3 it was built for another runtime or library, 4 its start failed. */
 LARVA_API int64_t larva_plugin_load(const int64_t *path) {
@@ -8128,6 +8153,7 @@ LARVA_API void larva_panic(int32_t code, int64_t a, int64_t b) {
     case 4: fprintf(stderr, "larva panic: invalid array length %lld\n", (long long)a); break;
     case 5: fputs("larva panic: null reference\n", stderr); break;
     case 7: fputs("larva panic: an exception escaped a destructor while another was being handled\n", stderr); break;
+    case 8: fputs("larva panic: JavaScript is reached only from WebAssembly (build with --target wasm-llvm)\n", stderr); break;
     default: fprintf(stderr, "larva panic: trap %d\n", code); break;
     }
     fflush(stderr);

@@ -231,13 +231,157 @@ public sealed class PolyglotCommandTests
         Assert.Equal(["Geo.cs", "Geo.csproj", "geo_native.dll"], Directory.GetFiles(Path.Combine(polyglot, "csharp")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
+    private const string Shop = """
+        import System;
+
+        into namespace Shop
+        {
+        	public enum Size { Small, Large }
+
+        	/// A cart that adds up its items.
+        	public class Cart
+        	{
+        		f64 total;
+
+        		public:
+        			str Owner { get; set; }
+        			Size Kind { get; set; }
+
+        			new(str owner) { Owner = owner; Kind = Size.Small; }
+
+        			Add(f64 price) : f64
+        			{
+        				if (price < 0)
+        					throw new ArgumentError("a price is not negative");
+        				total += price;
+        				return total;
+        			}
+
+        			f64 Total { get => total; }
+
+        			Label() : str => Owner + ": " + total;
+
+        			static Factorial(i32 n) : i64 => n <= 1 ? 1 : n * Factorial(n - 1);
+        	}
+
+        	public Greet(str name) : str { return "¡Hola, " + name + "!"; }
+        }
+
+        """;
+
+    /// <summary>Node, when it is on the PATH.</summary>
+    private static string? Node() => (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+        .Where(d => d.Length > 0).SelectMany(d => new[] { Path.Combine(d, "node.exe"), Path.Combine(d, "node") }).FirstOrDefault(File.Exists);
+
+    /// <summary>Runs a script with Node in a folder: its exit code and what it wrote.</summary>
+    internal static (int Code, string Output) RunNode(string node, string folder, string script)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(node, script.Length > 0 ? [script] : []) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true };
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, (output + errors.Result).ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public void Build_for_javascript_writes_a_module_over_webassembly_that_node_uses()
+    {
+        var (folder, larva) = Folder("build-js", ("shop.ant", Shop));
+        larva.Ok("lib", "-o", "Shop.dll", "shop.ant");
+        var (code, output) = larva.Run("polyglot", "build", "Shop.dll", "--lang", "js");
+        if (code != 0 && output.Contains("no wasm-ld"))
+            return; // no LLVM here: the library is not built for WebAssembly
+        Assert.True(code == 0, output);
+        string polyglot = Path.Combine(folder, "polyglot"), js = Path.Combine(polyglot, "js");
+        Assert.Contains($"shop.wasm, shop.js, shop.d.ts, shop.runtime.js: Shop for JavaScript (", output);
+        Assert.Equal(["js"], Directory.GetDirectories(polyglot).Select(Path.GetFileName)); // no native library
+        Assert.Equal(["shop.d.ts", "shop.js", "shop.runtime.js", "shop.wasm"], Directory.GetFiles(js).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        string declarations = File.ReadAllText(Path.Combine(js, "shop.d.ts")).ReplaceLineEndings("\n");
+        Assert.Contains("/** A cart that adds up its items. */\nexport declare class Cart extends LarvaObject {\n    constructor(owner: string);", declarations);
+        Assert.Contains("    add(price: number): number;", declarations);
+        Assert.Contains("    static factorial(n: number): bigint;", declarations);
+        Assert.Contains("export declare function greet(name: string): string;", declarations);
+
+        if (Node() is not { } node)
+            return;
+        File.WriteAllText(Path.Combine(js, "use.mjs"), """
+            import { Cart, Size, greet, LarvaError } from "./shop.js";
+            const cart = new Cart("Ana");
+            cart.add(2.5);
+            cart.kind = Size.Large;
+            console.log(cart.add(1), cart.total, cart.owner, cart.kind, cart.label());
+            console.log(Cart.factorial(20), greet("José"));
+            try { cart.add(-1); } catch (e) { console.log(e instanceof LarvaError, e.type, e.message); }
+            cart.dispose();
+            try { cart.label(); } catch (e) { console.log(e.constructor.name, e.message); }
+            try { new Cart(null); } catch (e) { console.log(e.constructor.name, e.message); }
+            """);
+        var (ran, written) = RunNode(node, js, "use.mjs");
+        Assert.True(ran == 0, written);
+        Assert.Equal("""
+            3.5 3.5 Ana 1 Ana: 3.5
+            2432902008176640000n ¡Hola, José!
+            true System.ArgumentError a price is not negative
+            TypeError this Cart was disposed
+            TypeError owner: a string is needed, not null
+
+            """.ReplaceLineEndings("\n"), written);
+    }
+
+    [Fact]
+    public void A_program_for_the_web_uses_javascript_and_elsewhere_stops_where_it_does()
+    {
+        const string program = """
+            import System;
+            import System.Web;
+
+            into namespace Page
+            {
+            	Main()
+            	{
+            		JsValue list = JsValue.Eval("[3, 1, 2]");
+            		list.Call("sort");
+            		Console.WriteLine(list.Call("join", JsValue.From("-")).ToString() + " " + list.Get("length").AsInt());
+            		JsValue twice = JsValue.Function(args => JsValue.From(args[0].AsNumber() * 2));
+            		Console.WriteLine(list.Call("map", twice).ToString());
+            		Console.WriteLine(JsValue.Named("Math").Call("max", JsValue.From(4), JsValue.From(9)).AsNumber());
+            		try { JsValue.Eval("null").Get("x"); }
+            		catch (JsError e) { Console.WriteLine("JsError " + (e.Thrown.Get("name").ToString())); }
+            		Console.WriteLine(JsValue.From("text").Kind + " " + JsValue.Undefined.IsNullish + " " + JsValue.From(0).AsBool());
+            	}
+            }
+
+            """;
+        var (folder, larva) = Folder("web-js", ("page.ant", program));
+
+        // Elsewhere, JavaScript stops the program with what to do.
+        if (OperatingSystem.IsWindows())
+        {
+            larva.Ok("build", "-o", "page.exe", "page.ant");
+            var (stopped, said) = RunNode(Path.Combine(folder, "page.exe"), folder, "");
+            Assert.Equal(101, stopped);
+            Assert.Contains("larva panic: JavaScript is reached only from WebAssembly (build with --target wasm-llvm)", said);
+        }
+
+        var (code, output) = larva.Run("build", "--target", "wasm-llvm", "-o", "page.js", "page.ant");
+        if (code != 0 && output.Contains("no wasm-ld"))
+            return;
+        Assert.True(code == 0, output);
+        if (Node() is not { } node)
+            return;
+        var (ran, written) = RunNode(node, folder, "page.js");
+        Assert.True(ran == 0, written);
+        Assert.Equal("1-2-3 3\n2,4,6\n9\nJsError TypeError\nString true false\n", written);
+    }
+
     [Fact]
     public void Build_does_not_build_the_languages_that_only_have_names()
     {
         var (folder, larva) = Library;
         var (code, output) = larva.Run("polyglot", "build", "Geo.dll", "--lang", "c,python");
         Assert.Equal(2, code);
-        Assert.Contains("larva polyglot build: `python` is not built yet (c and csharp are; larva polyglot names shows the others' names)", output);
+        Assert.Contains("larva polyglot build: `python` is not built yet (c, csharp and js are; larva polyglot names shows the others' names)", output);
         Assert.False(Directory.Exists(Path.Combine(folder, "polyglot")));
 
         // A second library, or something that is neither a library nor a project.

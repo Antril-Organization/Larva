@@ -517,6 +517,27 @@ export async function run(options = {}) {
         dv.setBigUint64(at + 8, value >> 64n, true);
     };
 
+    // ── JavaScript from the program (js.*): values held by handles (an index here; 0 is undefined), the arguments of
+    // the next call, the error a call threw, and the functions made of the program's function values: a function's
+    // environment stays pinned while JavaScript holds the function (an event handler outlives its handle), and is
+    // unpinned when JavaScript collects it. A callback's arguments and result are those of the innermost call. ──
+    const jsValues = [undefined], jsFree = [], jsFrames = [];
+    const jsUnpin = at => { const n = pins.get(at); if (n > 1) pins.set(at, n - 1); else pins.delete(at); };
+    const jsFunctions = typeof FinalizationRegistry === "function" ? new FinalizationRegistry(jsUnpin) : null;
+    let jsArgs = [], jsThrown, jsText = new Uint8Array(0);
+    const jsEncoder = new TextEncoder();
+    const jsHold = value => {
+        if (value === undefined) return 0n;
+        const i = jsFree.length ? jsFree.pop() : jsValues.length;
+        jsValues[i] = value;
+        return BigInt(i);
+    };
+    const jsValue = handle => jsValues[Number(handle)];
+    const jsUtf8 = at => { at = N(at); const length = Number(dv.getBigInt64(at, true)); return decoder.decode(bytes.subarray(at + 8, at + 8 + length)); };
+    const jsTake = () => { const args = jsArgs; jsArgs = []; return args; };
+    const jsTry = action => { try { return jsHold(action()); } catch (e) { jsThrown = e; return -1n; } };
+    const jsKind = value => value === undefined ? 0n : value === null ? 1n : ({ boolean: 2n, number: 3n, string: 4n, function: 5n, bigint: 7n, symbol: 8n })[typeof value] ?? 6n;
+
     const panics = { 1: (a, b) => `index ${a} out of bounds for length ${b}`, 2: () => "division by zero", 3: () => "unreachable code",
         4: a => `invalid array length ${a}`, 5: () => "null reference", 6: () => "stack overflow",
         7: () => "an exception escaped a destructor while another was being handled" };
@@ -762,9 +783,9 @@ export async function run(options = {}) {
             larva_f64_rem: (x, y) => toBits(fromBits(x) % fromBits(y)), // fmod: exact, the dividend's sign, NaN for a zero divisor
             larva_f64_bits: bits => bits,
             larva_f64_from_bits: bits => bits,
-            // No C in WebAssembly: interop stops the program.
-            larva_mem_alloc: () => { throw new LarvaPanic("larva panic: native memory is not available in WebAssembly"); },
-            larva_mem_free: () => { throw new LarvaPanic("larva panic: native memory is not available in WebAssembly"); },
+            // Native memory: blocks of the heap the collector does not free (a library's text and arrays for JavaScript).
+            larva_mem_alloc: size => P(alloc(N(size))),
+            larva_mem_free: at => { at = N(at); if (cells.delete(at)) release(at); },
             larva_mem_copy: (target, source, count) => { target = N(target); source = N(source); count = Number(count); if (count > 0) bytes.copyWithin(target, source, source + count); },
             larva_mem_cmp: (left, right, count) => { left = N(left); right = N(right); count = Number(count); for (let i = 0; i < count; i++) { const d = bytes[left + i] - bytes[right + i]; if (d !== 0) return BigInt(d); } return 0n; },
             larva_native_symbol: () => { throw new LarvaPanic("larva panic: C functions cannot be called from WebAssembly"); },
@@ -806,6 +827,46 @@ export async function run(options = {}) {
                 const result = shell.spawnSync(text(N(at)), { shell: true, stdio: "inherit" });
                 return result.status === null ? -1n : BigInt(result.status);
             },
+            larva_js_global: at => { const name = jsUtf8(at); return jsHold(name ? globalThis[name] : globalThis); },
+            larva_js_string: at => jsHold(jsUtf8(at)),
+            larva_js_number: bits => jsHold(fromBits(bits)),
+            larva_js_bool: value => jsHold(value !== 0),
+            larva_js_get: (handle, at) => { const key = jsUtf8(at); return jsTry(() => jsValue(handle)[key]); },
+            larva_js_set: (handle, at, value) => { const key = jsUtf8(at); try { jsValue(handle)[key] = jsValue(value); return 0n; } catch (e) { jsThrown = e; return -1n; } },
+            larva_js_arg: handle => { jsArgs.push(jsValue(handle)); },
+            larva_js_call: (handle, at) => {
+                const name = jsUtf8(at), args = jsTake(), target = jsValue(handle);
+                return jsTry(() => name ? target[name](...args) : target(...args));
+            },
+            larva_js_new: handle => { const args = jsTake(), type = jsValue(handle); return jsTry(() => new type(...args)); },
+            larva_js_kind: handle => jsKind(jsValue(handle)),
+            larva_js_to_number: handle => toBits(Number(jsValue(handle))),
+            larva_js_text: handle => { const value = jsValue(handle); jsText = jsEncoder.encode(value === undefined ? "undefined" : String(value)); return BigInt(jsText.length); },
+            larva_js_text_take: at => { at = N(at); const length = Math.min(Number(dv.getBigInt64(at, true)), jsText.length); bytes.set(jsText.subarray(0, length), at + 8); },
+            larva_js_free: handle => {
+                const i = Number(handle);
+                if (i <= 0 || i >= jsValues.length) return;
+                jsValues[i] = undefined;
+                jsFree.push(i);
+            },
+            larva_js_thrown: () => jsHold(jsThrown),
+            larva_js_callback: (code, env) => {
+                const run = table.get(typeof table.length === "bigint" ? BigInt(code) : Number(code)), at = N(env);
+                pins.set(at, (pins.get(at) ?? 0) + 1);
+                const callback = function (...args) {
+                    const frame = { args, result: undefined };
+                    jsFrames.push(frame);
+                    try { run(env); } finally { jsFrames.pop(); flush(); }
+                    return frame.result;
+                };
+                jsFunctions?.register(callback, at);
+                return jsHold(callback);
+            },
+            larva_js_callback_count: () => BigInt(jsFrames.length ? jsFrames[jsFrames.length - 1].args.length : 0),
+            larva_js_callback_arg: index => jsHold(jsFrames.length ? jsFrames[jsFrames.length - 1].args[Number(index)] : undefined),
+            larva_js_callback_return: handle => { if (jsFrames.length) jsFrames[jsFrames.length - 1].result = jsValue(handle); },
+            larva_js_same: (a, b) => (jsValue(a) === jsValue(b) ? 1n : 0n),
+            larva_js_eval: at => { const code = jsUtf8(at); return jsTry(() => (0, eval)(code)); },
             larva_panic: (code, a, b) => { throw new LarvaPanic(`larva panic: ${(panics[code] ?? (() => `trap ${code}`))(a, b)}`); },
         },
     };
@@ -822,6 +883,29 @@ export async function run(options = {}) {
     refresh();
     base = top = ((c64 ? Number(exp.__heap_base.value) : exp.stack_top.value) + 15) & ~15;
     if (c64 && exp.larva_wasm_heap) { shared = Number(exp.larva_wasm_heap.value); refill(); share(); }
+
+    // A library (larva polyglot --lang js): no entry runs; its face calls the exports through what is given here.
+    if (options.library) {
+        const encoder = new TextEncoder();
+        return {
+            exports: exp,
+            LarvaPanic,
+            // Text in: UTF-8 in a block of native memory (freed by the caller with free).
+            text: value => {
+                const encoded = encoder.encode(value);
+                const at = alloc(encoded.length + 1);
+                bytes.set(encoded, at);
+                return [at, encoded.length];
+            },
+            // Text out: a null-terminated UTF-8 block, read (its block is the library's to free).
+            read: at => { at = N(at); if (!at) return null; let end = at; while (bytes[end] !== 0) end++; return decoder.decode(bytes.subarray(at, end)); },
+            alloc: size => alloc(size),
+            free: at => { at = N(at); if (cells.delete(at)) release(at); },
+            view: () => dv,
+            heap: () => bytes,
+            flush,
+        };
+    }
 
     // The entry: up to four integer, bool or float arguments; its result is printed (like a native executable).
     const ARGS = 16, RESULT = 48;

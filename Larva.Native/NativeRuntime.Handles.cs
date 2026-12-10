@@ -170,8 +170,51 @@ namespace Larva.Native
         [UnmanagedCallersOnly]
         private static long PluginLoad(void* path) => 1;
 
+        // JavaScript (js.*): only a WebAssembly build reaches it; here each service stops the process.
+        private static void NoJavaScript()
+        {
+            LastPanic = "JavaScript is reached only from WebAssembly (build with --target wasm-llvm)";
+            Environment.FailFast($"larva panic: {LastPanic}");
+        }
+
+        [UnmanagedCallersOnly] private static long JsText(void* text) { NoJavaScript(); return 0; }
+        [UnmanagedCallersOnly] private static long JsValue(long value) { NoJavaScript(); return 0; }
+        [UnmanagedCallersOnly] private static long JsBool(int value) { NoJavaScript(); return 0; }
+        [UnmanagedCallersOnly] private static long JsKey(long handle, void* key) { NoJavaScript(); return 0; }
+        [UnmanagedCallersOnly] private static long JsSet(long handle, void* key, long value) { NoJavaScript(); return 0; }
+        [UnmanagedCallersOnly] private static void JsUse(long handle) => NoJavaScript();
+        [UnmanagedCallersOnly] private static void JsTake(void* bytes) => NoJavaScript();
+        [UnmanagedCallersOnly] private static long JsNone() { NoJavaScript(); return 0; }
+        [UnmanagedCallersOnly] private static long JsCallback(void* code, void* environment) { NoJavaScript(); return 0; }
+        [UnmanagedCallersOnly] private static long JsSame(long a, long b) { NoJavaScript(); return 0; }
+
+        private static void AddJavaScriptSymbols(Dictionary<string, nint> symbols)
+        {
+            var text = (nint)(delegate* unmanaged<void*, long>)&JsText;
+            var value = (nint)(delegate* unmanaged<long, long>)&JsValue;
+            var key = (nint)(delegate* unmanaged<long, void*, long>)&JsKey;
+            var use = (nint)(delegate* unmanaged<long, void>)&JsUse;
+            var none = (nint)(delegate* unmanaged<long>)&JsNone;
+            foreach (string name in new[] { "global", "string", "eval" })
+                symbols["larva_js_" + name] = text;
+            foreach (string name in new[] { "number", "new", "kind", "to_number", "text", "callback_arg" })
+                symbols["larva_js_" + name] = value;
+            foreach (string name in new[] { "get", "call" })
+                symbols["larva_js_" + name] = key;
+            foreach (string name in new[] { "arg", "free", "callback_return" })
+                symbols["larva_js_" + name] = use;
+            foreach (string name in new[] { "thrown", "callback_count" })
+                symbols["larva_js_" + name] = none;
+            symbols["larva_js_bool"] = (nint)(delegate* unmanaged<int, long>)&JsBool;
+            symbols["larva_js_set"] = (nint)(delegate* unmanaged<long, void*, long, long>)&JsSet;
+            symbols["larva_js_text_take"] = (nint)(delegate* unmanaged<void*, void>)&JsTake;
+            symbols["larva_js_callback"] = (nint)(delegate* unmanaged<void*, void*, long>)&JsCallback;
+            symbols["larva_js_same"] = (nint)(delegate* unmanaged<long, long, long>)&JsSame;
+        }
+
         private static void AddHandleSymbols(Dictionary<string, nint> symbols)
         {
+            AddJavaScriptSymbols(symbols);
             symbols["larva_handle_new"] = (nint)(delegate* unmanaged<void*, ulong>)&HandleNew;
             symbols["larva_handle_get"] = (nint)(delegate* unmanaged<ulong, void*>)&HandleGet;
             symbols["larva_handle_free"] = (nint)(delegate* unmanaged<ulong, void>)&HandleFree;

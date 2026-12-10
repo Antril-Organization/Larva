@@ -226,6 +226,8 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt((ulong)address, IrType.U64));
                     break;
                 }
+                case >= 112 and <= 132:
+                    throw new VmException("JavaScript is reached only from WebAssembly (build with --target wasm-llvm)");
                 default:
                     throw new VmException($"unknown intrinsic {id}");
             }
