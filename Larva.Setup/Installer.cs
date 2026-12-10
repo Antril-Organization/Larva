@@ -219,7 +219,10 @@ internal static class Installer
             MatchCase(root);
             MatchUserCase();
             if (flat)
+            {
                 KeepFlat(root, path, registry, self);
+                previous = Installed(folder); // the version moved in may be this one: what it had goes if not brought again
+            }
             Directory.CreateDirectory(folder);
             foreach (string directory in entries.Select(e => Path.GetDirectoryName(e.FullName.Replace('\\', '/')) ?? "").Where(d => d.Length > 0).Distinct())
             {
@@ -846,9 +849,10 @@ internal static class Installer
             // The last version: larva itself goes.
             UnregisterFileTypes(root);
             string bin = BinFolder(root);
+            string? launcher = null; // running (`larva versions remove` waits for this program): removed once it has ended
             foreach (string file in Directory.Exists(bin) ? Directory.EnumerateFiles(bin, "larva.exe*").ToList() : [])
             {
-                try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { launcher = file; }
             }
             DeleteIfEmpty(bin);
             DeleteIfEmpty(Larva.Launcher.Versions.Folder(root));
@@ -857,7 +861,7 @@ internal static class Installer
                 RemoveFromPath(bin);
             string uninstaller = Path.Combine(root, "uninstall.exe");
             if (string.Equals(self, uninstaller, StringComparison.OrdinalIgnoreCase))
-                DeleteAfterExit(self!, root);
+                DeleteAfterExit(self!, root, launcher);
             else
             {
                 if (File.Exists(uninstaller))
@@ -883,10 +887,10 @@ internal static class Installer
     /// last message closed too), then deletes <paramref name="self"/>, the folder with it only if nothing else is left
     /// there (rmdir without /s), and itself.
     /// </summary>
-    private static void DeleteAfterExit(string self, string folder)
+    private static void DeleteAfterExit(string self, string folder, string? launcher = null)
     {
         string script = Path.Combine(Path.GetTempPath(), $"larva-uninstall-{Environment.ProcessId}.cmd");
-        File.WriteAllText(script, DeleteAfterExitScript(Environment.ProcessId, self, folder));
+        File.WriteAllText(script, DeleteAfterExitScript(Environment.ProcessId, self, folder, launcher));
         Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{script}\"")
         {
             UseShellExecute = false,
@@ -900,7 +904,7 @@ internal static class Installer
     /// <paramref name="pid"/> is gone, then deletes <paramref name="self"/>, <paramref name="folder"/> if empty, and the
     /// script.
     /// </summary>
-    internal static string DeleteAfterExitScript(int pid, string self, string folder) =>
+    internal static string DeleteAfterExitScript(int pid, string self, string folder, string? launcher = null) =>
         "@echo off\r\n"
         + "set n=0\r\n"
         + ":wait\r\n"
@@ -912,6 +916,18 @@ internal static class Installer
         + "goto wait\r\n"
         + ":gone\r\n"
         + $"del /f /q \"{self}\"\r\n"
+        // The launcher that ran this program (`larva versions remove`) ends just after it: a few tries, then its folder.
+        + (launcher is null ? "" :
+            "set m=0\r\n"
+            + ":launcher\r\n"
+            + $"del /f /q \"{launcher}\" 2>nul\r\n"
+            + $"if not exist \"{launcher}\" goto bin\r\n"
+            + "set /a m+=1\r\n"
+            + "if %m% gtr 30 goto bin\r\n"
+            + "ping -n 2 127.0.0.1 >nul\r\n"
+            + "goto launcher\r\n"
+            + ":bin\r\n"
+            + $"rmdir \"{Path.GetDirectoryName(launcher)}\" 2>nul\r\n")
         + $"rmdir \"{folder}\"\r\n"
         + "del \"%~f0\"\r\n";
 }

@@ -30,7 +30,8 @@ internal static class Commands
                 _ => Usage(),
             };
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException or InvalidDataException or JsonException or TaskCanceledException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException or InvalidDataException or JsonException or TaskCanceledException
+            or InvalidOperationException) // a release list that is not a list
         {
             Console.Error.WriteLine($"larva versions: {e.Message}");
             return 1;
@@ -106,10 +107,16 @@ internal static class Commands
     {
         if (version is null)
         {
+            var installed = Versions.Installed(root);
             string? chosen = Versions.Default(root);
-            Console.WriteLine(chosen is null
-                ? $"The newest stable version installed ({Versions.Installed(root).FirstOrDefault(Versions.IsStable) ?? "none is installed"})."
-                : chosen);
+            if (chosen is not null && installed.Contains(chosen))
+                Console.WriteLine(chosen);
+            else if (installed.FirstOrDefault(Versions.IsStable) is { } stable)
+                Console.WriteLine($"{stable} (the newest stable version installed)");
+            else if (installed.Count > 0)
+                Console.WriteLine($"{installed[0]} (the newest version installed: no stable one is)");
+            else
+                Console.WriteLine("No version of larva is installed.");
             return 0;
         }
         if (version is "stable" or "none" or "reset")
@@ -232,6 +239,8 @@ internal static class Commands
         }
         Console.WriteLine($"Downloading {name}…");
         byte[] bytes = client.GetByteArrayAsync(asset.Url).GetAwaiter().GetResult();
+        if (asset.Sha256 is null)
+            Console.WriteLine($"The release gives no SHA-256 for {name}: it is installed unchecked.");
         if (asset.Sha256 is { } expected && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expected)
         {
             Console.Error.WriteLine($"larva versions: {name} does not match its SHA-256 ({expected}): nothing was installed");
@@ -239,7 +248,8 @@ internal static class Commands
         }
         Unpack(bytes, name, target);
         Console.WriteLine($"Installed larva {version} in {target}.");
-        Registered(root, version, add: true);
+        if (Registered(root, version, add: true) == Helper.Failed)
+            Console.Error.WriteLine($"larva versions: larva {version} is installed, but Settings > Apps does not list it (uninstall.exe --add-version {version} adds it)");
         if (!Versions.IsStable(version))
             Console.WriteLine($"It is a pre-release: `larva +{version} …` or `PROJ larva: {version}` uses it (`larva versions default {version}` for everything).");
         return 0;
@@ -290,21 +300,29 @@ internal static class Commands
     private static int Remove(string root, string version)
     {
         version = Versions.Normal(version);
-        string target = Versions.Of(root, version);
-        if (!Directory.Exists(target))
+        if (!Versions.IsVersion(version) || !Versions.Installed(root).Contains(version))
         {
-            Console.Error.WriteLine($"larva versions: {version} is not installed");
+            Console.Error.WriteLine($"larva versions: {version} is not installed (larva versions lists them)");
             return 1;
         }
+        string target = Versions.Of(root, version);
         if (string.Equals(Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
         {
             Console.Error.WriteLine($"larva versions: this larva runs from {target}");
             return 1;
         }
-        // On Windows the setup's uninstaller takes it back (its files, its entry in Settings > Apps, the file types).
-        if (!Registered(root, version, add: false))
-            Directory.Delete(target, recursive: true);
-        if (Directory.Exists(target))
+        // On Windows the setup's uninstaller takes it back (its files, its entry in Settings > Apps, the file types); when
+        // it refuses (the version is in use), nothing is deleted here either. Without one, the folder is larva's own.
+        switch (Registered(root, version, add: false))
+        {
+            case Helper.None:
+                Directory.Delete(target, recursive: true);
+                break;
+            case Helper.Failed:
+                Console.Error.WriteLine($"larva versions: larva {version} was not removed (close what uses it: an editor's `larva lsp`, a build)");
+                return 1;
+        }
+        if (File.Exists(Path.Combine(target, Versions.Executable)))
         {
             Console.Error.WriteLine($"larva versions: {target} was not removed");
             return 1;
@@ -316,20 +334,22 @@ internal static class Commands
         return 0;
     }
 
+    private enum Helper { None, Done, Failed }
+
     /// <summary>
     /// On Windows, where the setup installed larva (its uninstaller in the root), the version is entered in or taken out of
-    /// Settings > Apps by it; true when the uninstaller did it (on removal: and removed the files).
+    /// Settings > Apps by it (on removal: its files too). None where there is no uninstaller (Linux, macOS, a zip).
     /// </summary>
-    private static bool Registered(string root, string version, bool add)
+    private static Helper Registered(string root, string version, bool add)
     {
         string uninstaller = Path.Combine(root, "uninstall.exe");
         if (!OperatingSystem.IsWindows() || !File.Exists(uninstaller))
-            return false;
+            return Helper.None;
         var start = new ProcessStartInfo(uninstaller) { UseShellExecute = false };
         foreach (string arg in add ? new[] { "--add-version", version } : ["--uninstall", "--silent", "--version", version])
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         process.WaitForExit();
-        return process.ExitCode == 0;
+        return process.ExitCode == 0 ? Helper.Done : Helper.Failed;
     }
 }

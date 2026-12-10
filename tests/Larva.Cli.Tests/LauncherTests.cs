@@ -135,6 +135,11 @@ public sealed class LauncherTests : IDisposable
     [InlineData("chunk PROJ:\n   // larva: 0.1.0\n   name: A\n", null)]
     [InlineData("chunk BUILD:\n   larva: 0.9.0\n", null)]
     [InlineData("chunk PROJ:\n   larvae: 0.9.0\n", null)]
+    [InlineData("chunk PROJ:\n   name: Demo, larva: \"0.9.0-beta.1\"\n", "0.9.0-beta.1")]
+    [InlineData("chunk PROJ: larva: 0.9.0\n", "0.9.0")]
+    [InlineData("chunk PROJ:\n   larva: \"0.9.0-beta.1\" /* the new compiler */\n", "0.9.0-beta.1")]
+    [InlineData("chunk PROJ:\n   /*\n   larva: 0.1.0\n   */\n   name: A\n", null)]
+    [InlineData("chunk PROJ:\n   name: \"a, larva: 0.1.0\"\n", null)]
     public void The_project_file_is_read_for_PROJ_larva(string text, string? version) =>
         Assert.Equal(version, Versions.PinnedIn("queen 1.0;\n" + text));
 

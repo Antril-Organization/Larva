@@ -295,6 +295,9 @@ if [ -f "$prefix/larva" ] && [ -f "$prefix/uninstall.files" ]; then
             fi
         done < "$prefix/uninstall.files"
         mv "$prefix/uninstall.files" "$prefix/versions/$old/uninstall.files"
+        # Its uninstaller knew one installation only: this one knows the versions.
+        cp "$here/install.sh" "$prefix/versions/$old/install.sh"
+        chmod +x "$prefix/versions/$old/install.sh"
     else
         while IFS= read -r file; do
             [ -n "$file" ] && rm -f "$prefix/$file"

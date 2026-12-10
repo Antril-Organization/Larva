@@ -73,16 +73,25 @@ function onPath(exe) {
   return undefined;
 }
 
-/** Where the Larva installer puts larva on this system. */
-function installedLarva(exe) {
+/** The folder the Larva installer puts larva in on this system. */
+function installFolder() {
   switch (process.platform) {
     case 'win32':
-      return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'larva', exe);
+      return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'larva');
     case 'darwin':
-      return path.join(os.homedir(), 'Library', 'Application Support', 'larva', exe);
+      return path.join(os.homedir(), 'Library', 'Application Support', 'larva');
     default:
-      return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'larva', exe);
+      return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'larva');
   }
+}
+
+/**
+ * Where the Larva installer puts the `larva` command: the launcher (bin/, which runs the version the project or the
+ * default asks for), or larva itself in an installation from before versions side by side.
+ */
+function installedLarva(exe) {
+  const folder = installFolder();
+  return firstExisting([path.join(folder, 'bin', exe), path.join(folder, exe)]);
 }
 
 /**

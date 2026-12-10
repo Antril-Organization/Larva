@@ -141,34 +141,96 @@ internal static class Versions
     }
 
     /// <summary>
-    /// The <c>larva:</c> of a project file's <c>chunk PROJ</c> (<c>larva: 0.9.0-beta.1,</c>), or null. Read as text, as
-    /// larva's profile writes it: one entry per line, the chunk until the next <c>chunk</c>, <c>//</c> comments.
+    /// The <c>larva:</c> of a project file's <c>chunk PROJ</c> (<c>larva: "0.9.0-beta.1",</c>), or null. Read as queen
+    /// writes entries: <c>//</c> and <c>/* */</c> comments left out, entries separated by commas or lines, the first ones
+    /// possibly on the chunk's own line (<c>chunk PROJ: larva: 0.9.0</c>), the chunk until the next <c>chunk</c>.
     /// </summary>
     public static string? PinnedIn(string text)
     {
         bool inProj = false;
-        foreach (string raw in text.ReplaceLineEndings("\n").Split('\n'))
+        foreach (string raw in WithoutComments(text).ReplaceLineEndings("\n").Split('\n'))
         {
-            string line = raw;
-            int comment = line.IndexOf("//", StringComparison.Ordinal);
-            if (comment >= 0)
-                line = line[..comment];
-            line = line.Trim();
-            if (line.StartsWith("chunk ", StringComparison.Ordinal) || line.StartsWith("chunk\t", StringComparison.Ordinal))
+            string line = raw.Trim();
+            if (line.StartsWith("chunk", StringComparison.Ordinal) && line.Length > 5 && char.IsWhiteSpace(line[5]))
             {
-                string name = line[6..].Trim().TrimEnd(':').Split([' ', '\t', ':'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+                string header = line[5..].TrimStart();
+                int colon = header.IndexOf(':');
+                string name = (colon < 0 ? header : header[..colon]).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
                 inProj = name == "PROJ";
-                continue;
+                line = colon < 0 ? "" : header[(colon + 1)..];
             }
-            if (!inProj || !line.StartsWith("larva", StringComparison.Ordinal))
+            if (!inProj)
                 continue;
-            string rest = line[5..].TrimStart();
-            if (!rest.StartsWith(':'))
-                continue;
-            string value = rest[1..].Trim().TrimEnd(',').Trim().Trim('"');
-            return value.Length > 0 ? Normal(value) : null;
+            foreach (string entry in Entries(line))
+            {
+                int colon = entry.IndexOf(':');
+                if (colon < 0 || entry[..colon].Trim() != "larva")
+                    continue;
+                string value = entry[(colon + 1)..].Trim().Trim('"').Trim();
+                return value.Length > 0 ? Normal(value) : null;
+            }
         }
         return null;
+    }
+
+    /// <summary>The text without its comments (<c>//</c> to the end of the line, <c>/* … */</c>), quoted text kept as it is.</summary>
+    private static string WithoutComments(string text)
+    {
+        var kept = new System.Text.StringBuilder(text.Length);
+        bool quoted = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (quoted)
+            {
+                kept.Append(c);
+                if (c == '\\' && i + 1 < text.Length)
+                    kept.Append(text[++i]);
+                else if (c == '"')
+                    quoted = false;
+            }
+            else if (c == '"')
+            {
+                quoted = true;
+                kept.Append(c);
+            }
+            else if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+            {
+                while (i < text.Length && text[i] != '\n')
+                    i++;
+                if (i < text.Length)
+                    kept.Append('\n');
+            }
+            else if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            {
+                int close = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                int stop = close < 0 ? text.Length : close + 2;
+                kept.Append('\n', text.AsSpan(i, stop - i).Count('\n')); // lines stay lines
+                kept.Append(' ');
+                i = stop - 1;
+            }
+            else
+                kept.Append(c);
+        }
+        return kept.ToString();
+    }
+
+    /// <summary>A line's entries: separated by commas outside quotes.</summary>
+    private static IEnumerable<string> Entries(string line)
+    {
+        int start = 0;
+        bool quoted = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '"')
+                quoted = !quoted;
+            else if (line[i] == ',' && !quoted)
+            {
+                yield return line[start..i];
+                start = i + 1;
+            }
+        }
+        yield return line[start..];
     }
 
     // ── Which version runs ─────────────────────────────

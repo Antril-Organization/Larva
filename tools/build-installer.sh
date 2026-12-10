@@ -61,23 +61,24 @@ archive="$out/Larva-$version-$rid.tar.gz"
 rm -f "$archive"
 tar -czf "$archive" -C "$out" "Larva-$version-$rid"
 
-# 3. The installer, tried in a home of its own (never the user's): installed next to an older version, larva answering,
+# 3. The installer, tried in a home of its own (never the user's): installed next to an older pre-release (so the one
+#    built runs by default, stable or beta), larva answering,
 #    file types registered, and all of it removed again.
 check=$(mktemp -d)
 run() { HOME="$check/home" XDG_DATA_HOME="$check/home/.local/share" LARVA_CONFIG="$check/defaults.json" "$@"; }
-older="$check/Larva-0.1.0-$rid"
+older="$check/Larva-0.1.0-alpha.1-$rid"
 mkdir -p "$older"
-printf '#!/bin/sh\necho "larva 0.1.0"\n' > "$older/larva"
+printf '#!/bin/sh\necho "larva 0.1.0-alpha.1"\n' > "$older/larva"
 cp "$stage/install.sh" "$older/install.sh"
 chmod +x "$older/larva"
 run sh "$older/install.sh" --prefix "$check/larva" --no-path --no-hive --no-types
 run sh "$stage/install.sh" --prefix "$check/larva" --no-path
 run "$check/home/.local/bin/larva" --version | grep -q "larva $version" || { echo "build-installer.sh: larva did not run $version, the newest" >&2; exit 1; }
-run "$check/home/.local/bin/larva" +0.1.0 --version | grep -q "larva 0.1.0" || { echo "build-installer.sh: larva +0.1.0 did not run 0.1.0" >&2; exit 1; }
+run "$check/home/.local/bin/larva" +0.1.0-alpha.1 --version | grep -q "larva 0.1.0-alpha.1" || { echo "build-installer.sh: larva +0.1.0-alpha.1 did not run 0.1.0-alpha.1" >&2; exit 1; }
 run "$check/home/.local/bin/larva" versions
 run sh "$check/larva/versions/$version/install.sh" --uninstall --prefix "$check/larva"
-[ -x "$check/larva/versions/0.1.0/larva" ] || { echo "build-installer.sh: removing $version took 0.1.0 too" >&2; exit 1; }
-run sh "$check/larva/versions/0.1.0/install.sh" --uninstall --prefix "$check/larva"
+[ -x "$check/larva/versions/0.1.0-alpha.1/larva" ] || { echo "build-installer.sh: removing $version took 0.1.0-alpha.1 too" >&2; exit 1; }
+run sh "$check/larva/versions/0.1.0-alpha.1/install.sh" --uninstall --prefix "$check/larva"
 if [ -e "$check/larva" ] || [ -e "$check/home/.local/bin/larva" ]; then
     echo "build-installer.sh: the uninstaller left larva behind" >&2
     exit 1
