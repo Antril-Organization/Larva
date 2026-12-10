@@ -217,15 +217,17 @@ internal sealed unsafe class Wizard
             text.Append("      •  ").Append(t.ReadyTypes).Append('\n');
         if (!path && !apps && !hive && !types)
             text.Append("      ").Append(t.ReadyNoOptions).Append('\n');
-        // What is there already: the registered installation (an upgrade), or some other larva in that folder.
+        // What is there already: versions side by side (this one again, or others it joins), or an older Larva straight
+        // in the folder (kept as one of the versions), or some other larva there.
+        var installed = Directory.Exists(folder) ? Installer.InstalledVersions(folder) : [];
         bool registered = previousVersion is not null && previousFolder is not null
             && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(previousFolder)), Path.TrimEndingDirectorySeparator(folder), StringComparison.OrdinalIgnoreCase);
-        if (registered)
-        {
-            text.Append('\n').Append(previousVersion == version
-                ? string.Format(t.Reinstall, version)
-                : string.Format(t.Upgrade, previousVersion, version)).Append('\n');
-        }
+        if (installed.Contains(version))
+            text.Append('\n').Append(string.Format(t.Reinstall, version)).Append('\n');
+        else if (installed.Count > 0)
+            text.Append('\n').Append(string.Format(t.SideBySide, string.Join(", ", installed), version)).Append('\n');
+        else if (registered && File.Exists(Path.Combine(folder, "larva.exe")))
+            text.Append('\n').Append(string.Format(previousVersion == version ? t.Reinstall : t.SideBySide, previousVersion, version)).Append('\n');
         else if (File.Exists(Path.Combine(folder, "larva.exe")))
             text.Append('\n').Append(t.Replace).Append('\n');
         var found = needs ??= Installer.Prerequisites();
@@ -372,8 +374,10 @@ internal sealed unsafe class Wizard
     private void StartInstall()
     {
         string folder = FolderText();
-        // larva running from there (an editor's server, a build) holds its files.
-        for (int running; (running = Installer.RunningFrom(folder)) > 0;)
+        // larva running from this version's folder (an editor's server, a build) holds its files; an older Larva straight
+        // in the folder moves into versions\, so none may run from it.
+        string busy = File.Exists(Path.Combine(folder, "larva.exe")) ? folder : Installer.VersionFolder(folder, version);
+        for (int running; (running = Installer.RunningFrom(busy)) > 0;)
         {
             if (testOut is not null || MessageBox(hwnd, string.Format(t.Running, running), Title, MB_RETRYCANCEL | MB_ICONINFORMATION) != IDRETRY)
                 return;

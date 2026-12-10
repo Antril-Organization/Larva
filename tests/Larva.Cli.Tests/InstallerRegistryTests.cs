@@ -339,8 +339,9 @@ public sealed class SetupProgramTests
             Assert.Contains($"Larva {Installer.Version} setup", output);
             Assert.Contains("LarvaSetup.exe [--dir <folder>] [--no-path] [--no-registry] [--no-hive] [--no-types]              the wizard", output);
             Assert.Contains("LarvaSetup.exe --silent [--dir <folder>] [--no-path] [--no-registry] [--no-hive] [--no-types]     no questions", output);
-            Assert.Contains("LarvaSetup.exe --uninstall [--silent] [--dir <folder>] [--no-path] [--no-registry]", output);
+            Assert.Contains("LarvaSetup.exe --uninstall [--silent] [--dir <folder>] [--version <version>] [--no-path] [--no-registry]", output);
             Assert.Contains(@"%LOCALAPPDATA%\Programs\larva (or --dir)", output);
+            Assert.Contains("larva versions", output);
         }
     }
 

@@ -11,6 +11,7 @@
   <Project Path="Larva.X64/Larva.X64.csproj" />
   <Project Path="Larva.Driver/Larva.Driver.csproj" />
   <Project Path="Larva.Cli/Larva.Cli.csproj" />
+  <Project Path="Larva.Launcher/Larva.Launcher.csproj" />
   <Project Path="Larva.Setup/Larva.Setup.csproj" />
   <Project Path="Larva.Build/Larva.Build.csproj" />
   <Project Path="Larva.Bindings/Larva.Bindings.csproj" />

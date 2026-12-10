@@ -2,13 +2,16 @@
 # Larva's installer for Linux and macOS, for the current user (no root):
 #
 #   ./install.sh [--prefix <folder>] [--no-path] [--no-hive] [--no-types]
-#   ./install.sh --uninstall [--prefix <folder>]
+#   ./install.sh --uninstall [--prefix <folder>] [--version <version>]
 #
-# Copies larva into <folder> (Linux: ~/.local/share/larva, macOS: ~/Library/Application Support/larva), puts a `larva`
-# command in ~/.local/bin (and that folder on the PATH of new shells unless --no-path), makes
+# Copies larva into <folder>/versions/<version> (<folder>: on Linux ~/.local/share/larva, on macOS ~/Library/Application
+# Support/larva), next to the versions already there, and puts a `larva` command in ~/.local/bin (and that folder on the
+# PATH of new shells unless --no-path). It runs the newest stable version installed, unless `larva +<version>`, a
+# project's `PROJ larva:` or `larva versions default` asks for another; `larva versions` lists them. It also makes
 # https://www.antril.org/hive-api larva's default package registry (not with --no-hive), and shows larva's files
 # (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .qbin, .hive and each language's source files) with their icons (not with --no-types).
-# The copy in <folder> (install.sh --uninstall) takes all of it back, and nothing else.
+# A version's copy (<folder>/versions/<version>/install.sh --uninstall) takes that version back; the last one takes
+# all of it, and nothing else.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -21,25 +24,29 @@ esac
 bin="$HOME/.local/bin"
 mark="# added by Larva install.sh"
 registry="https://www.antril.org/hive-api"
-uninstall=no path=yes hive=yes types=yes
+uninstall=no path=yes hive=yes types=yes only=
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --prefix) prefix=$2; shift ;;
+        --version) only=${2#v}; shift ;;
         --no-path) path=no ;;
         --no-hive) hive=no ;;
         --no-types) types=no ;;
         --uninstall) uninstall=yes ;;
-        -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option \`$1\` (--help lists them)" >&2; exit 2 ;;
     esac
     shift
 done
 
-# The number in what `larva --version` prints (`larva 0.8.0`): 0.8.0.
+# The version in what `larva --version` prints (`larva 0.8.0`, `larva 0.9.0-beta.1`): 0.8.0, 0.9.0-beta.1.
 version_number() {
-    sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -n 1
+    sed -n 's/^[^0-9]*\([0-9][0-9A-Za-z.-]*\).*/\1/p' | head -n 1
 }
+
+# The folder of the version whose files are read (icons, language packs): the one being installed.
+home=$prefix
 
 # ── File types ─────────────────────────────────────
 
@@ -65,15 +72,15 @@ print(" ".join(str(v) for v in value) if isinstance(value, list) else value)' "$
 # language pack; one per line, tab-separated. Language packs add their source files (their manifest's extensions).
 file_types() {
     printf '%s\t%s\t%s\t%s\n' \
-        lva library "Larva library" "$prefix/icons/file-lva" \
-        lvo object "Larva object file" "$prefix/icons/file-lvo" \
-        lvm module "Larva module" "$prefix/icons/file-lvm" \
-        bind binding "Larva binding description" "$prefix/icons/file-bind" \
-        queen project "Queen file" "$prefix/icons/file-queen" \
-        tqueen profile "Queen profile template" "$prefix/icons/file-tqueen" \
-        qbin queen-binary "Binary queen file" "$prefix/icons/file-qbin" \
-        hive package "Hive package" "$prefix/icons/file-hive"
-    for manifest in "$prefix"/languages/*/language.json; do
+        lva library "Larva library" "$home/icons/file-lva" \
+        lvo object "Larva object file" "$home/icons/file-lvo" \
+        lvm module "Larva module" "$home/icons/file-lvm" \
+        bind binding "Larva binding description" "$home/icons/file-bind" \
+        queen project "Queen file" "$home/icons/file-queen" \
+        tqueen profile "Queen profile template" "$home/icons/file-tqueen" \
+        qbin queen-binary "Binary queen file" "$home/icons/file-qbin" \
+        hive package "Hive package" "$home/icons/file-hive"
+    for manifest in "$home"/languages/*/language.json; do
         [ -f "$manifest" ] || continue
         pack=$(dirname "$manifest")
         id=$(manifest_value "$manifest" id)
@@ -83,7 +90,7 @@ file_types() {
         [ -n "$id" ] || id=$(basename "$pack" | tr 'A-Z' 'a-z')
         [ -n "$name" ] || name=$(basename "$pack")
         for extension in $(manifest_value "$manifest" extensions); do
-            printf '%s\t%s\t%s\t%s\n' "${extension#.}" "source-$id" "$name source file" "${icon:-$prefix/icons/file-lva}"
+            printf '%s\t%s\t%s\t%s\n' "${extension#.}" "source-$id" "$name source file" "${icon:-$home/icons/file-lva}"
         done
     done
 }
@@ -125,9 +132,9 @@ lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 # macOS: an application bundle that declares the types (Uniform Type Identifiers) and their icons, registered with
 # Launch Services; it opens nothing (its handler rank is None), it only names and draws larva's files.
 mac_types() {
-    bundle_version=$("$prefix/larva" --version 2>/dev/null | version_number)
+    bundle_version=$("$home/larva" --version 2>/dev/null | version_number)
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp "$prefix/icons/larva-app.icns" "$app/Contents/Resources/Larva.icns"
+    cp "$home/icons/larva-app.icns" "$app/Contents/Resources/Larva.icns"
     printf '#!/bin/sh\nexit 0\n' > "$app/Contents/MacOS/larva-files"
     chmod +x "$app/Contents/MacOS/larva-files"
     types="" documents=""
@@ -204,24 +211,59 @@ remove_path() {
 
 # ── Uninstall ──────────────────────────────────────
 
-if [ "$uninstall" = yes ]; then
-    if [ ! -f "$prefix/larva" ]; then
-        echo "install.sh: no larva in $prefix" >&2
-        exit 1
-    fi
-    remove_linux_types_or_mac() { if [ "$system" = Darwin ]; then remove_mac_types; else remove_linux_types; fi; }
-    remove_linux_types_or_mac
-    remove_path
-    if [ -f "$bin/larva" ] && grep -q "$mark" "$bin/larva"; then rm -f "$bin/larva"; fi
-    # Only the files the installation put there (its list); anything else in the folder stays, and the folder then too.
-    if [ -f "$prefix/uninstall.files" ]; then
+# The versions installed in <folder>/versions, one per line.
+installed_versions() {
+    for folder in "$prefix"/versions/*/; do
+        [ -f "$folder/larva" ] && basename "$folder"
+    done
+    return 0
+}
+
+# One version's files taken back: the ones its install put there (its list); anything else in its folder stays.
+remove_version() {
+    folder="$prefix/versions/$1"
+    if [ -f "$folder/uninstall.files" ]; then
         while IFS= read -r file; do
-            [ -n "$file" ] && rm -f "$prefix/$file"
-        done < "$prefix/uninstall.files"
-        rm -f "$prefix/uninstall.files"
-        find "$prefix" -depth -type d -empty -exec rmdir {} \; 2> /dev/null || true
+            [ -n "$file" ] && rm -f "$folder/$file"
+        done < "$folder/uninstall.files"
+        rm -f "$folder/uninstall.files"
+        find "$folder" -depth -type d -empty -exec rmdir {} \; 2> /dev/null || true
+    else
+        rm -rf "$folder" # `larva versions install` put it there whole
     fi
-    echo "Larva was removed."
+    if [ -f "$prefix/default" ] && [ "$(cat "$prefix/default")" = "$1" ]; then rm -f "$prefix/default"; fi
+}
+
+remove_types() { if [ "$system" = Darwin ]; then remove_mac_types; else remove_linux_types; fi; }
+
+if [ "$uninstall" = yes ]; then
+    # The version named; else this copy's own (versions/<version>/install.sh); else all of them.
+    if [ -z "$only" ]; then
+        case "$here" in "$(cd "$prefix" 2> /dev/null && pwd)"/versions/*) only=$(basename "$here") ;; esac
+    fi
+    if [ -n "$only" ]; then
+        if [ ! -f "$prefix/versions/$only/larva" ]; then
+            echo "install.sh: no larva $only in $prefix" >&2
+            exit 1
+        fi
+        remove_version "$only"
+        echo "Larva $only was removed."
+    else
+        if [ -z "$(installed_versions)" ]; then
+            echo "install.sh: no larva in $prefix" >&2
+            exit 1
+        fi
+        for version in $(installed_versions); do remove_version "$version"; done
+    fi
+    if [ -z "$(installed_versions)" ]; then
+        # The last version: larva itself goes.
+        remove_types
+        remove_path
+        if [ -f "$bin/larva" ] && grep -q "$mark" "$bin/larva"; then rm -f "$bin/larva"; fi
+        rm -f "$prefix/bin/larva" "$prefix/default"
+        rmdir "$prefix/bin" "$prefix/versions" "$prefix" 2> /dev/null || true
+        echo "Larva was removed."
+    fi
     exit 0
 fi
 
@@ -232,28 +274,71 @@ if [ ! -f "$here/larva" ]; then
     exit 1
 fi
 version=$("$here/larva" --version 2>/dev/null | version_number)
-echo "Larva ${version:-?} into $prefix"
-mkdir -p "$prefix" "$bin"
-# Every file of the archive (this script too: in <folder> it is the uninstaller), and the list of them.
-(cd "$here" && find . -type f ! -name uninstall.files | sed 's|^\./||') > "$prefix/uninstall.files.new"
-if [ "$here" != "$(cd "$prefix" && pwd)" ]; then
-    while IFS= read -r file; do
-        mkdir -p "$(dirname "$prefix/$file")"
-        cp -p "$here/$file" "$prefix/$file"
-    done < "$prefix/uninstall.files.new"
+if [ -z "$version" ]; then
+    echo "install.sh: $here/larva does not say its version (larva --version)" >&2
+    exit 1
 fi
-mv "$prefix/uninstall.files.new" "$prefix/uninstall.files"
-chmod +x "$prefix/larva" "$prefix/install.sh"
+home="$prefix/versions/$version"
+echo "Larva $version into $home"
+mkdir -p "$prefix" "$bin"
+
+# An older Larva installed straight into <folder> becomes one of the versions: its files (its list) moved into
+# versions/<its version>; one that does not say its version is removed.
+if [ -f "$prefix/larva" ] && [ -f "$prefix/uninstall.files" ]; then
+    old=$("$prefix/larva" --version 2>/dev/null | version_number || true)
+    if [ -n "$old" ] && [ ! -d "$prefix/versions/$old" ]; then
+        echo "Larva $old, installed in $prefix, is kept as $prefix/versions/$old"
+        while IFS= read -r file; do
+            if [ -n "$file" ] && [ "$file" != uninstall.files ] && [ -f "$prefix/$file" ]; then
+                mkdir -p "$(dirname "$prefix/versions/$old/$file")"
+                mv "$prefix/$file" "$prefix/versions/$old/$file"
+            fi
+        done < "$prefix/uninstall.files"
+        mv "$prefix/uninstall.files" "$prefix/versions/$old/uninstall.files"
+    else
+        while IFS= read -r file; do
+            [ -n "$file" ] && rm -f "$prefix/$file"
+        done < "$prefix/uninstall.files"
+        rm -f "$prefix/uninstall.files"
+    fi
+    for folder in "$prefix"/*/; do
+        case "$folder" in "$prefix/versions/"|"$prefix/bin/") ;; *) find "$folder" -depth -type d -empty -exec rmdir {} \; 2> /dev/null || true ;; esac
+    done
+fi
+
+# Every file of the archive (this script too: in versions/<version> it is that version's uninstaller), and the list.
+mkdir -p "$home"
+(cd "$here" && find . -type f ! -name uninstall.files | sed 's|^\./||') > "$home/uninstall.files.new"
+if [ "$here" != "$(cd "$home" && pwd)" ]; then
+    while IFS= read -r file; do
+        mkdir -p "$(dirname "$home/$file")"
+        cp -p "$here/$file" "$home/$file"
+    done < "$home/uninstall.files.new"
+fi
+mv "$home/uninstall.files.new" "$home/uninstall.files"
+chmod +x "$home/larva" "$home/install.sh"
 if [ "$system" = Darwin ]; then
     # Downloaded files are quarantined: larva's own (its folder only) are let run.
     xattr -dr com.apple.quarantine "$prefix" 2> /dev/null || true
 fi
 
-# The `larva` command: a launcher (larva finds its libraries next to itself, not next to a link).
-if [ -f "$bin/larva" ] && ! grep -q "$mark" "$bin/larva"; then
-    echo "install.sh: $bin/larva is not Larva's: left as it is (larva is $prefix/larva)" >&2
+# The launcher, <folder>/bin/larva: it runs the version asked for (each launcher knows every layout so far: the one just
+# installed is used). Replaced by a new file, not written over: one running (an editor's `larva lsp`) keeps its own.
+if [ -f "$home/larva-launcher" ]; then
+    mkdir -p "$prefix/bin"
+    cp -p "$home/larva-launcher" "$prefix/bin/larva.new"
+    chmod +x "$prefix/bin/larva.new"
+    mv -f "$prefix/bin/larva.new" "$prefix/bin/larva"
+    launcher="$prefix/bin/larva"
 else
-    printf '#!/bin/sh\n%s launcher (install.sh --uninstall removes it)\nexec "%s/larva" "$@"\n' "$mark" "$prefix" > "$bin/larva"
+    launcher="$home/larva" # a build without one: this version only
+fi
+
+# The `larva` command: a script that runs the launcher (larva finds its libraries next to itself, not next to a link).
+if [ -f "$bin/larva" ] && ! grep -q "$mark" "$bin/larva"; then
+    echo "install.sh: $bin/larva is not Larva's: left as it is (larva is $launcher)" >&2
+else
+    printf '#!/bin/sh\n%s launcher (install.sh --uninstall removes it)\nexec "%s" "$@"\n' "$mark" "$launcher" > "$bin/larva"
     chmod +x "$bin/larva"
 fi
 
@@ -271,11 +356,11 @@ if [ "$path" = yes ]; then
 fi
 
 if [ "$hive" = yes ]; then
-    current=$("$prefix/larva" config hive.provider 2>/dev/null || echo "-")
+    current=$("$home/larva" config hive.provider 2>/dev/null || echo "-")
     case "$current" in
         *www.antril.org/hive-api*) ;;
-        -|"") "$prefix/larva" config hive.provider "$registry" > /dev/null ;;
-        *) "$prefix/larva" config hive.provider "$registry,$current" > /dev/null ;;
+        -|"") "$home/larva" config hive.provider "$registry" > /dev/null ;;
+        *) "$home/larva" config hive.provider "$registry,$current" > /dev/null ;;
     esac
 fi
 
@@ -293,4 +378,8 @@ if command -v clang > /dev/null 2>&1; then
 else
     echo "  --   clang not found: larva bind reads headers without preprocessing"
 fi
-echo "Installed: $("$bin/larva" --version 2>/dev/null || echo "larva ${version:-?}")"
+if [ "$launcher" = "$home/larva" ]; then answer=$("$launcher" --version 2>/dev/null || true); else answer=$("$launcher" "+$version" --version 2>/dev/null || true); fi
+echo "Installed: ${answer:-larva $version}"
+if [ -x "$prefix/bin/larva" ] && [ "$(installed_versions | wc -l)" -gt 1 ]; then
+    echo "Installed side by side: $(installed_versions | tr '\n' ' ')(larva versions lists them; larva runs the newest stable one unless a project or \`larva +<version>\` asks for another)"
+fi

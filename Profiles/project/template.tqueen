@@ -22,6 +22,8 @@ chunk PROJ required:
    author: TEXT  example "My Organization"
    /// What it is (no commas: a comma ends the entry).
    description: TEXT
+   /// The version of larva the project is built with: the `larva` command runs that one here (`larva versions` lists the versions installed, `larva versions install <version>` adds one). A pre-release is written in quotes: "0.9.0-beta.1".
+   larva: VERSION | REGEX("^v?[0-9]+([.][0-9]+)+(-[0-9A-Za-z.-]+)?$")  example "v0.9.0"
 
 /// How the project is compiled: back end, memory management and the language features it allows.
 chunk BUILD:

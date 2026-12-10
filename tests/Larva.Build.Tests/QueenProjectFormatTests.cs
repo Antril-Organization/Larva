@@ -76,6 +76,16 @@ public sealed class QueenProjectFormatTests : IDisposable
     }
 
     [Fact]
+    public void PROJ_names_the_larva_it_is_built_with()
+    {
+        // The `larva` command reads it (it runs that version in the project); larva itself only accepts it.
+        Loaded("Stable", "chunk PROJ:\n   larva: v0.9.0\n");
+        Loaded("Plain", "chunk PROJ:\n   larva: 0.9.0\n");
+        Loaded("Beta", "chunk PROJ:\n   larva: \"0.9.0-beta.1\"\n");
+        Assert.NotEmpty(Rejected("Soon", "chunk PROJ:\n   larva: soon\n"));
+    }
+
+    [Fact]
     public void A_project_says_nothing_more_than_it_must()
     {
         var project = Loaded("Plain", "chunk PROJ:\n");
@@ -201,7 +211,7 @@ public sealed class QueenProjectFormatTests : IDisposable
         Assert.Equal(["QN121", "QN121", "QN121", "QN121"], diagnostics.Select(d => d.Code));
         Assert.All(diagnostics, d => Assert.False(d.IsError));
         Assert.Equal((3, 12), (diagnostics[0].Line, diagnostics[0].Column));
-        Assert.StartsWith("`colour` is not a PROJ key (name, type, command, version, author, description)", diagnostics[0].Message, StringComparison.Ordinal);
+        Assert.StartsWith("`colour` is not a PROJ key (name, type, command, version, author, description, larva)", diagnostics[0].Message, StringComparison.Ordinal);
         Assert.Empty(project!.Tools);
     }
 
