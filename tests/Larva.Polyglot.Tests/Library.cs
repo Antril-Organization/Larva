@@ -181,6 +181,13 @@ internal sealed class Library
         var (model, _, api) = Generate();
         return CSharpEmitter.Write(model, api, "acme", "1.0");
     }
+
+    /// <summary>The JavaScript face of the library (the module, its declarations, what it leaves out).</summary>
+    public (string Module, string Declarations, IReadOnlyList<string> Skipped) JavaScript()
+    {
+        var (model, _, api) = Generate();
+        return JsEmitter.Write(model, api, "acme.runtime.js", "1.0");
+    }
 }
 
 /// <summary>Members as the tests write them.</summary>
