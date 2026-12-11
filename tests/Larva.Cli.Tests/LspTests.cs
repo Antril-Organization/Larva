@@ -103,6 +103,96 @@ public sealed class LspTests
     }
 
     /// <summary>
+    /// A Weave page in the editor: what is wrong in its code is said where it is in the page; in braces it is completed,
+    /// hovered and followed as its language's code (with the class it joins and the components beside it); its markup
+    /// has none of that; and the class's own file is not told what is wrong in the page.
+    /// </summary>
+    [Fact]
+    public void Weave_pages_are_checked_and_completed_in_their_code()
+    {
+        var world = new LanguageWorld("lsp-weave");
+        if (!WebComponentsTests.PackWritesViews())
+            return;
+        world.Approve("0.8.0");
+        world.Larva.Ok("languages", "install", "antril", "--provider", world.Registry);
+        string app = Path.Combine(world.Root, "app");
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "project.queen"), "queen 1.0;\nchunk PROJ:\n   name: Shop\nchunk BUILD:\n   output: out/Shop.exe\n   borrowcheck: off\n");
+        string code = Path.Combine(app, "Shop.ant");
+        File.WriteAllText(code, """
+            import System;
+            import System.Web.Components;
+
+            into namespace Store
+            {
+            	public class Shop
+            	{
+            		public:
+            			i32 Count = 0;
+            			/// What the cart costs.
+            			Total() : i32 { return Count * 10; }
+            	}
+
+            	Main() { App.Mount(new Shop(), "#app"); }
+            }
+            """);
+        File.WriteAllText(Path.Combine(app, "Badge.weave"), "@namespace Store\n@code { public: i32 Value = 0; }\n<b>{Value}</b>\n");
+        string page = Path.Combine(app, "Shop.weave");
+        string text = "@namespace Store\n<h1>Shop</h1>\n<p>{Tot}</p>\n<Badge Value={Count} />\n<p>{Missing}</p>\n";
+        File.WriteAllText(page, text);
+
+        using var server = new Server(world.Larva);
+        server.Request("initialize", new JsonObject { ["processId"] = null, ["rootUri"] = Uri(app), ["capabilities"] = new JsonObject() });
+        server.Notify("initialized", new JsonObject());
+        server.Notify("textDocument/didOpen", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(page), ["languageId"] = "weave", ["version"] = 0, ["text"] = text },
+        });
+        var diagnostics = server.Diagnostics(Uri(page)) ?? [];
+        string said = string.Join("\n", diagnostics.Select(d => $"{d!["range"]!["start"]!["line"]}:{d["range"]!["start"]!["character"]} {d["code"]} {d["message"]}"));
+        Assert.Contains("4:4 AN", said);   // {Missing}, line 5 of the page
+        Assert.Contains("2:4 AN", said);   // {Tot} is not a name either, until it is completed
+        Assert.Equal(2, diagnostics.Count);
+
+        JsonNode? At(string method, int line, int character) => server.Request(method, new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(page) },
+            ["position"] = new JsonObject { ["line"] = line, ["character"] = character },
+        });
+        var items = (At("textDocument/completion", 2, 7) as JsonObject)?["items"] as JsonArray ?? [];
+        var total = items.FirstOrDefault(i => (string?)i!["label"] == "Total");
+        Assert.True(total is not null, "Total is offered: " + string.Join(", ", items.Select(i => (string?)i!["label"]).Take(40)) + "\n" + server.Log);
+        // What it replaces is the word typed, in the page.
+        Assert.Equal(2, (int)total!["textEdit"]!["range"]!["start"]!["line"]!);
+        Assert.Equal(4, (int)total["textEdit"]!["range"]!["start"]!["character"]!);
+        Assert.Equal(7, (int)total["textEdit"]!["range"]!["end"]!["character"]!);
+        // A component's property is its class's member, from the other page.
+        Assert.Contains("Count", ((At("textDocument/completion", 3, 17) as JsonObject)?["items"] as JsonArray ?? []).Select(i => (string?)i!["label"]));
+        // The markup is not code.
+        Assert.Empty(((At("textDocument/completion", 1, 5) as JsonObject)?["items"] as JsonArray ?? []));
+
+        server.Notify("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(page), ["version"] = 1 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = text.Replace("{Tot}", "{Total()}") }),
+        });
+        Assert.Contains("What the cart costs", At("textDocument/hover", 2, 6)?["contents"]?["value"]?.GetValue<string>() ?? "");
+        var definition = At("textDocument/definition", 2, 6);
+        var target = definition as JsonObject ?? (definition as JsonArray)?.FirstOrDefault() as JsonObject;
+        Assert.EndsWith("Shop.ant", target?["uri"]?.GetValue<string>() ?? "");
+        Assert.Equal(10, (int)target!["range"]!["start"]!["line"]!);
+
+        // The class's file: what is wrong in the page is not said here.
+        server.Notify("textDocument/didOpen", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(code), ["languageId"] = "antril", ["version"] = 0, ["text"] = File.ReadAllText(code) },
+        });
+        Assert.Empty(server.Diagnostics(Uri(code)) ?? []);
+        server.Request("shutdown", null);
+        server.Notify("exit", null);
+    }
+
+    /// <summary>
     /// Queen files in the editor, by their profile: a project file named otherwise is QN140; `project.queen` is checked
     /// and completed from the `project` profile; a profile's `.tqueen` reports its own problems (TQ…).
     /// </summary>

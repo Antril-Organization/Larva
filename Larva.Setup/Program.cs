@@ -50,7 +50,7 @@ internal static class Program
                         newest stable one unless `larva +<version>`, a project's `PROJ larva:` or `larva versions default`
                         asks for another), puts its bin folder on the user's PATH (not with --no-path), registers it in Settings > Apps (not with --no-registry) and
                         makes https://www.antril.org/hive-api larva's default package registry (not with --no-hive) and
-                        shows larva's files (.lva, .lvo, .queen, .tqueen, .qbin, .hive, source files) with their icons (not with --no-types).
+                        shows larva's files (.lva, .lvo, .queen, .tqueen, .qbin, .hive, .weave, source files) with their icons (not with --no-types).
                         """);
                     return 0;
                 default:

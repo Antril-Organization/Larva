@@ -1,0 +1,760 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace Larva.Views
+{
+    /// <summary>A problem in a view: its code (WV....), what is wrong and where (an offset in the file).</summary>
+    public sealed record ViewDiagnostic(string Code, string Message, int Offset);
+
+    /// <summary>
+    /// A .weave file read: its directives, its markup as a template (JSON, what System.Web.Components draws) and its code
+    /// as fragments numbered in the template (each with its kind, its text and where it is, and the <c>@each</c> loops
+    /// around it), for the language's pack to write as a class's members.
+    /// </summary>
+    public sealed class ViewDocument
+    {
+        public required string Path { get; init; }
+        public required string Text { get; init; }
+        public required string ClassName { get; init; }
+        public string? Language { get; internal set; }
+        public string? Namespace { get; internal set; }
+        public (string Name, int Start)? Inherits { get; internal set; }
+        public List<(string Name, int Start)> Imports { get; } = [];
+        public List<(string Text, int Start)> Prelude { get; } = [];
+        public List<(string Text, int Start)> Code { get; } = [];
+        public JsonArray Template { get; internal set; } = [];
+        public JsonArray Fragments { get; } = [];
+        public List<ViewDiagnostic> Diagnostics { get; } = [];
+
+        public bool HasErrors => Diagnostics.Count > 0;
+
+        /// <summary>1-based line and column of <paramref name="offset"/>.</summary>
+        public (int Line, int Column) LineColumn(int offset)
+        {
+            int line = 1, column = 1;
+            for (int i = 0; i < offset && i < Text.Length; i++)
+            {
+                if (Text[i] == '\n')
+                {
+                    line++;
+                    column = 1;
+                }
+                else
+                    column++;
+            }
+            return (line, column);
+        }
+
+        /// <summary>Each diagnostic as larva prints it: <c>path(line,column): error WV0001: message</c>.</summary>
+        public IEnumerable<string> Messages() => Diagnostics.Select(d =>
+        {
+            var (line, column) = LineColumn(d.Offset);
+            return $"{Path}({line},{column}): error {d.Code}: {d.Message}";
+        });
+
+        /// <summary>What the pack is given for this view (in <c>compile</c>'s <c>views</c>).</summary>
+        public JsonObject Request()
+        {
+            var request = new JsonObject
+            {
+                ["path"] = System.IO.Path.GetFullPath(Path),
+                ["text"] = Text,
+                ["class"] = ClassName,
+                ["imports"] = new JsonArray([.. Imports.Select(i => (JsonNode)new JsonObject { ["name"] = i.Name, ["start"] = i.Start })]),
+                ["prelude"] = new JsonArray([.. Prelude.Select(p => (JsonNode)new JsonObject { ["text"] = p.Text, ["start"] = p.Start })]),
+                ["code"] = new JsonArray([.. Code.Select(c => (JsonNode)new JsonObject { ["text"] = c.Text, ["start"] = c.Start })]),
+                ["template"] = Template.ToJsonString(),
+                ["fragments"] = Fragments.DeepClone(),
+            };
+            if (Namespace is not null)
+                request["namespace"] = Namespace;
+            if (Inherits is { } inherits)
+                request["base"] = new JsonObject { ["name"] = inherits.Name, ["start"] = inherits.Start };
+            return request;
+        }
+    }
+
+    /// <summary>
+    /// Reads a .weave file. Markup is HTML; <c>{code}</c> in text and attributes is the language's (its strings and comments
+    /// skipped: <see cref="ViewSyntax"/>); <c>@if</c>, <c>@each</c>, <c>@html</c> and the file's directives (<c>@language</c>,
+    /// <c>@namespace</c>, <c>@inherits</c>, <c>@using</c>, <c>@code</c>, <c>@prelude</c>, <c>@style</c>) are the view's own.
+    /// A tag with a capital letter is a component.
+    /// </summary>
+    public sealed class ViewParser
+    {
+        private static readonly HashSet<string> VoidElements = new(StringComparer.OrdinalIgnoreCase)
+            { "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr" };
+
+        private static readonly HashSet<string> FileDirectives = ["language", "namespace", "inherits", "using", "code", "prelude", "style", "page"];
+
+        private readonly string text;
+        private readonly ViewSyntax syntax;
+        private readonly ViewDocument document;
+        private readonly List<JsonObject> scopes = [];
+        private int pos;
+
+        private ViewParser(string text, string path, ViewSyntax syntax)
+        {
+            this.text = text;
+            this.syntax = syntax;
+            document = new ViewDocument { Path = path, Text = text, ClassName = System.IO.Path.GetFileNameWithoutExtension(path) };
+        }
+
+        public static ViewDocument Parse(string text, string path, ViewSyntax? syntax = null)
+        {
+            var parser = new ViewParser(text, path, syntax ?? ViewSyntax.C);
+            if (!IsName(parser.document.ClassName))
+                parser.Error("WV0010", $"a view's file name is its class's name: `{parser.document.ClassName}` is not a name (letters, digits, _)", 0);
+            parser.document.Template = parser.Nodes(null, top: true);
+            return parser.document;
+        }
+
+        private static bool IsName(string name) =>
+            name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_') && name.All(c => char.IsLetterOrDigit(c) || c == '_');
+
+        private void Error(string code, string message, int at) => document.Diagnostics.Add(new ViewDiagnostic(code, message, at));
+
+        private bool At(string s) => string.CompareOrdinal(text, pos, s, 0, s.Length) == 0;
+
+        private char Current => pos < text.Length ? text[pos] : '\0';
+
+        private void SkipSpace()
+        {
+            while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+                pos++;
+        }
+
+        private string Word()
+        {
+            int start = pos;
+            while (pos < text.Length && (char.IsLetterOrDigit(text[pos]) || text[pos] == '_'))
+                pos++;
+            return text[start..pos];
+        }
+
+        // ── Code in braces ─────────────────────────────
+
+        /// <summary>
+        /// The <c>}</c> that closes the <c>{</c> at <paramref name="open"/> (brackets balanced; strings and comments skipped),
+        /// or -1.
+        /// </summary>
+        private int Closing(int open)
+        {
+            var expected = new Stack<char>();
+            for (int i = open; i < text.Length; i++)
+            {
+                if (syntax.LineComment is { } line && string.CompareOrdinal(text, i, line, 0, line.Length) == 0)
+                {
+                    int end = text.IndexOf('\n', i);
+                    if (end < 0)
+                        return -1;
+                    i = end;
+                    continue;
+                }
+                if (syntax.BlockComment is var (blockOpen, blockClose) && string.CompareOrdinal(text, i, blockOpen, 0, blockOpen.Length) == 0)
+                {
+                    int end = text.IndexOf(blockClose, i + blockOpen.Length, StringComparison.Ordinal);
+                    if (end < 0)
+                        return -1;
+                    i = end + blockClose.Length - 1;
+                    continue;
+                }
+                if (syntax.Quotes.FirstOrDefault(q => string.CompareOrdinal(text, i, q, 0, q.Length) == 0) is { } quote)
+                {
+                    int j = i + quote.Length;
+                    while (j < text.Length && string.CompareOrdinal(text, j, quote, 0, quote.Length) != 0)
+                        j += syntax.Escape is { } escape && text[j] == escape ? 2 : 1;
+                    if (j >= text.Length)
+                        return -1;
+                    i = j + quote.Length - 1;
+                    continue;
+                }
+                char c = text[i];
+                if (c is '{' or '(' or '[')
+                    expected.Push(c == '{' ? '}' : c == '(' ? ')' : ']');
+                else if (c is '}' or ')' or ']')
+                {
+                    if (expected.Count == 0 || expected.Pop() != c)
+                        return -1;
+                    if (expected.Count == 0)
+                        return i;
+                }
+            }
+            return -1;
+        }
+
+        /// <summary>The code in the braces at <see cref="pos"/> (after them when done): its text and where it starts.</summary>
+        private (string Text, int Start)? Braced(string what)
+        {
+            if (Current != '{')
+            {
+                Error("WV0002", $"{what} is in braces: `{{...}}`", pos);
+                return null;
+            }
+            int close = Closing(pos);
+            if (close < 0)
+            {
+                Error("WV0001", $"this `{{` is not closed (or its brackets, strings or comments are not)", pos);
+                pos = text.Length;
+                return null;
+            }
+            var result = (text[(pos + 1)..close], pos + 1);
+            pos = close + 1;
+            return result;
+        }
+
+        // ── Fragments ──────────────────────────────────
+
+        private int Fragment(string kind, string code, int start, Action<JsonObject>? more = null)
+        {
+            int id = document.Fragments.Count;
+            var fragment = new JsonObject { ["id"] = id, ["kind"] = kind, ["text"] = code, ["start"] = start };
+            if (scopes.Count > 0)
+                fragment["scopes"] = new JsonArray([.. scopes.Select(s => (JsonNode)s.DeepClone())]);
+            more?.Invoke(fragment);
+            document.Fragments.Add((JsonNode)fragment);
+            return id;
+        }
+
+        // ── Markup ─────────────────────────────────────
+
+        /// <summary>
+        /// Nodes up to <paramref name="closingTag"/>'s end tag (its name), the <c>}</c> of a block (<c>"}"</c>), or the end
+        /// of the file (null).
+        /// </summary>
+        private JsonArray Nodes(string? closingTag, bool top = false)
+        {
+            var nodes = new JsonArray();
+            var pending = new StringBuilder();
+            void Flush()
+            {
+                string written = pending.ToString();
+                pending.Clear();
+                // Space between lines of markup is layout, not text.
+                if (written.Length > 0 && !(string.IsNullOrWhiteSpace(written) && written.Contains('\n')))
+                    nodes.Add((JsonNode)new JsonObject { ["t"] = "text", ["v"] = written });
+            }
+            while (pos < text.Length)
+            {
+                if (At("{{") || At("}}") || At("@@"))
+                {
+                    pending.Append(text[pos]);
+                    pos += 2;
+                    continue;
+                }
+                char c = Current;
+                if (c == '}')
+                {
+                    if (closingTag == "}")
+                        break;
+                    Error("WV0005", "this `}` closes nothing (a `}` in text is written `}}`)", pos);
+                    pos++;
+                    continue;
+                }
+                if (c == '{')
+                {
+                    Flush();
+                    if (Braced("a value") is var (code, start))
+                        nodes.Add((JsonNode)new JsonObject { ["t"] = "expr", ["f"] = Fragment("expression", code, start) });
+                    continue;
+                }
+                if (At("<!--"))
+                {
+                    Flush();
+                    int end = text.IndexOf("-->", pos + 4, StringComparison.Ordinal);
+                    pos = end < 0 ? text.Length : end + 3;
+                    continue;
+                }
+                if (At("</"))
+                {
+                    Flush();
+                    int start = pos;
+                    pos += 2;
+                    string name = TagName();
+                    SkipSpace();
+                    if (Current == '>')
+                        pos++;
+                    if (closingTag is not null && closingTag != "}" && name.Equals(closingTag, StringComparison.OrdinalIgnoreCase))
+                        return nodes;
+                    Error("WV0003", closingTag is null || closingTag == "}"
+                        ? $"`</{name}>` closes no element"
+                        : $"`</{name}>` where `</{closingTag}>` was expected", start);
+                    continue;
+                }
+                if (c == '<' && pos + 1 < text.Length && char.IsLetter(text[pos + 1]))
+                {
+                    Flush();
+                    nodes.Add((JsonNode)Element());
+                    continue;
+                }
+                if (c == '@' && pos + 1 < text.Length && char.IsLetter(text[pos + 1]))
+                {
+                    int start = pos;
+                    pos++;
+                    string word = Word();
+                    if (word is "if" or "each" or "html" or "switch" || top && FileDirectives.Contains(word))
+                    {
+                        Flush();
+                        if (Directive(word, start, top) is { } node)
+                            nodes.Add((JsonNode)node);
+                        continue;
+                    }
+                    pending.Append(text, start, pos - start);
+                    continue;
+                }
+                pending.Append(c);
+                pos++;
+            }
+            Flush();
+            if (closingTag == "}" && pos >= text.Length)
+                Error("WV0004", "this block is not closed: `}` expected", text.Length);
+            else if (closingTag is not null && closingTag != "}" && pos >= text.Length)
+                Error("WV0003", $"`<{closingTag}>` is not closed: `</{closingTag}>` expected", text.Length);
+            if (closingTag == "}" && pos < text.Length)
+                pos++;
+            return nodes;
+        }
+
+        private string TagName()
+        {
+            int start = pos;
+            while (pos < text.Length && (char.IsLetterOrDigit(text[pos]) || text[pos] is '-' or '_' or '.' or ':'))
+                pos++;
+            return text[start..pos];
+        }
+
+        /// <summary>A markup block: <c>{ nodes }</c>.</summary>
+        private JsonArray Block(string what)
+        {
+            SkipSpace();
+            if (Current != '{')
+            {
+                Error("WV0002", $"{what} is followed by its markup in braces: `{{ <p>...</p> }}`", pos);
+                return [];
+            }
+            pos++;
+            return Nodes("}");
+        }
+
+        private JsonObject? Directive(string word, int start, bool top)
+        {
+            switch (word)
+            {
+                case "if":
+                {
+                    var branches = new JsonArray();
+                    SkipSpace();
+                    if (Braced("`@if`'s condition") is not var (condition, at))
+                        return null;
+                    int id = Fragment("expression", condition, at);
+                    branches.Add((JsonNode)new JsonObject { ["f"] = id, ["kids"] = Block("`@if {...}`") });
+                    while (true)
+                    {
+                        int before = pos;
+                        SkipSpace();
+                        if (!At("else") || pos + 4 < text.Length && (char.IsLetterOrDigit(text[pos + 4]) || text[pos + 4] == '_'))
+                        {
+                            pos = before;
+                            break;
+                        }
+                        pos += 4;
+                        SkipSpace();
+                        if (At("if") && !(pos + 2 < text.Length && char.IsLetterOrDigit(text[pos + 2])))
+                        {
+                            pos += 2;
+                            SkipSpace();
+                            if (Braced("`else if`'s condition") is not var (other, otherAt))
+                                return null;
+                            int otherId = Fragment("expression", other, otherAt);
+                            branches.Add((JsonNode)new JsonObject { ["f"] = otherId, ["kids"] = Block("`else if {...}`") });
+                            continue;
+                        }
+                        branches.Add((JsonNode)new JsonObject { ["f"] = -1, ["kids"] = Block("`else`") });
+                        break;
+                    }
+                    return new JsonObject { ["t"] = "if", ["branches"] = branches };
+                }
+                case "each":
+                {
+                    // `@each item in {Items} key={item.Id} { ... }`, `@each item, i in {Items} { ... }`.
+                    SkipSpace();
+                    int itemStart = pos;
+                    string item = Word();
+                    int indexStart = -1;
+                    string? index = null;
+                    SkipSpace();
+                    if (Current == ',')
+                    {
+                        pos++;
+                        SkipSpace();
+                        indexStart = pos;
+                        index = Word();
+                        SkipSpace();
+                    }
+                    if (item.Length == 0 || index is { Length: 0 } || !At("in"))
+                    {
+                        Error("WV0006", "`@each` names its item (and index) and what it goes over: `@each item in {Items} { ... }`, `@each item, i in {Items} { ... }`", start);
+                        return null;
+                    }
+                    pos += 2;
+                    SkipSpace();
+                    if (Braced("what `@each` goes over") is not var (collection, collectionAt))
+                        return null;
+                    int items = Fragment("items", collection, collectionAt);
+                    var scope = new JsonObject
+                    {
+                        ["item"] = item, ["itemStart"] = itemStart,
+                        ["collection"] = collection, ["collectionStart"] = collectionAt,
+                    };
+                    if (index is not null)
+                    {
+                        scope["index"] = index;
+                        scope["indexStart"] = indexStart;
+                    }
+                    scopes.Add(scope);
+                    int key = -1;
+                    SkipSpace();
+                    if (At("key"))
+                    {
+                        pos += 3;
+                        SkipSpace();
+                        if (Current == '=')
+                            pos++;
+                        SkipSpace();
+                        if (Braced("`key`") is var (keyCode, keyAt))
+                            key = Fragment("expression", keyCode, keyAt);
+                    }
+                    var kids = Block("`@each ... in {...}`");
+                    scopes.RemoveAt(scopes.Count - 1);
+                    return new JsonObject { ["t"] = "each", ["f"] = items, ["key"] = key, ["kids"] = kids };
+                }
+                case "html":
+                {
+                    SkipSpace();
+                    if (Braced("`@html`'s value") is not var (code, at))
+                        return null;
+                    return new JsonObject { ["t"] = "html", ["f"] = Fragment("expression", code, at) };
+                }
+                case "switch":
+                    Error("WV0007", "`@switch` is not there yet: use `@if {...} { } else if {...} { }`", start);
+                    return null;
+                case "language" or "namespace" or "inherits" or "using" or "page":
+                {
+                    int end = text.IndexOf('\n', pos);
+                    if (end < 0)
+                        end = text.Length;
+                    string rest = text[pos..end];
+                    int restStart = pos + (rest.Length - rest.TrimStart().Length);
+                    string value = rest.Trim().TrimEnd(';');
+                    pos = end;
+                    if (value.Length == 0)
+                    {
+                        Error("WV0008", $"`@{word}` names something: `@{word} {(word == "language" ? "antril" : word == "page" ? "\"/path\"" : "Name")}`", start);
+                        return null;
+                    }
+                    switch (word)
+                    {
+                        case "language": document.Language = value; break;
+                        case "namespace": document.Namespace = value; break;
+                        case "inherits": document.Inherits = (value, restStart); break;
+                        case "using": document.Imports.Add((value, restStart)); break;
+                    }
+                    return null;
+                }
+                case "code" or "prelude":
+                {
+                    SkipSpace();
+                    if (Braced($"`@{word}`'s code") is not var (code, at))
+                        return null;
+                    (word == "code" ? document.Code : document.Prelude).Add((code, at));
+                    return null;
+                }
+                case "style":
+                {
+                    SkipSpace();
+                    if (Braced("`@style`'s rules") is not var (css, _))
+                        return null;
+                    return new JsonObject { ["t"] = "el", ["v"] = "style", ["kids"] = new JsonArray(new JsonObject { ["t"] = "text", ["v"] = css }) };
+                }
+            }
+            return null;
+        }
+
+        /// <summary>An element or a component, at its <c>&lt;</c>.</summary>
+        private JsonObject Element()
+        {
+            int start = pos;
+            pos++;
+            int tagStart = pos;
+            string tag = TagName();
+            bool component = char.IsUpper(tag[0]);
+            var attrs = new JsonArray();
+            var props = new JsonArray();
+            var events = new JsonArray();
+            int create = component ? Fragment("create", tag, tagStart, f => f["tag"] = tag) : -1;
+            bool closed = false;
+            while (true)
+            {
+                SkipSpace();
+                if (pos >= text.Length)
+                {
+                    Error("WV0003", $"`<{tag}` is not finished: `>` expected", start);
+                    break;
+                }
+                if (At("/>"))
+                {
+                    pos += 2;
+                    closed = true;
+                    break;
+                }
+                if (Current == '>')
+                {
+                    pos++;
+                    break;
+                }
+                Attribute(tag, tagStart, component, attrs, props, events);
+            }
+            if (tag == "slot")
+            {
+                if (!closed)
+                    Nodes(tag);
+                return new JsonObject { ["t"] = "slot" };
+            }
+            JsonArray kids;
+            if (closed || !component && VoidElements.Contains(tag))
+                kids = [];
+            else if (tag is "script" or "style" or "textarea")
+            {
+                int end = text.IndexOf("</" + tag, pos, StringComparison.OrdinalIgnoreCase);
+                if (end < 0)
+                {
+                    Error("WV0003", $"`<{tag}>` is not closed: `</{tag}>` expected", start);
+                    end = text.Length;
+                }
+                string raw = text[pos..end];
+                pos = end;
+                if (pos < text.Length)
+                {
+                    pos += 2 + tag.Length;
+                    SkipSpace();
+                    if (Current == '>')
+                        pos++;
+                }
+                kids = raw.Length > 0 ? [(JsonNode)new JsonObject { ["t"] = "text", ["v"] = raw }] : [];
+            }
+            else
+                kids = Nodes(tag);
+            if (component)
+                return new JsonObject { ["t"] = "comp", ["f"] = create, ["props"] = props, ["events"] = events, ["kids"] = kids };
+            var element = new JsonObject { ["t"] = "el", ["v"] = tag };
+            if (attrs.Count > 0)
+                element["attrs"] = attrs;
+            if (kids.Count > 0)
+                element["kids"] = kids;
+            return element;
+        }
+
+        private void Attribute(string tag, int tagStart, bool component, JsonArray attrs, JsonArray props, JsonArray events)
+        {
+            int nameStart = pos;
+            while (pos < text.Length && !char.IsWhiteSpace(text[pos]) && text[pos] is not ('=' or '>' or '/' or '"' or '\'' or '{'))
+                pos++;
+            string name = text[nameStart..pos];
+            if (name.Length == 0)
+            {
+                Error("WV0009", $"`{Current}` here is not an attribute", pos);
+                pos++;
+                return;
+            }
+            SkipSpace();
+            bool valued = Current == '=';
+            if (valued)
+            {
+                pos++;
+                SkipSpace();
+            }
+            int colon = name.IndexOf(':');
+            string prefix = colon > 0 ? name[..colon] : "";
+            string rest = colon > 0 ? name[(colon + 1)..] : name;
+
+            // A value in braces (the code), or null (a text value or none: read into `parts`).
+            (string Code, int At)? Code(string what)
+            {
+                if (!valued || Current != '{')
+                {
+                    Error("WV0009", $"`{name}` takes {what} in braces: `{name}={{...}}`", nameStart);
+                    if (valued)
+                        TextValue();
+                    return null;
+                }
+                return Braced(what);
+            }
+
+            if (prefix == "on")
+            {
+                string[] parts = rest.Split('.');
+                string evt = parts[0];
+                if (Code("code to run") is not var (code, at))
+                    return;
+                int handler = Fragment("handler", code, at, f => f["event"] = component ? "component" : "dom");
+                if (component)
+                {
+                    int emitter = Fragment("emitter", evt, nameStart + 3, f => { f["tag"] = tag; f["tagStart"] = tagStart; f["member"] = evt; });
+                    events.Add((JsonNode)new JsonObject { ["e"] = emitter, ["h"] = handler });
+                    return;
+                }
+                var attr = new JsonObject { ["k"] = "on", ["n"] = evt, ["f"] = handler };
+                foreach (string modifier in parts.Skip(1))
+                {
+                    if (modifier is "prevent" or "stop" or "once")
+                        attr[modifier] = true;
+                    else
+                        Error("WV0009", $"`.{modifier}`: an event's modifiers are .prevent, .stop and .once", nameStart);
+                }
+                attrs.Add((JsonNode)attr);
+                return;
+            }
+            if (component)
+            {
+                if (prefix.Length > 0 || name == "ref")
+                {
+                    Error("WV0011", $"`{name}` goes on an element; a component takes its properties (`Name={{...}}`) and `on:event`", nameStart);
+                    if (valued)
+                        SkipValue();
+                    return;
+                }
+                int value;
+                if (valued && Current == '{')
+                {
+                    if (Braced("a value") is not var (code, at))
+                        return;
+                    value = Fragment("expression", code, at);
+                }
+                else if (valued && Current is '"' or '\'')
+                {
+                    // A text value: written as the language writes a string (its quotes).
+                    int quoteStart = pos;
+                    var (literal, parts) = TextValue();
+                    if (parts.Count > 1 || parts.Count == 1 && parts[0]?["f"] is not null)
+                    {
+                        Error("WV0011", $"a component's property takes text or a value in braces: `{name}={{...}}`", nameStart);
+                        return;
+                    }
+                    value = Fragment("expression", text[quoteStart..pos].Replace('\'', '"'), quoteStart);
+                }
+                else
+                {
+                    Error("WV0011", $"`{name}` is given a value: `{name}={{...}}` or `{name}=\"text\"`", nameStart);
+                    return;
+                }
+                int set = Fragment("set", name, nameStart, f => { f["tag"] = tag; f["tagStart"] = tagStart; f["member"] = name; });
+                props.Add((JsonNode)new JsonObject { ["f"] = value, ["s"] = set });
+                return;
+            }
+            switch (prefix)
+            {
+                case "class" or "style":
+                {
+                    if (Code("a value") is var (code, at))
+                        attrs.Add((JsonNode)new JsonObject { ["k"] = prefix, ["n"] = rest, ["f"] = Fragment("expression", code, at) });
+                    return;
+                }
+                case "bind":
+                {
+                    if (rest is not ("value" or "checked"))
+                        Error("WV0009", $"`bind:{rest}`: an element binds `value` or `checked`", nameStart);
+                    if (Code("what it binds (a field or property)") is var (code, at))
+                    {
+                        int read = Fragment("expression", code, at);
+                        int write = Fragment("assign", code, at, f => f["coerce"] = "yes");
+                        attrs.Add((JsonNode)new JsonObject { ["k"] = "bind", ["n"] = rest, ["f"] = read, ["s"] = write });
+                    }
+                    return;
+                }
+                case "":
+                    break;
+                default:
+                    Error("WV0009", $"`{prefix}:`: an element's attributes are `on:`, `class:`, `style:` and `bind:`", nameStart);
+                    if (valued)
+                        SkipValue();
+                    return;
+            }
+            if (name == "ref")
+            {
+                if (Code("the field it is kept in") is var (code, at))
+                    attrs.Add((JsonNode)new JsonObject { ["k"] = "ref", ["f"] = Fragment("assign", code, at, f => f["coerce"] = "no") });
+                return;
+            }
+            if (!valued)
+            {
+                attrs.Add((JsonNode)new JsonObject { ["k"] = "static", ["n"] = name, ["v"] = "" });
+                return;
+            }
+            if (Current == '{')
+            {
+                if (Braced("a value") is var (code, at))
+                    attrs.Add((JsonNode)new JsonObject { ["k"] = "attr", ["n"] = name, ["parts"] = new JsonArray(new JsonObject { ["f"] = Fragment("expression", code, at) }) });
+                return;
+            }
+            var (plain, pieces) = TextValue();
+            if (pieces.All(p => p!["f"] is null))
+                attrs.Add((JsonNode)new JsonObject { ["k"] = "static", ["n"] = name, ["v"] = plain });
+            else
+                attrs.Add((JsonNode)new JsonObject { ["k"] = "attr", ["n"] = name, ["parts"] = pieces });
+        }
+
+        /// <summary>A quoted (or bare) attribute value: its text, and its parts (text and <c>{code}</c>).</summary>
+        private (string Text, JsonArray Parts) TextValue()
+        {
+            var parts = new JsonArray();
+            var whole = new StringBuilder();
+            var pending = new StringBuilder();
+            char quote = Current is '"' or '\'' ? Current : '\0';
+            if (quote != '\0')
+                pos++;
+            while (pos < text.Length)
+            {
+                char c = Current;
+                if (quote != '\0' ? c == quote : char.IsWhiteSpace(c) || c == '>' || At("/>"))
+                    break;
+                if (At("{{") || At("}}"))
+                {
+                    pending.Append(c);
+                    whole.Append(c);
+                    pos += 2;
+                    continue;
+                }
+                if (c == '{')
+                {
+                    if (pending.Length > 0)
+                        parts.Add((JsonNode)new JsonObject { ["v"] = pending.ToString() });
+                    pending.Clear();
+                    if (Braced("a value") is var (code, at))
+                        parts.Add((JsonNode)new JsonObject { ["f"] = Fragment("expression", code, at) });
+                    continue;
+                }
+                pending.Append(c);
+                whole.Append(c);
+                pos++;
+            }
+            if (quote != '\0')
+            {
+                if (pos >= text.Length)
+                    Error("WV0009", $"this value is not closed: `{quote}` expected", pos);
+                else
+                    pos++;
+            }
+            if (pending.Length > 0 || parts.Count == 0)
+                parts.Add((JsonNode)new JsonObject { ["v"] = pending.ToString() });
+            return (whole.ToString(), parts);
+        }
+
+        private void SkipValue()
+        {
+            if (Current == '{')
+                Braced("a value");
+            else
+                TextValue();
+        }
+    }
+}

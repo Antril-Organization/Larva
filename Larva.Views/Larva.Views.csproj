@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Views for the web (docs/design/web-components.md): a .view file is HTML with code in braces in any language Larva
+    has. Here it is read (its markup into a template, its code into numbered fragments); the language's pack writes the
+    fragments as a class's members, in its own language.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Larva.Views.Tests" />
+  </ItemGroup>
+
+</Project>

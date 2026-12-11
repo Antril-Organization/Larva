@@ -1,5 +1,5 @@
 // A small reader of TextMate grammars, enough for this extension's: `match` rules, `begin`/`end` rules with their
-// own patterns, captures and `#name` includes. It gives, for every character of a text, the scopes it is in.
+// own patterns, captures, `contentName` and `#name` includes. It gives, for every character of a text, the scopes it is in.
 // (The grammars keep to the regular expressions JavaScript shares with the editor's engine.)
 const fs = require('node:fs');
 
@@ -50,7 +50,7 @@ function tokenize(grammar, text) {
     const stack = [];
     const lines = [];
     for (const line of text.split('\n')) {
-        const scopes = Array.from({ length: line.length }, () => stack.flatMap(frame => frame.rule.name ? [frame.rule.name] : []));
+        const scopes = Array.from({ length: line.length }, () => stack.flatMap(frame => [frame.rule.name, frame.rule.contentName].filter(Boolean)));
         const mark = (from, to, name) => {
             if (name)
                 for (let at = from; at < to; at++)
@@ -79,6 +79,13 @@ function tokenize(grammar, text) {
             const { match } = best;
             const to = match.index + match[0].length;
             if (best.end) {
+                // What is inside (contentName) ends where the end starts.
+                if (best.end.rule.contentName)
+                    for (let at = match.index; at < line.length; at++) {
+                        const inside = scopes[at].lastIndexOf(best.end.rule.contentName);
+                        if (inside >= 0)
+                            scopes[at].splice(inside, 1);
+                    }
                 captured(match, best.end.rule.endCaptures ?? best.end.rule.captures);
                 stack.pop();
             } else if (best.rule.match) {
@@ -89,7 +96,7 @@ function tokenize(grammar, text) {
                 captured(match, best.rule.beginCaptures ?? best.rule.captures);
                 stack.push({ rule: best.rule, inner: flatten(grammar, best.rule.patterns) });
                 for (let at = to; at < line.length; at++)
-                    scopes[at].push(...(best.rule.name ? [best.rule.name] : []));
+                    scopes[at].push(...[best.rule.name, best.rule.contentName].filter(Boolean));
             }
             position = to > position ? to : position + 1;
             if (best.end && best.end.rule.name)
