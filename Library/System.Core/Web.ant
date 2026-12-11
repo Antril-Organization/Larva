@@ -207,26 +207,76 @@ into namespace System.Web
 			}
 	}
 
-	/// An event a page gives a handler (`click`, `input`, `keydown`...).
+	/// An event a page gives a handler (`click`, `input`, `keydown`...): the browser's, or one a browser told a server of.
 	public final class Event
 	{
 		JsValue js;
+		bool browser;
+		str type;
+		str key;
+		str value;
+		bool isChecked;
 
 		public:
-			new(JsValue js) { this.js = js; }
+			new(JsValue js)
+			{
+				this.js = js;
+				browser = true;
+				type = "";
+				key = "";
+				value = "";
+			}
 
-			/// The JavaScript event.
+			/// An event a browser told a server of: its type, its key, and the value of the element it happened on.
+			new(str type, str key, str value, bool isChecked)
+			{
+				js = JsValue.Undefined;
+				this.type = type;
+				this.key = key;
+				this.value = value;
+				this.isChecked = isChecked;
+			}
+
+			/// The JavaScript event (undefined on a server).
 			JsValue Js { get => js; }
 
-			str Type { get => js.Get("type").ToString(); }
+			str Type { get => browser ? js.Get("type").ToString() : type; }
 
-			/// The element it happened on.
-			Element? Target { get => Element.Of(js.Get("target")); }
+			/// The element it happened on (null on a server).
+			Element? Target { get => browser ? Element.Of(js.Get("target")) : null; }
 
 			/// The key of a keyboard event (`Enter`, `a`).
-			str Key { get => js.Get("key").ToString(); }
+			str Key { get => browser ? js.Get("key").ToString() : key; }
 
-			PreventDefault() { js.Call("preventDefault"); }
+			/// The value of the element it happened on (an input's text).
+			str Value
+			{
+				get
+				{
+					if (!browser)
+						return value;
+					JsValue target = js.Get("target");
+					return target.IsNullish ? "" : target.Get("value").ToString();
+				}
+			}
+
+			/// Whether the element it happened on is checked (a checkbox).
+			bool Checked
+			{
+				get
+				{
+					if (!browser)
+						return isChecked;
+					JsValue target = js.Get("target");
+					return !target.IsNullish && target.Get("checked").AsBool();
+				}
+			}
+
+			PreventDefault()
+			{
+				if (browser)
+					js.Call("preventDefault");
+			}
 	}
 
 	/// An element of the page.

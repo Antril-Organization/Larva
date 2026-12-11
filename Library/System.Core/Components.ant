@@ -1,7 +1,9 @@
 // Components for the web: what a .weave compiles to runs here. Larva writes a view's markup as a template (JSON, read
 // once per view) and the view's language writes its code as a class over Component: ViewEval, ViewItems, ViewHandle...
-// answer for the template's fragments by number. The template is drawn with the DOM (System.Web) and, after every event,
-// each binding is evaluated again and only what changed is written.
+// answer for the template's fragments by number. The renderer draws a template into a page: the browser's DOM
+// (App.Mount, or App.Hydrate over HTML a server wrote), or one in memory (App.Render writes it as HTML; Server keeps it
+// live and sends a browser what changes). After every event, each binding is evaluated again and only what changed is
+// written.
 
 import System;
 import System.Collections;
@@ -193,25 +195,705 @@ into namespace System.Web.Components
 			}
 	}
 
-	/// The DOM operations the views use.
-	public static class Dom
+	/// A node of a page the views draw. The renderer only talks to nodes: a BrowserNode is the browser's DOM, a
+	/// MemoryNode one kept in memory (a server's page: written as HTML, or sent to a browser as changes).
+	public class DomNode
 	{
 		public:
-			static JsValue Document { get => JsValue.Named("document"); }
+			/// The page it is in: where new nodes are made.
+			virtual Page() : Surface => Surface.Nowhere;
 
-			static Text(str text) : JsValue => Document.Call("createTextNode", JsValue.From(text));
+			virtual Parent() : DomNode? => null;
 
-			static Anchor() : JsValue => Document.Call("createComment", JsValue.From(""));
+			virtual Next() : DomNode? => null;
 
-			static Insert(JsValue parent, JsValue node, JsValue before)
+			/// Puts `node` in it before `before` (null: at the end); a node already somewhere moves.
+			virtual Insert(DomNode node, DomNode? before) { }
+
+			/// Takes it out of its parent.
+			virtual Remove() { }
+
+			virtual Same(DomNode other) : bool => this == other;
+
+			/// A text's text.
+			virtual SetText(str text) { }
+
+			/// An element's content, as HTML.
+			virtual SetHtml(str html) { }
+
+			virtual SetAttribute(str name, str value) { }
+
+			virtual RemoveAttribute(str name) { }
+
+			virtual SetClass(str name, bool on) { }
+
+			/// A style property ("": none).
+			virtual SetStyle(str property, str value) { }
+
+			/// A property of an input (`value`).
+			virtual GetValue(str property) : str => "";
+
+			virtual SetValue(str property, str value) { }
+
+			virtual GetChecked() : bool => false;
+
+			virtual SetChecked(bool value) { }
+
+			/// Runs `handler` on each `type` event.
+			virtual Listen(str type, bool prevent, bool stop, bool once, func<Event> handler) { }
+
+			/// The element, for `ref` (null: not one of the browser's).
+			virtual AsElement() : Element? => null;
+	}
+
+	/// Where a page's nodes are made: new ones (put in their parent), or, while a page is hydrated, the ones already
+	/// there.
+	public class Surface
+	{
+		public:
+			static Surface Nowhere { get => new Surface(); }
+
+			/// Whether what is drawn here is live (its events heard, Mounted called): not HTML written once.
+			virtual Live() : bool => true;
+
+			/// Whether the nodes are already there (written by a server): the view takes them, in order.
+			virtual Hydrating() : bool => false;
+
+			virtual NewText(DomNode parent, DomNode? before, str text) : DomNode => new DomNode();
+
+			/// An empty comment: where an @if, an @each or a component draws.
+			virtual NewAnchor(DomNode parent, DomNode? before) : DomNode => new DomNode();
+
+			virtual NewElement(DomNode parent, DomNode? before, str tag) : DomNode => new DomNode();
+
+			/// After an element's content is drawn while hydrating: nothing the view did not take may be left.
+			virtual Finish(DomNode parent) { }
+
+			/// A component drawn while hydrating: told it is mounted when all of the page is taken.
+			virtual Later(Component mounted) { }
+	}
+
+	/// A page written by a server is not the one the view draws: it is drawn anew.
+	public class HydrationError : Exception
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// A node of the browser's page.
+	public final class BrowserNode : DomNode
+	{
+		public:
+			JsValue Js;
+
+			new(JsValue js) { Js = js; }
+
+			static Of(JsValue js) : DomNode? => js.IsNullish ? null : new BrowserNode(js);
+
+			override Page() : Surface => BrowserSurface.Instance;
+
+			override Parent() : DomNode? => Of(Js.Get("parentNode"));
+
+			override Next() : DomNode? => Of(Js.Get("nextSibling"));
+
+			override Insert(DomNode node, DomNode? before)
 			{
-				parent.Call("insertBefore", node, before);
+				if (node is BrowserNode child)
+				{
+					if (before is BrowserNode at)
+						Js.Call("insertBefore", child.Js, at.Js);
+					else
+						Js.Call("insertBefore", child.Js, JsValue.Undefined);
+				}
 			}
 
-			static Remove(JsValue node)
+			override Remove()
 			{
-				if (!node.Get("parentNode").IsNullish)
-					node.Get("parentNode").Call("removeChild", node);
+				JsValue parent = Js.Get("parentNode");
+				if (!parent.IsNullish)
+					parent.Call("removeChild", Js);
+			}
+
+			override Same(DomNode other) : bool => other is BrowserNode node && Js.Same(node.Js);
+
+			override SetText(str text) { Js.Set("nodeValue", text); }
+
+			override SetHtml(str html) { Js.Set("innerHTML", html); }
+
+			override SetAttribute(str name, str value) { Js.Call("setAttribute", JsValue.From(name), JsValue.From(value)); }
+
+			override RemoveAttribute(str name) { Js.Call("removeAttribute", JsValue.From(name)); }
+
+			override SetClass(str name, bool on) { Js.Get("classList").Call(on ? "add" : "remove", JsValue.From(name)); }
+
+			override SetStyle(str property, str value)
+			{
+				JsValue style = Js.Get("style");
+				if (value.Length == 0)
+					style.Call("removeProperty", JsValue.From(property));
+				else
+					style.Call("setProperty", JsValue.From(property), JsValue.From(value));
+			}
+
+			override GetValue(str property) : str => Js.Get(property).ToString();
+
+			override SetValue(str property, str value) { Js.Set(property, value); }
+
+			override GetChecked() : bool => Js.Get("checked").AsBool();
+
+			override SetChecked(bool value) { Js.Set("checked", value); }
+
+			override Listen(str type, bool prevent, bool stop, bool once, func<Event> handler)
+			{
+				bool p = prevent;
+				bool s = stop;
+				func<Event> run = handler;
+				JsValue heard = JsValue.Action(args =>
+				{
+					JsValue e = args[0];
+					if (p)
+						e.Call("preventDefault");
+					if (s)
+						e.Call("stopPropagation");
+					run(new Event(e));
+				});
+				if (once)
+					Js.Call("addEventListener", JsValue.From(type), heard, JsValue.Eval("({ once: true })"));
+				else
+					Js.Call("addEventListener", JsValue.From(type), heard);
+			}
+
+			override AsElement() : Element? => new Element(Js);
+	}
+
+	/// The browser's page: new nodes, or (hydrating) the ones a server wrote, taken in the order the view draws them.
+	public final class BrowserSurface : Surface
+	{
+		static BrowserSurface instance = new BrowserSurface();
+
+		bool hydrating;
+		List<Component> mounted = new List<Component>();
+
+		static JsValue Document { get => JsValue.Named("document"); }
+
+		Put(DomNode parent, DomNode? before, JsValue js) : DomNode
+		{
+			BrowserNode node = new BrowserNode(js);
+			parent.Insert(node, before);
+			return node;
+		}
+
+		static IsSeparator(JsValue node) : bool =>
+			!node.IsNullish && node.Get("nodeType").AsInt() == 8 && node.Get("nodeValue").ToString() == ",";
+
+		/// The next node of `parent` the view has not taken (separators between two texts taken out).
+		static Cursor(JsValue parent) : JsValue
+		{
+			JsValue next = parent.Has("$weave") ? parent.Get("$weave") : parent.Get("firstChild");
+			loop (IsSeparator(next))
+			{
+				JsValue separator = next;
+				next = next.Get("nextSibling");
+				parent.Call("removeChild", separator);
+			}
+			return next;
+		}
+
+		/// The node the server wrote where the view draws one (kind 1: an element `tag`, 3: text, 8: an anchor).
+		Claim(DomNode parent, i32 kind, str tag, str text) : DomNode
+		{
+			JsValue host = ((BrowserNode)parent).Js;
+			JsValue next = Cursor(host);
+			i32 found = next.IsNullish ? 0 : next.Get("nodeType").AsInt();
+			if (kind == 3 && found != 3)
+			{
+				// A text the server did not write (it was empty).
+				JsValue made = Document.Call("createTextNode", JsValue.From(text));
+				host.Call("insertBefore", made, next.IsNullish ? JsValue.Undefined : next);
+				host.Set("$weave", next.IsNullish ? JsValue.Null : next);
+				return new BrowserNode(made);
+			}
+			if (found != kind || kind == 1 && next.Get("tagName").ToString().ToLower() != tag.ToLower())
+			{
+				str wanted = kind == 1 ? "<" + tag + ">" : kind == 3 ? "text" : "a comment";
+				throw new HydrationError("the page has " + (next.IsNullish ? "nothing" : next.Get("nodeName").ToString()) + " where the view draws " + wanted);
+			}
+			JsValue after = next.Get("nextSibling");
+			host.Set("$weave", after.IsNullish ? JsValue.Null : after);
+			if (kind == 3)
+				next.Set("nodeValue", text);
+			return new BrowserNode(next);
+		}
+
+		public:
+			static BrowserSurface Instance { get => instance; }
+
+			override Hydrating() : bool => hydrating;
+
+			/// Starts (true) or ends taking the nodes already in the page.
+			Hydrate(bool on) { hydrating = on; }
+
+			/// After hydrating: the components drawn are told they are mounted (`mount`), or forgotten.
+			Mount(bool mount)
+			{
+				List<Component> done = mounted;
+				mounted = new List<Component>();
+				if (mount)
+					loop (i32 i = 0; i < done.Count; i++)
+						done[i].Mounted();
+			}
+
+			override NewText(DomNode parent, DomNode? before, str text) : DomNode
+			{
+				if (hydrating)
+					return Claim(parent, 3, "", text);
+				return Put(parent, before, Document.Call("createTextNode", JsValue.From(text)));
+			}
+
+			override NewAnchor(DomNode parent, DomNode? before) : DomNode
+			{
+				if (hydrating)
+					return Claim(parent, 8, "", "");
+				return Put(parent, before, Document.Call("createComment", JsValue.From("")));
+			}
+
+			override NewElement(DomNode parent, DomNode? before, str tag) : DomNode
+			{
+				if (hydrating)
+					return Claim(parent, 1, tag, "");
+				return Put(parent, before, Document.Call("createElement", JsValue.From(tag)));
+			}
+
+			override Finish(DomNode parent)
+			{
+				JsValue left = Cursor(((BrowserNode)parent).Js);
+				if (!left.IsNullish)
+					throw new HydrationError("the page has " + left.Get("nodeName").ToString() + " the view does not draw");
+			}
+
+			override Later(Component component) { mounted.Add(component); }
+	}
+
+	/// A handler of a node in memory.
+	public final class Heard
+	{
+		public:
+			str Type;
+			bool Once;
+			func<Event> Run;
+
+			new(str type, bool once, func<Event> run) { Type = type; Once = once; Run = run; }
+	}
+
+	/// A node of a page in memory (kind 1: an element, 3: text, 8: a comment).
+	public final class MemoryNode : DomNode
+	{
+		public:
+			MemorySurface Owner;
+			i32 Id;
+			i32 Kind;
+			str Name;
+			str Text;
+			/// Content set as HTML (`@html`), written as it is.
+			str? RawHtml;
+			List<str> Names;
+			List<str> Values;
+			List<MemoryNode> Kids;
+			MemoryNode? Up;
+			/// An input's value and whether it is checked (what a browser sends with its events).
+			str Value;
+			bool Checked;
+			List<Heard> Handlers;
+
+			new(MemorySurface owner, i32 id, i32 kind, str name, str text)
+			{
+				Owner = owner;
+				Id = id;
+				Kind = kind;
+				Name = name;
+				Text = text;
+				Names = new List<str>();
+				Values = new List<str>();
+				Kids = new List<MemoryNode>();
+				Value = "";
+				Handlers = new List<Heard>();
+			}
+
+			override Page() : Surface => Owner;
+
+			override Parent() : DomNode? => Up;
+
+			/// Where `node` is among its kids (-1: not there).
+			Place(MemoryNode node) : i32
+			{
+				loop (i32 i = 0; i < Kids.Count; i++)
+					if (Kids[i] == node)
+						return i;
+				return -1;
+			}
+
+			override Next() : DomNode?
+			{
+				if (Up is MemoryNode up)
+				{
+					i32 at = up.Place(this);
+					if (at >= 0 && at + 1 < up.Kids.Count)
+						return up.Kids[at + 1];
+				}
+				return null;
+			}
+
+			override Insert(DomNode node, DomNode? before)
+			{
+				if (node is not MemoryNode child)
+					return;
+				if (child.Up is MemoryNode old)
+					old.Kids.RemoveAt(old.Place(child));
+				i32 at = before is MemoryNode b ? Place(b) : -1;
+				if (at < 0)
+					Kids.Add(child);
+				else
+					Kids.Insert(at, child);
+				child.Up = this;
+				Owner.Change("[\"insert\"," + Id + "," + child.Id + "," + (before is MemoryNode n ? n.Id : -1) + "]");
+			}
+
+			override Remove()
+			{
+				if (Up is MemoryNode up)
+				{
+					up.Kids.RemoveAt(up.Place(this));
+					Up = null;
+					Owner.Change("[\"remove\"," + Id + "]");
+				}
+			}
+
+			override SetText(str text)
+			{
+				Text = text;
+				Owner.Change("[\"text\"," + Id + "," + Markup.Json(text) + "]");
+			}
+
+			override SetHtml(str html)
+			{
+				RawHtml = html;
+				Owner.Change("[\"html\"," + Id + "," + Markup.Json(html) + "]");
+			}
+
+			/// An attribute's value, or null.
+			Attribute(str name) : str?
+			{
+				i32 at = Names.FindIndex(n => n == name);
+				return at < 0 ? null : Values[at];
+			}
+
+			Put(str name, str value)
+			{
+				i32 at = Names.FindIndex(n => n == name);
+				if (at < 0)
+				{
+					Names.Add(name);
+					Values.Add(value);
+				}
+				else
+					Values.SetAt(at, value);
+			}
+
+			Drop(str name)
+			{
+				i32 at = Names.FindIndex(n => n == name);
+				if (at >= 0)
+				{
+					Names.RemoveAt(at);
+					Values.RemoveAt(at);
+				}
+			}
+
+			override SetAttribute(str name, str value)
+			{
+				Put(name, value);
+				Owner.Change("[\"attr\"," + Id + "," + Markup.Json(name) + "," + Markup.Json(value) + "]");
+			}
+
+			override RemoveAttribute(str name)
+			{
+				Drop(name);
+				Owner.Change("[\"unattr\"," + Id + "," + Markup.Json(name) + "]");
+			}
+
+			override SetClass(str name, bool on)
+			{
+				List<str> classes = new List<str>();
+				List<str> now = (Attribute("class") ?? "").Split(' ');
+				loop (i32 i = 0; i < now.Count; i++)
+					if (now[i].Length > 0 && now[i] != name)
+						classes.Add(now[i]);
+				if (on)
+					classes.Add(name);
+				if (classes.Count == 0)
+					Drop("class");
+				else
+					Put("class", str.Join(" ", classes));
+				Owner.Change("[\"class\"," + Id + "," + Markup.Json(name) + "," + (on ? "true" : "false") + "]");
+			}
+
+			override SetStyle(str property, str value)
+			{
+				List<str> rules = new List<str>();
+				List<str> now = (Attribute("style") ?? "").Split(';');
+				loop (i32 i = 0; i < now.Count; i++)
+				{
+					str rule = now[i].Trim();
+					if (rule.Length > 0 && !rule.StartsWith(property + ":"))
+						rules.Add(rule);
+				}
+				if (value.Length > 0)
+					rules.Add(property + ": " + value);
+				if (rules.Count == 0)
+					Drop("style");
+				else
+					Put("style", str.Join("; ", rules));
+				Owner.Change("[\"style\"," + Id + "," + Markup.Json(property) + "," + Markup.Json(value) + "]");
+			}
+
+			override GetValue(str property) : str => Value;
+
+			override SetValue(str property, str value)
+			{
+				Value = value;
+				Owner.Change("[\"prop\"," + Id + "," + Markup.Json(property) + "," + Markup.Json(value) + "]");
+			}
+
+			override GetChecked() : bool => Checked;
+
+			override SetChecked(bool value)
+			{
+				Checked = value;
+				Owner.Change("[\"prop\"," + Id + ",\"checked\"," + (value ? "true" : "false") + "]");
+			}
+
+			override Listen(str type, bool prevent, bool stop, bool once, func<Event> handler)
+			{
+				Handlers.Add(new Heard(type, once, handler));
+				Owner.Change("[\"listen\"," + Id + "," + Markup.Json(type) + "," + (prevent ? "true" : "false") + "," + (stop ? "true" : "false") + "," + (once ? "true" : "false") + "]");
+			}
+
+			/// An event a browser says happened on it: its handlers run.
+			Fire(Event e)
+			{
+				List<Heard> now = new List<Heard>();
+				now.AddRange(Handlers);
+				loop (i32 i = 0; i < now.Count; i++)
+				{
+					if (now[i].Type != e.Type)
+						continue;
+					if (now[i].Once)
+					{
+						Heard once = now[i];
+						Handlers.RemoveAll(h => h == once);
+					}
+					now[i].Run(e);
+				}
+			}
+	}
+
+	/// A page kept in memory: drawn by a server once as HTML (prerendering), or kept live, its changes sent to a
+	/// browser (`Server`).
+	public class MemorySurface : Surface
+	{
+		List<MemoryNode> nodes;
+		StringBuilder? changes;
+		bool live;
+
+		Made(i32 kind, str name, str text) : MemoryNode
+		{
+			MemoryNode node = new MemoryNode(this, nodes.Count, kind, name, text);
+			nodes.Add(node);
+			return node;
+		}
+
+		public:
+			/// Where the page's components are drawn (it is not written itself).
+			MemoryNode Root;
+
+			/// `live`: its events are heard and its changes kept (Take).
+			new(bool live)
+			{
+				nodes = new List<MemoryNode>();
+				this.live = live;
+				if (live)
+					changes = new StringBuilder();
+				Root = Made(1, "div", "");
+			}
+
+			override Live() : bool => live;
+
+			/// A change, kept for the browser.
+			Change(str change)
+			{
+				if (changes is StringBuilder b)
+				{
+					if (b.Length > 0)
+						b.Append(",");
+					b.Append(change);
+				}
+			}
+
+			/// The changes since the last time (a JSON array), and none kept.
+			Take() : str
+			{
+				if (changes is not StringBuilder b)
+					return "[]";
+				str taken = "[" + b.ToString() + "]";
+				changes = new StringBuilder();
+				return taken;
+			}
+
+			/// The node with that number, or null.
+			Node(i32 id) : MemoryNode? => id >= 0 && id < nodes.Count ? nodes[id] : null;
+
+			override NewText(DomNode parent, DomNode? before, str text) : DomNode
+			{
+				MemoryNode node = Made(3, "", text);
+				Change("[\"new\"," + node.Id + ",3," + Markup.Json(text) + "]");
+				parent.Insert(node, before);
+				return node;
+			}
+
+			override NewAnchor(DomNode parent, DomNode? before) : DomNode
+			{
+				MemoryNode node = Made(8, "", "");
+				Change("[\"new\"," + node.Id + ",8,\"\"]");
+				parent.Insert(node, before);
+				return node;
+			}
+
+			override NewElement(DomNode parent, DomNode? before, str tag) : DomNode
+			{
+				MemoryNode node = Made(1, tag, "");
+				Change("[\"new\"," + node.Id + ",1," + Markup.Json(tag) + "]");
+				parent.Insert(node, before);
+				return node;
+			}
+
+			/// What is drawn in the root, as HTML (what the browser hydrates).
+			Html() : str
+			{
+				StringBuilder b = new StringBuilder();
+				Markup.Content(b, Root);
+				return b.ToString();
+			}
+	}
+
+	/// Pages in memory written as HTML, and text written for HTML and JSON.
+	public static class Markup
+	{
+		/// Elements with no content or end tag.
+		static Void(str tag) : bool
+		{
+			str t = tag.ToLower();
+			return t == "area" || t == "base" || t == "br" || t == "col" || t == "embed" || t == "hr" || t == "img" || t == "input"
+				|| t == "link" || t == "meta" || t == "source" || t == "track" || t == "wbr";
+		}
+
+		/// Elements whose text is not markup.
+		static Raw(str tag) : bool
+		{
+			str t = tag.ToLower();
+			return t == "script" || t == "style";
+		}
+
+		static Element(StringBuilder b, MemoryNode node)
+		{
+			b.Append("<").Append(node.Name);
+			bool hasValue = false;
+			bool hasChecked = false;
+			loop (i32 i = 0; i < node.Names.Count; i++)
+			{
+				hasValue = hasValue || node.Names[i] == "value";
+				hasChecked = hasChecked || node.Names[i] == "checked";
+				b.Append(" ").Append(node.Names[i]).Append("=\"").Append(Escape(node.Values[i], true)).Append("\"");
+			}
+			// What a view bound to an input is the page's first value.
+			if (!hasValue && node.Value.Length > 0 && node.Name.ToLower() != "textarea")
+				b.Append(" value=\"").Append(Escape(node.Value, true)).Append("\"");
+			if (!hasChecked && node.Checked)
+				b.Append(" checked=\"\"");
+			b.Append(">");
+			if (Void(node.Name))
+				return;
+			if (node.RawHtml is str html)
+				b.Append(html);
+			else if (node.Name.ToLower() == "textarea" && node.Value.Length > 0)
+				b.Append(Escape(node.Value, false));
+			else if (Raw(node.Name))
+			{
+				loop (i32 i = 0; i < node.Kids.Count; i++)
+					b.Append(node.Kids[i].Text);
+			}
+			else
+				Content(b, node);
+			b.Append("</").Append(node.Name).Append(">");
+		}
+
+		public:
+			/// A node's content: texts escaped (empty ones left out, two together kept apart by `<!--,-->`, which
+			/// hydrating takes out), anchors as empty comments.
+			static Content(StringBuilder b, MemoryNode parent)
+			{
+				bool afterText = false;
+				loop (i32 i = 0; i < parent.Kids.Count; i++)
+				{
+					MemoryNode kid = parent.Kids[i];
+					if (kid.Kind == 3)
+					{
+						if (kid.Text.Length == 0)
+							continue;
+						if (afterText)
+							b.Append("<!--,-->");
+						b.Append(Escape(kid.Text, false));
+						afterText = true;
+						continue;
+					}
+					afterText = false;
+					if (kid.Kind == 8)
+						b.Append("<!---->");
+					else
+						Element(b, kid);
+				}
+			}
+
+			/// Text written in HTML (`quoted`: in an attribute's value).
+			static Escape(str text, bool quoted) : str
+			{
+				StringBuilder b = new StringBuilder();
+				List<str> parts = text.Split('&');
+				loop (i32 p = 0; p < parts.Count; p++)
+				{
+					if (p > 0)
+						b.Append("&amp;");
+					str part = parts[p].Replace("<", "&lt;").Replace(">", "&gt;");
+					if (quoted)
+						part = part.Replace("\"", "&quot;");
+					b.Append(part);
+				}
+				return b.ToString();
+			}
+
+			/// A JSON string.
+			static Json(str text) : str
+			{
+				StringBuilder b = new StringBuilder();
+				b.Append("\"");
+				List<str> parts = text.Split('\\');
+				loop (i32 p = 0; p < parts.Count; p++)
+				{
+					if (p > 0)
+						b.Append("\\\\");
+					b.Append(parts[p].Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t"));
+				}
+				b.Append("\"");
+				return b.ToString();
 			}
 	}
 
@@ -238,12 +920,12 @@ into namespace System.Web.Components
 	{
 		public:
 			List<Binding> Bindings;
-			List<JsValue> Tops;
+			List<DomNode> Tops;
 
 			new()
 			{
 				Bindings = new List<Binding>();
-				Tops = new List<JsValue>();
+				Tops = new List<DomNode>();
 			}
 
 			Update()
@@ -257,7 +939,7 @@ into namespace System.Web.Components
 				loop (i32 i = 0; i < Bindings.Count; i++)
 					Bindings[i].Remove();
 				loop (i32 i = 0; i < Tops.Count; i++)
-					Dom.Remove(Tops[i]);
+					Tops[i].Remove();
 			}
 	}
 
@@ -295,11 +977,11 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		i32 fragment;
-		JsValue node;
+		DomNode node;
 		str last;
 
 		public:
-			new(Scope scope, i32 fragment, JsValue node)
+			new(Scope scope, i32 fragment, DomNode node)
 			{
 				this.scope = scope;
 				this.fragment = fragment;
@@ -312,7 +994,7 @@ into namespace System.Web.Components
 				str now = Texts.Of(scope.Owner.ViewEval(fragment, scope.Locals));
 				if (now != last)
 				{
-					node.Set("nodeValue", now);
+					node.SetText(now);
 					last = now;
 				}
 			}
@@ -322,16 +1004,16 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		i32 fragment;
-		JsValue node;
+		DomNode node;
 		str last;
 
 		public:
-			new(Scope scope, i32 fragment, JsValue node)
+			new(Scope scope, i32 fragment, DomNode node)
 			{
 				this.scope = scope;
 				this.fragment = fragment;
 				this.node = node;
-				last = "";
+				last = "\u0001";
 			}
 
 			override Update()
@@ -339,7 +1021,7 @@ into namespace System.Web.Components
 				str now = Texts.Of(scope.Owner.ViewEval(fragment, scope.Locals));
 				if (now != last)
 				{
-					node.Set("innerHTML", now);
+					node.SetHtml(now);
 					last = now;
 				}
 			}
@@ -350,12 +1032,12 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		ViewAttr attr;
-		JsValue element;
+		DomNode element;
 		str last;
 		bool present;
 
 		public:
-			new(Scope scope, ViewAttr attr, JsValue element)
+			new(Scope scope, ViewAttr attr, DomNode element)
 			{
 				this.scope = scope;
 				this.attr = attr;
@@ -389,13 +1071,13 @@ into namespace System.Web.Components
 				if (!here)
 				{
 					if (present)
-						element.Call("removeAttribute", JsValue.From(attr.Name));
+						element.RemoveAttribute(attr.Name);
 					present = false;
 					return;
 				}
 				if (!present || now != last)
 				{
-					element.Call("setAttribute", JsValue.From(attr.Name), JsValue.From(now));
+					element.SetAttribute(attr.Name, now);
 					last = now;
 					present = true;
 				}
@@ -407,11 +1089,11 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		ViewAttr attr;
-		JsValue element;
+		DomNode element;
 		i32 last;
 
 		public:
-			new(Scope scope, ViewAttr attr, JsValue element)
+			new(Scope scope, ViewAttr attr, DomNode element)
 			{
 				this.scope = scope;
 				this.attr = attr;
@@ -424,7 +1106,7 @@ into namespace System.Web.Components
 				i32 now = scope.Owner.ViewEval(attr.Fragment, scope.Locals) is bool b && b ? 1 : 0;
 				if (now != last)
 				{
-					element.Get("classList").Call(now == 1 ? "add" : "remove", JsValue.From(attr.Name));
+					element.SetClass(attr.Name, now == 1);
 					last = now;
 				}
 			}
@@ -435,11 +1117,11 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		ViewAttr attr;
-		JsValue element;
+		DomNode element;
 		str last;
 
 		public:
-			new(Scope scope, ViewAttr attr, JsValue element)
+			new(Scope scope, ViewAttr attr, DomNode element)
 			{
 				this.scope = scope;
 				this.attr = attr;
@@ -453,11 +1135,7 @@ into namespace System.Web.Components
 				str now = value is null ? "" : Texts.Of(value);
 				if (now != last)
 				{
-					JsValue style = element.Get("style");
-					if (now.Length == 0)
-						style.Call("removeProperty", JsValue.From(attr.Name));
-					else
-						style.Call("setProperty", JsValue.From(attr.Name), JsValue.From(now));
+					element.SetStyle(attr.Name, now);
 					last = now;
 				}
 			}
@@ -468,11 +1146,11 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		ViewAttr attr;
-		JsValue element;
+		DomNode element;
 		str last;
 
 		public:
-			new(Scope scope, ViewAttr attr, JsValue element)
+			new(Scope scope, ViewAttr attr, DomNode element)
 			{
 				this.scope = scope;
 				this.attr = attr;
@@ -480,18 +1158,18 @@ into namespace System.Web.Components
 				last = "\u0001";
 				Scope s = scope;
 				ViewAttr a = attr;
-				JsValue e = element;
+				DomNode node = element;
 				bool checkbox = attr.Name == "checked";
-				JsValue heard = JsValue.Action(args =>
+				func<Event> heard = e =>
 				{
-					any value = checkbox ? (any)e.Get("checked").AsBool() : (any)e.Get(a.Name).ToString();
+					any value = checkbox ? (any)node.GetChecked() : (any)node.GetValue(a.Name);
 					s.Owner.ViewAssign(a.Second, s.Locals, value);
 					App.Refresh();
-				});
+				};
 				// Text is heard as it is typed; a checkbox, and a select changed by a script, when it changes.
-				element.Call("addEventListener", JsValue.From("change"), heard);
+				element.Listen("change", false, false, false, heard);
 				if (!checkbox)
-					element.Call("addEventListener", JsValue.From("input"), heard);
+					element.Listen("input", false, false, false, heard);
 			}
 
 			override Update()
@@ -501,9 +1179,9 @@ into namespace System.Web.Components
 				if (now != last)
 				{
 					if (attr.Name == "checked")
-						element.Set("checked", value is bool b && b);
-					else if (element.Get(attr.Name).ToString() != now)
-						element.Set(attr.Name, now);
+						element.SetChecked(value is bool b && b);
+					else if (element.GetValue(attr.Name) != now)
+						element.SetValue(attr.Name, now);
 					last = now;
 				}
 			}
@@ -514,40 +1192,55 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		ViewNode node;
-		JsValue anchor;
 		i32 shown;
 		Block? block;
 
+		/// The branch to show now.
+		Choose() : i32
+		{
+			loop (i32 i = 0; i < node.Branches.Count; i++)
+			{
+				i32 condition = node.Branches[i].Condition;
+				if (condition < 0 || scope.Owner.ViewEval(condition, scope.Locals) is bool b && b)
+					return i;
+			}
+			return -1;
+		}
+
+		/// Draws branch `now` into `parent` before `before`.
+		Show(i32 now, DomNode parent, DomNode? before)
+		{
+			shown = now;
+			if (now >= 0)
+			{
+				Block drawn = new Block();
+				Renderer.Draw(node.Branches[now].Kids, parent, before, scope, drawn, true);
+				block = drawn;
+			}
+		}
+
 		public:
-			new(Scope scope, ViewNode node, JsValue anchor)
+			DomNode? Anchor;
+
+			new(Scope scope, ViewNode node)
 			{
 				this.scope = scope;
 				this.node = node;
-				this.anchor = anchor;
 				shown = -1;
 			}
 
+			/// While hydrating: its branch taken where the server wrote it (before its anchor, taken after it).
+			First(DomNode parent) { Show(Choose(), parent, null); }
+
 			override Update()
 			{
-				i32 now = -1;
-				loop (i32 i = 0; i < node.Branches.Count && now < 0; i++)
-				{
-					i32 condition = node.Branches[i].Condition;
-					if (condition < 0 || scope.Owner.ViewEval(condition, scope.Locals) is bool b && b)
-						now = i;
-				}
-				if (now != shown)
+				i32 now = Choose();
+				if (now != shown && Anchor is DomNode anchor && anchor.Parent() is DomNode parent)
 				{
 					if (block is Block old)
 						old.Remove();
 					block = null;
-					shown = now;
-					if (now >= 0)
-					{
-						Block drawn = new Block();
-						Renderer.Draw(node.Branches[now].Kids, anchor.Get("parentNode"), anchor, scope, drawn, true);
-						block = drawn;
-					}
+					Show(now, parent, anchor);
 				}
 				if (block is Block current)
 					current.Update();
@@ -557,7 +1250,8 @@ into namespace System.Web.Components
 			{
 				if (block is Block old)
 					old.Remove();
-				Dom.Remove(anchor);
+				if (Anchor is DomNode anchor)
+					anchor.Remove();
 			}
 	}
 
@@ -569,10 +1263,10 @@ into namespace System.Web.Components
 			List<any> Locals;
 			Block Drawn;
 			/// What it drew is between these two (a component's nodes, an @if's content: all of it moves together).
-			JsValue Start;
-			JsValue End;
+			DomNode Start;
+			DomNode End;
 
-			new(str key, List<any> locals, Block drawn, JsValue start, JsValue end)
+			new(str key, List<any> locals, Block drawn, DomNode start, DomNode end)
 			{
 				Key = key;
 				Locals = locals;
@@ -582,25 +1276,26 @@ into namespace System.Web.Components
 			}
 
 			/// Puts all it drew before `before`, in order.
-			MoveBefore(JsValue parent, JsValue before)
+			MoveBefore(DomNode parent, DomNode before)
 			{
-				List<JsValue> nodes = new List<JsValue>();
+				List<DomNode> nodes = new List<DomNode>();
 				nodes.Add(Start);
-				JsValue node = Start;
-				loop (!node.Same(End) && !node.IsNullish)
+				DomNode? node = Start;
+				loop (node is DomNode at && !at.Same(End))
 				{
-					node = node.Get("nextSibling");
-					nodes.Add(node);
+					node = at.Next();
+					if (node is DomNode next)
+						nodes.Add(next);
 				}
 				loop (i32 i = 0; i < nodes.Count; i++)
-					Dom.Insert(parent, nodes[i], before);
+					parent.Insert(nodes[i], before);
 			}
 
 			Remove()
 			{
 				Drawn.Remove();
-				Dom.Remove(Start);
-				Dom.Remove(End);
+				Start.Remove();
+				End.Remove();
 			}
 	}
 
@@ -609,34 +1304,71 @@ into namespace System.Web.Components
 	{
 		Scope scope;
 		ViewNode node;
-		JsValue anchor;
 		List<EachItem> items;
 
+		/// The values of item `i` (the loops' around it, then its item and index) and its key.
+		Locals(any value, i32 i) : List<any>
+		{
+			List<any> locals = new List<any>();
+			locals.AddRange(scope.Locals);
+			locals.Add(value);
+			locals.Add(i);
+			return locals;
+		}
+
+		Key(List<any> locals, i32 i) : str => node.Key >= 0 ? Texts.Of(scope.Owner.ViewEval(node.Key, locals)) : "#" + i;
+
+		/// An item drawn into `parent` before `before`: its start, its nodes and its end.
+		Item(str key, List<any> locals, DomNode parent, DomNode? before) : EachItem
+		{
+			Surface page = parent.Page();
+			Block drawn = new Block();
+			DomNode start = page.NewAnchor(parent, before);
+			if (page.Hydrating())
+			{
+				Renderer.Draw(node.Kids, parent, null, new Scope(scope.Owner, locals), drawn, true);
+				return new EachItem(key, locals, drawn, start, page.NewAnchor(parent, null));
+			}
+			DomNode end = page.NewAnchor(parent, before);
+			Renderer.Draw(node.Kids, parent, end, new Scope(scope.Owner, locals), drawn, true);
+			return new EachItem(key, locals, drawn, start, end);
+		}
+
 		public:
-			new(Scope scope, ViewNode node, JsValue anchor)
+			DomNode? Anchor;
+
+			new(Scope scope, ViewNode node)
 			{
 				this.scope = scope;
 				this.node = node;
-				this.anchor = anchor;
 				items = new List<EachItem>();
+			}
+
+			/// While hydrating: its items taken where the server wrote them (before its anchor, taken after them).
+			First(DomNode parent)
+			{
+				List<any> values = scope.Owner.ViewItems(node.Fragment, scope.Locals);
+				loop (i32 i = 0; i < values.Count; i++)
+				{
+					List<any> locals = Locals(values[i], i);
+					items.Add(Item(Key(locals, i), locals, parent, null));
+				}
 			}
 
 			override Update()
 			{
+				if (Anchor is not DomNode anchor || anchor.Parent() is not DomNode parent)
+					return;
 				List<any> values = scope.Owner.ViewItems(node.Fragment, scope.Locals);
 				Dictionary<str, EachItem> old = new Dictionary<str, EachItem>();
 				loop (i32 i = 0; i < items.Count; i++)
 					old.Set(items[i].Key, items[i]);
 				List<EachItem> now = new List<EachItem>();
-				JsValue parent = anchor.Get("parentNode");
 				bool moved = false;
 				loop (i32 i = 0; i < values.Count; i++)
 				{
-					List<any> locals = new List<any>();
-					locals.AddRange(scope.Locals);
-					locals.Add(values[i]);
-					locals.Add(i);
-					str key = node.Key >= 0 ? Texts.Of(scope.Owner.ViewEval(node.Key, locals)) : "#" + i;
+					List<any> locals = Locals(values[i], i);
+					str key = Key(locals, i);
 					if (old.ContainsKey(key))
 					{
 						EachItem kept = old.Get(key);
@@ -649,13 +1381,7 @@ into namespace System.Web.Components
 					}
 					else
 					{
-						Block drawn = new Block();
-						JsValue start = Dom.Anchor();
-						JsValue end = Dom.Anchor();
-						Dom.Insert(parent, start, anchor);
-						Dom.Insert(parent, end, anchor);
-						Renderer.Draw(node.Kids, parent, end, new Scope(scope.Owner, locals), drawn, true);
-						now.Add(new EachItem(key, locals, drawn, start, end));
+						now.Add(Item(key, locals, parent, anchor));
 						moved = true;
 					}
 				}
@@ -677,7 +1403,8 @@ into namespace System.Web.Components
 			{
 				loop (i32 i = 0; i < items.Count; i++)
 					items[i].Remove();
-				Dom.Remove(anchor);
+				if (Anchor is DomNode anchor)
+					anchor.Remove();
 			}
 	}
 
@@ -741,91 +1468,92 @@ into namespace System.Web.Components
 			new(List<ViewNode> nodes, Scope where) { Nodes = nodes; Where = where; }
 	}
 
-	/// Draws a template's nodes into the DOM.
+	/// Draws a template's nodes into a page (the browser's, or one in memory).
 	public static class Renderer
 	{
-		On(Scope scope, ViewAttr attr, JsValue element)
+		On(Scope scope, ViewAttr attr, DomNode element)
 		{
 			Scope s = scope;
 			ViewAttr a = attr;
-			JsValue handler = JsValue.Action(args =>
+			element.Listen(attr.Name, attr.Prevent, attr.Stop, attr.Once, e =>
 			{
-				JsValue e = args[0];
-				if (a.Prevent)
-					e.Call("preventDefault");
-				if (a.Stop)
-					e.Call("stopPropagation");
-				s.Owner.ViewHandle(a.Fragment, s.Locals, new Event(e));
+				s.Owner.ViewHandle(a.Fragment, s.Locals, e);
 				App.Refresh();
 			});
-			if (attr.Once)
-				element.Call("addEventListener", JsValue.From(attr.Name), handler, JsValue.Eval("({ once: true })"));
-			else
-				element.Call("addEventListener", JsValue.From(attr.Name), handler);
 		}
 
 		public:
-			/// Draws `nodes` into `parent` before `before` (undefined: at the end), their bindings into `block`;
-			/// `top`: the nodes drawn are the block's top ones.
-			static Draw(List<ViewNode> nodes, JsValue parent, JsValue before, Scope scope, Block block, bool top)
+			/// Draws `nodes` into `parent` before `before` (null: at the end), their bindings into `block`; `top`: the
+			/// nodes drawn are the block's top ones. While hydrating, the nodes are the page's, taken in its order: what an
+			/// @if, an @each, a component or a slot draws comes before its anchor.
+			static Draw(List<ViewNode> nodes, DomNode parent, DomNode? before, Scope scope, Block block, bool top)
 			{
+				Surface page = parent.Page();
+				bool hydrating = page.Hydrating();
 				loop (i32 i = 0; i < nodes.Count; i++)
 				{
 					ViewNode node = nodes[i];
-					JsValue drawn = JsValue.Undefined;
+					DomNode? drawn = null;
 					if (node.Kind == "text")
-						drawn = Dom.Text(node.Text);
+						drawn = page.NewText(parent, before, node.Text);
 					else if (node.Kind == "expr")
 					{
-						drawn = Dom.Text("");
-						block.Bindings.Add(new TextBinding(scope, node.Fragment, drawn));
+						DomNode text = page.NewText(parent, before, "");
+						block.Bindings.Add(new TextBinding(scope, node.Fragment, text));
+						drawn = text;
 					}
 					else if (node.Kind == "html")
 					{
-						drawn = Dom.Document.Call("createElement", JsValue.From("span"));
-						drawn.Get("style").Call("setProperty", JsValue.From("display"), JsValue.From("contents"));
-						block.Bindings.Add(new HtmlBinding(scope, node.Fragment, drawn));
+						DomNode span = page.NewElement(parent, before, "span");
+						span.SetStyle("display", "contents");
+						block.Bindings.Add(new HtmlBinding(scope, node.Fragment, span));
+						drawn = span;
 					}
 					else if (node.Kind == "el")
 					{
-						drawn = Dom.Document.Call("createElement", JsValue.From(node.Text));
+						DomNode element = page.NewElement(parent, before, node.Text);
 						loop (i32 a = 0; a < node.Attrs.Count; a++)
 						{
 							ViewAttr attr = node.Attrs[a];
 							if (attr.Kind == "static")
-								drawn.Call("setAttribute", JsValue.From(attr.Name), JsValue.From(attr.Value));
+								element.SetAttribute(attr.Name, attr.Value);
 							else if (attr.Kind == "attr")
-								block.Bindings.Add(new AttrBinding(scope, attr, drawn));
+								block.Bindings.Add(new AttrBinding(scope, attr, element));
 							else if (attr.Kind == "class")
-								block.Bindings.Add(new ClassBinding(scope, attr, drawn));
+								block.Bindings.Add(new ClassBinding(scope, attr, element));
 							else if (attr.Kind == "style")
-								block.Bindings.Add(new StyleBinding(scope, attr, drawn));
+								block.Bindings.Add(new StyleBinding(scope, attr, element));
 							else if (attr.Kind == "on")
-								On(scope, attr, drawn);
+								On(scope, attr, element);
 							else if (attr.Kind == "bind")
-								block.Bindings.Add(new BindBinding(scope, attr, drawn));
-							else if (attr.Kind == "ref")
-								scope.Owner.ViewAssign(attr.Fragment, scope.Locals, new Element(drawn));
+								block.Bindings.Add(new BindBinding(scope, attr, element));
+							else if (attr.Kind == "ref" && element.AsElement() is Element el)
+								scope.Owner.ViewAssign(attr.Fragment, scope.Locals, el);
 						}
-						Draw(node.Kids, drawn, JsValue.Undefined, scope, block, false);
+						Draw(node.Kids, element, null, scope, block, false);
+						if (hydrating)
+							page.Finish(element);
+						drawn = element;
 					}
 					else if (node.Kind == "if")
 					{
-						drawn = Dom.Anchor();
-						Dom.Insert(parent, drawn, before);
-						block.Bindings.Add(new IfBinding(scope, node, drawn));
-						if (top)
-							block.Tops.Add(drawn);
-						continue;
+						IfBinding binding = new IfBinding(scope, node);
+						if (hydrating)
+							binding.First(parent);
+						DomNode anchor = page.NewAnchor(parent, before);
+						binding.Anchor = anchor;
+						block.Bindings.Add(binding);
+						drawn = anchor;
 					}
 					else if (node.Kind == "each")
 					{
-						drawn = Dom.Anchor();
-						Dom.Insert(parent, drawn, before);
-						block.Bindings.Add(new EachBinding(scope, node, drawn));
-						if (top)
-							block.Tops.Add(drawn);
-						continue;
+						EachBinding binding = new EachBinding(scope, node);
+						if (hydrating)
+							binding.First(parent);
+						DomNode anchor = page.NewAnchor(parent, before);
+						binding.Anchor = anchor;
+						block.Bindings.Add(binding);
+						drawn = anchor;
 					}
 					else if (node.Kind == "comp")
 					{
@@ -834,33 +1562,44 @@ into namespace System.Web.Components
 						loop (i32 e = 0; e < node.EventEmitters.Count; e++)
 							scope.Owner.ViewEmitter(node.EventEmitters[e], child).Listen(scope.Owner, node.EventHandlers[e], scope.Locals);
 						ChildBinding binding = new ChildBinding(scope, node, child);
-						drawn = Dom.Anchor();
-						Dom.Insert(parent, drawn, before);
 						// Its properties first: what it draws the first time already has them.
 						binding.Update();
-						child.ViewMount(parent, drawn);
+						if (hydrating)
+						{
+							child.ViewMount(parent, null);
+							DomNode anchor = page.NewAnchor(parent, before);
+							child.ViewAnchor(anchor);
+							drawn = anchor;
+						}
+						else
+						{
+							DomNode anchor = page.NewAnchor(parent, before);
+							child.ViewMount(parent, anchor);
+							drawn = anchor;
+						}
 						block.Bindings.Add(binding);
-						if (top)
-							block.Tops.Add(drawn);
-						continue;
 					}
 					else if (node.Kind == "slot")
 					{
 						if (scope.Owner.ViewContent is Content content)
 						{
-							drawn = Dom.Anchor();
-							Dom.Insert(parent, drawn, before);
 							Block inside = new Block();
-							Draw(content.Nodes, parent, drawn, content.Where, inside, true);
+							if (hydrating)
+							{
+								Draw(content.Nodes, parent, null, content.Where, inside, true);
+								drawn = page.NewAnchor(parent, before);
+							}
+							else
+							{
+								DomNode anchor = page.NewAnchor(parent, before);
+								Draw(content.Nodes, parent, anchor, content.Where, inside, true);
+								drawn = anchor;
+							}
 							block.Bindings.Add(new SlotBinding(inside));
-							if (top)
-								block.Tops.Add(drawn);
 						}
-						continue;
 					}
-					Dom.Insert(parent, drawn, before);
-					if (top)
-						block.Tops.Add(drawn);
+					if (top && drawn is DomNode put)
+						block.Tops.Add(put);
 				}
 			}
 	}
@@ -905,7 +1644,7 @@ into namespace System.Web.Components
 	public class Component
 	{
 		Block? drawn;
-		JsValue? anchor;
+		DomNode? anchor;
 
 		public:
 			/// What the parent wrote between the component's tags (drawn at `<slot/>`).
@@ -935,7 +1674,7 @@ into namespace System.Web.Components
 			/// An Emitter of a component of the view.
 			virtual ViewEmitter(i32 id, Component child) : Emitter => new Emitter();
 
-			/// After the component is drawn.
+			/// After the component is drawn (in a live page: not when it is only written as HTML).
 			virtual Mounted() { }
 
 			/// After each time the component is drawn again.
@@ -947,16 +1686,27 @@ into namespace System.Web.Components
 			/// Draws the page again (after a change that did not come from one of its events: a timer, an answer).
 			Refresh() { App.Refresh(); }
 
-			/// Draws the component into `parent`, before `before`.
-			ViewMount(JsValue parent, JsValue before)
+			/// Draws the component into `parent`, before `before` (null: at the end). While hydrating it takes the nodes
+			/// already there, and its values are written after all of the page is taken.
+			ViewMount(DomNode parent, DomNode? before)
 			{
 				anchor = before;
+				Surface page = parent.Page();
 				Block block = new Block();
 				Renderer.Draw(Templates.Of(ViewTemplate()), parent, before, new Scope(this, new List<any>()), block, true);
 				drawn = block;
+				if (page.Hydrating())
+				{
+					page.Later(this);
+					return;
+				}
 				block.Update();
-				Mounted();
+				if (page.Live())
+					Mounted();
 			}
+
+			/// Where it was drawn (its anchor), when it is known after it is drawn (hydrating).
+			ViewAnchor(DomNode at) { anchor = at; }
 
 			/// Evaluates its bindings again.
 			ViewUpdate()
@@ -973,8 +1723,8 @@ into namespace System.Web.Components
 			{
 				if (drawn is Block block)
 					block.Remove();
-				if (anchor is JsValue a)
-					Dom.Remove(a);
+				if (anchor is DomNode a)
+					a.Remove();
 				drawn = null;
 				Unmounted();
 			}
@@ -995,22 +1745,78 @@ into namespace System.Web.Components
 			}
 	}
 
-	/// The page's components: the root mounted, and all drawn again after each event.
+	/// The page's components: in the browser (Mount, Hydrate) or on a server (Render, and Server for a live page). All
+	/// are drawn again after each event.
 	public static class App
 	{
 		List<Component> roots = new List<Component>();
 		bool updating = false;
 		bool again = false;
 
+		static Host(str selector) : Element
+		{
+			if (Document.Find(selector) is not Element host)
+				throw new ArgumentError("no element " + selector + " in the page");
+			return host;
+		}
+
 		public:
-			/// Draws `root` into the element `selector` names (its content replaced).
+			/// Draws `root` into the element `selector` names (its content replaced: what a server wrote is drawn anew).
 			static Mount(Component root, str selector)
 			{
-				if (Document.Find(selector) is not Element host)
-					throw new ArgumentError("no element " + selector + " in the page");
+				Element host = Host(selector);
 				host.Html = "";
 				roots.Add(root);
-				root.ViewMount(host.Js, JsValue.Undefined);
+				root.ViewMount(new BrowserNode(host.Js), null);
+			}
+
+			/// Takes over the HTML a server wrote of `root` (App.Render) into the element `selector` names: its nodes are
+			/// kept and its events heard. If the page is not what `root` draws, it is drawn anew (as Mount). Whether the
+			/// page was kept.
+			static Hydrate(Component root, str selector) : bool
+			{
+				Element host = Host(selector);
+				BrowserNode node = new BrowserNode(host.Js);
+				BrowserSurface page = BrowserSurface.Instance;
+				bool kept = true;
+				page.Hydrate(true);
+				try
+				{
+					root.ViewMount(node, null);
+					page.Finish(node);
+				}
+				catch (HydrationError e)
+				{
+					kept = false;
+				}
+				page.Hydrate(false);
+				if (!kept)
+				{
+					page.Mount(false);
+					Mount(root, selector);
+					return false;
+				}
+				roots.Add(root);
+				root.ViewUpdate();
+				page.Mount(true);
+				return true;
+			}
+
+			/// The HTML of `root` drawn once, with no page (on a server, in any build): what Hydrate takes over.
+			static Render(Component root) : str
+			{
+				MemorySurface page = new MemorySurface(false);
+				root.ViewMount(page.Root, null);
+				return page.Html();
+			}
+
+			/// The components drawn again after each event (a server keeps a list for each page and uses it while it
+			/// answers that page): the ones there before.
+			static Use(List<Component> now) : List<Component>
+			{
+				List<Component> before = roots;
+				roots = now;
+				return before;
 			}
 
 			/// Evaluates every component's bindings again and writes what changed.

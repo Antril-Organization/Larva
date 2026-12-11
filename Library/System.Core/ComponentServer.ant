@@ -1,0 +1,280 @@
+// Pages whose components live on a server (System.Web.Components.Server): the server draws a page in memory and
+// writes it as HTML for the first paint, with a small script; the browser then draws the same nodes, tells the server
+// of each event its handlers listen to (an HTTP POST) and applies what the server answers changed. The components'
+// code runs only on the server, in any build that has TCP (a native one).
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Net;
+import System.Text;
+import System.Threading;
+import System.Web;
+
+into namespace System.Web.Components
+{
+	/// A browser's page on a server: its nodes in memory and its components.
+	public final class ServerPage
+	{
+		public:
+			str Id;
+			MemorySurface Page;
+			List<Component> Roots;
+
+			new(str id, Component root)
+			{
+				Id = id;
+				Page = new MemorySurface(true);
+				Roots = new List<Component>();
+				Roots.Add(root);
+			}
+	}
+
+	/// What a server answers a request: its status, its content's type and the content.
+	public final class ServerAnswer
+	{
+		public:
+			i32 Status;
+			str Type;
+			str Body;
+
+			new(i32 status, str type, str body) { Status = status; Type = type; Body = body; }
+	}
+
+	/// Serves a page whose components live here: `new Server(() => new Counter()).Listen(8080)`. Each browser that
+	/// opens it gets its own components; their handlers run here, and only what changes in the page goes back.
+	public final class Server
+	{
+		/// What the browser runs: it draws the page's nodes, sends the events they listen to, applies what changed.
+		static Script() : str =>
+			"function weave(page, changes) {\n"
+			+ "  const host = document.getElementById(\"app\"), nodes = new Map([[0, host]]);\n"
+			+ "  let queue = Promise.resolve();\n"
+			+ "  const send = (id, e) => {\n"
+			+ "    const t = e.target, body = JSON.stringify({ s: page, id, type: e.type, key: e.key || \"\",\n"
+			+ "      value: t && t.value != null ? String(t.value) : \"\", checked: !!(t && t.checked) });\n"
+			+ "    queue = queue.then(() => fetch(\"/_weave/event\", { method: \"POST\", headers: { \"Content-Type\": \"application/json\" }, body })\n"
+			+ "      .then(r => r.json()).then(apply)).catch(error => console.error(\"weave:\", error));\n"
+			+ "  };\n"
+			+ "  const apply = changes => {\n"
+			+ "    for (const c of changes) {\n"
+			+ "      const n = nodes.get(c[1]);\n"
+			+ "      switch (c[0]) {\n"
+			+ "        case \"reload\": location.reload(); return;\n"
+			+ "        case \"new\": nodes.set(c[1], c[2] === 1 ? document.createElement(c[3]) : c[2] === 3 ? document.createTextNode(c[3]) : document.createComment(\"\")); break;\n"
+			+ "        case \"insert\": n.insertBefore(nodes.get(c[2]), c[3] >= 0 ? nodes.get(c[3]) : null); break;\n"
+			+ "        case \"remove\": n.remove(); break;\n"
+			+ "        case \"text\": n.nodeValue = c[2]; break;\n"
+			+ "        case \"html\": n.innerHTML = c[2]; break;\n"
+			+ "        case \"attr\": n.setAttribute(c[2], c[3]); break;\n"
+			+ "        case \"unattr\": n.removeAttribute(c[2]); break;\n"
+			+ "        case \"class\": n.classList.toggle(c[2], c[3]); break;\n"
+			+ "        case \"style\": if (c[3]) n.style.setProperty(c[2], c[3]); else n.style.removeProperty(c[2]); break;\n"
+			+ "        case \"prop\": n[c[2]] = c[3]; break;\n"
+			+ "        case \"listen\": n.addEventListener(c[2], e => { if (c[3]) e.preventDefault(); if (c[4]) e.stopPropagation(); send(c[1], e); }, { once: c[5] }); break;\n"
+			+ "      }\n"
+			+ "    }\n"
+			+ "  };\n"
+			+ "  host.textContent = \"\";\n"
+			+ "  apply(changes);\n"
+			+ "}\n";
+
+		func : Component make;
+		Dictionary<str, ServerPage> pages;
+		List<str> order;
+		Random random;
+		Lock guard;
+
+		/// A page's own key: a number and a random part (a page is only told of its own changes).
+		NewId() : str => (order.Count + 1).ToString() + "-" + random.Next(1000000000).ToString() + random.Next(1000000000).ToString();
+
+		static Field(JsonValue o, str key) : str
+		{
+			if (o.Get(key) is JsonValue v && v.Kind == JsonKind.String)
+				return v.AsString;
+			return "";
+		}
+
+		/// Answers one connection: one request (its head, then as many bytes as its Content-Length says).
+		Serve(TcpClient client)
+		{
+			try
+			{
+				NetworkStream stream = client.Stream;
+				List<u8> read = new List<u8>();
+				u8[] buffer = new u8[8192];
+				i32 head = -1;
+				i32 length = 0;
+				loop (true)
+				{
+					if (head >= 0 && read.Count >= head + 4 + length)
+						break;
+					i32 got = stream.Read(buffer, 0, buffer.Length);
+					if (got <= 0)
+						break;
+					loop (i32 i = 0; i < got; i++)
+						read.Add(buffer[i]);
+					if (head < 0)
+					{
+						head = HeadEnd(read);
+						if (head >= 0)
+							length = ContentLength(new String<u8>(read.GetRange(0, head).ToArray()));
+					}
+				}
+				if (head < 0)
+					return;
+				str request = new String<u8>(read.GetRange(0, head).ToArray());
+				List<str> first = request.Split('\n')[0].Trim().Split(' ');
+				if (first.Count < 2)
+					return;
+				i32 bodyLength = read.Count - head - 4 < length ? read.Count - head - 4 : length;
+				str body = new String<u8>(read.GetRange(head + 4, bodyLength).ToArray());
+				ServerAnswer answer = Answer(first[0], first[1], body);
+				u8[] content = answer.Body.Units();
+				str status = answer.Status == 200 ? "200 OK" : answer.Status == 404 ? "404 Not Found" : answer.Status.ToString() + " Error";
+				str written = "HTTP/1.1 " + status + "\r\nContent-Type: " + answer.Type + "; charset=utf-8\r\nContent-Length: " + content.Length.ToString()
+					+ "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+				stream.Write(written.Units());
+				stream.Write(content);
+			}
+			catch (Exception e)
+			{
+				Console.Error.WriteLine("weave server: " + e.Message);
+			}
+			finally
+			{
+				client.Close();
+			}
+		}
+
+		/// Where a request's head ends (its `\r\n\r\n`), or -1.
+		static HeadEnd(List<u8> read) : i32
+		{
+			loop (i32 i = 0; i + 3 < read.Count; i++)
+				if (read[i] == 13 && read[i + 1] == 10 && read[i + 2] == 13 && read[i + 3] == 10)
+					return i;
+			return -1;
+		}
+
+		static ContentLength(str head) : i32
+		{
+			List<str> lines = head.Split('\n');
+			loop (i32 i = 1; i < lines.Count; i++)
+			{
+				str line = lines[i].Trim();
+				if (line.ToLower().StartsWith("content-length:"))
+					return Int32.TryParse(line.Substring(15).Trim()) ?? 0;
+			}
+			return 0;
+		}
+
+		public:
+			/// The page's title.
+			str Title;
+
+			/// How many pages are kept at most: the oldest are forgotten (a browser that comes back to one opens it anew).
+			i32 Keep;
+
+			/// `make` makes the components of each page.
+			new(func : Component make)
+			{
+				this.make = make;
+				pages = new Dictionary<str, ServerPage>();
+				order = new List<str>();
+				random = new Random();
+				guard = new Lock();
+				Title = "Larva";
+				Keep = 1000;
+			}
+
+			/// A new page: its components drawn here, written as HTML with the script that keeps it live.
+			Open() : str
+			{
+				ServerPage page = new ServerPage(NewId(), make());
+				List<Component> before = App.Use(page.Roots);
+				try
+				{
+					page.Roots[0].ViewMount(page.Page.Root, null);
+				}
+				finally
+				{
+					App.Use(before);
+				}
+				str html = page.Page.Html();
+				str changes = page.Page.Take();
+				pages.Set(page.Id, page);
+				order.Add(page.Id);
+				if (order.Count > Keep)
+					pages.Remove(order.RemoveAt(0));
+				return "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>"
+					+ Markup.Escape(Title, false) + "</title></head>\n<body><div id=\"app\">" + html + "</div>\n<script>\n" + Script()
+					+ "weave(" + Markup.Json(page.Id) + ", " + changes + ");\n</script></body></html>\n";
+			}
+
+			/// An event of a page (`{s, id, type, value, checked, key}`): its handlers run here; what changed (a JSON
+			/// array; `[["reload"]]` for a page no longer kept).
+			Event(str json) : str
+			{
+				JsonValue o = JsonValue.Parse(json);
+				str id = Field(o, "s");
+				if (!pages.ContainsKey(id))
+					return "[[\"reload\"]]";
+				ServerPage page = pages.Get(id);
+				i32 number = o.Get("id") is JsonValue n && n.Kind == JsonKind.Number ? (i32)n.AsNumber : -1;
+				if (page.Page.Node(number) is not MemoryNode node)
+					return "[]";
+				str value = Field(o, "value");
+				bool isChecked = o.Get("checked") is JsonValue c && c.Kind == JsonKind.Bool && c.AsBool;
+				// The page's own state of the element first (what `bind:` reads), unsaid.
+				node.Value = value;
+				node.Checked = isChecked;
+				List<Component> before = App.Use(page.Roots);
+				try
+				{
+					node.Fire(new Event(Field(o, "type"), Field(o, "key"), value, isChecked));
+				}
+				finally
+				{
+					App.Use(before);
+				}
+				return page.Page.Take();
+			}
+
+			/// What a request is answered (`GET /` opens a page, `POST /_weave/event` is an event of one); one at a
+			/// time. A host with its own server can call it for its own paths.
+			Answer(str method, str path, str body) : ServerAnswer
+			{
+				guard.Lock();
+				try
+				{
+					if (method == "POST" && path == "/_weave/event")
+						return new ServerAnswer(200, "application/json", Event(body));
+					if (method == "GET" && (path == "/" || path.StartsWith("/?")))
+						return new ServerAnswer(200, "text/html", Open());
+					return new ServerAnswer(404, "text/plain", "not found");
+				}
+				catch (Exception e)
+				{
+					return new ServerAnswer(500, "text/plain", e.Message);
+				}
+				finally
+				{
+					guard.Unlock();
+				}
+			}
+
+			/// Serves the page at http://localhost:`port`/ (0: a port the system picks), each connection on its own
+			/// thread, until the program ends. It says where first: `weave: http://localhost:8080/`.
+			Listen(i32 port)
+			{
+				TcpListener listener = new TcpListener(port);
+				Console.Out.WriteLine("weave: http://localhost:" + listener.Port.ToString() + "/");
+				loop (true)
+				{
+					TcpClient client = listener.Accept();
+					Thread thread = new Thread(() => Serve(client));
+					thread.Start();
+				}
+			}
+	}
+}

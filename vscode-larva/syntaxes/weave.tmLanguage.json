@@ -24,6 +24,7 @@
       "patterns": [
         { "include": "#escape" },
         { "include": "#comment" },
+        { "include": "#language-directive" },
         { "include": "#file-directive" },
         { "include": "#code-directive" },
         { "include": "#style-directive" },
@@ -52,12 +53,21 @@
       "match": "&(?:#\\d+|#x[0-9A-Fa-f]+|\\w+);",
       "name": "constant.character.entity.html"
     },
-    "file-directive": {
-      "match": "^\\s*(@)(language|namespace|inherits|using|page)\\b\\s*(.*)$",
+    "language-directive": {
+      "match": "^\\s*(@)(language)\\b\\s*(.*)$",
       "captures": {
         "1": { "name": "punctuation.definition.keyword.weave" },
         "2": { "name": "keyword.control.directive.weave" },
-        "3": { "name": "entity.name.namespace.weave" }
+        "3": { "name": "entity.name.type.language.weave" }
+      }
+    },
+    "file-directive": {
+      "comment": "Any other @word at the start of a line is a directive: Weave's (@namespace, @page) or the language's (@import, @attribute, @implements... as its pack gives them). Its text is the language's code, so a new directive of the language needs nothing here.",
+      "match": "^\\s*(@)(?!(?:if|each|html|switch|code|prelude|style|language)\\b)([A-Za-z_]\\w*)\\b[ \\t]*(.*)$",
+      "captures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.directive.weave" },
+        "3": { "name": "meta.embedded.weave-code", "patterns": [{ "include": "#code-inside" }] }
       }
     },
     "code-directive": {
@@ -86,21 +96,24 @@
       "patterns": [{ "include": "source.css" }]
     },
     "if": {
-      "comment": "@if {condition}: the markup block after it is #block.",
+      "comment": "@if {condition} or @if (condition): the markup block after it is #block.",
       "begin": "(@)(if)\\b",
       "beginCaptures": {
         "1": { "name": "punctuation.definition.keyword.weave" },
         "2": { "name": "keyword.control.conditional.weave" }
       },
-      "end": "(?<=\\})|(?=\\{\\s*(?:<|@|$))",
-      "patterns": [{ "include": "#code" }]
+      "end": "(?<=[})])|(?=\\{\\s*(?:<|@|$))",
+      "patterns": [{ "include": "#code" }, { "include": "#parenthesized" }]
     },
     "else": {
-      "match": "(?<=\\})\\s*(else)\\b(?:\\s+(if)\\b)?",
-      "captures": {
+      "comment": "else, else if {condition}, else if (condition): up to its markup block.",
+      "begin": "(?<=\\})\\s*(else)\\b(?:\\s+(if)\\b)?",
+      "beginCaptures": {
         "1": { "name": "keyword.control.conditional.weave" },
         "2": { "name": "keyword.control.conditional.weave" }
-      }
+      },
+      "end": "(?<=[})])|(?=\\{\\s*(?:<|@|$))",
+      "patterns": [{ "include": "#code" }, { "include": "#parenthesized" }]
     },
     "each": {
       "comment": "@each item, i in {collection} key={key}: up to its markup block.",
@@ -114,6 +127,7 @@
         { "match": "\\b(in)\\b", "name": "keyword.control.loop.weave" },
         { "match": "\\b(key)\\s*(=)", "captures": { "1": { "name": "keyword.other.key.weave" }, "2": { "name": "punctuation.separator.key-value.weave" } } },
         { "include": "#code" },
+        { "include": "#parenthesized" },
         { "match": "[A-Za-z_]\\w*", "name": "variable.other.loop.weave" },
         { "match": ",", "name": "punctuation.separator.comma.weave" }
       ]
@@ -124,8 +138,8 @@
         "1": { "name": "punctuation.definition.keyword.weave" },
         "2": { "name": "keyword.other.html.weave" }
       },
-      "end": "(?<=\\})",
-      "patterns": [{ "include": "#code" }]
+      "end": "(?<=[})])",
+      "patterns": [{ "include": "#code" }, { "include": "#parenthesized" }]
     },
     "switch": {
       "match": "(@)(switch)\\b",
@@ -147,6 +161,15 @@
       "begin": "\\{",
       "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.weave" } },
       "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.weave" } },
+      "contentName": "meta.embedded.weave-code",
+      "patterns": [{ "include": "#code-inside" }]
+    },
+    "parenthesized": {
+      "comment": "(condition) after @if, else if, @each ... in and @html: the file's language.",
+      "begin": "\\(",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.weave" } },
+      "end": "\\)",
       "endCaptures": { "0": { "name": "punctuation.section.embedded.end.weave" } },
       "contentName": "meta.embedded.weave-code",
       "patterns": [{ "include": "#code-inside" }]
