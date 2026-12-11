@@ -530,14 +530,20 @@ namespace Larva.Polyglot
             dts.Append("}\n\n");
         }
 
+        // JavaScript forbids static "prototype". Shift the dollar-prefixed names too so the replacement stays unique.
+        private static string StaticMemberName(string name) => name.TrimStart('$') == "prototype" ? "$" + name : name;
+
         /// <summary>The members of a class: its instance ones, or its static ones.</summary>
         private void Members(PolyglotType type, bool instance)
         {
             foreach (var group in type.Members.Where(m => m.Kind != NameKind.Constructor && byMember.ContainsKey(m) && m.Source.IsStatic != instance)
                 .GroupBy(m => m.Names[TS].FirstOrDefault() ?? ""))
             {
-                string name = instance && group.Key.TrimStart('$') is ("dispose" or "__handle" or "constructor")
-                    ? "$" + group.Key : group.Key;
+                string name = group.Key;
+                if (!instance)
+                    name = StaticMemberName(name);
+                else if (name.TrimStart('$') is "dispose" or "__handle" or "constructor")
+                    name = "$" + name;
                 if (name.Length == 0)
                     continue;
                 var exports = group.SelectMany(m => byMember[m]).ToList();
@@ -644,6 +650,7 @@ namespace Larva.Polyglot
                         dts.Append($"    readonly {name}: {ts};\n");
                         break;
                     default:
+                        name = StaticMemberName(name);
                         js.Append($"    static {name} = {literal};\n");
                         dts.Append($"    static readonly {name}: {ts};\n");
                         break;
