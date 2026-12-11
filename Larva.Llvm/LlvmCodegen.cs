@@ -450,7 +450,8 @@ namespace Larva.Llvm
             Runtime("larva_js_kind", i64, i64);
             Runtime("larva_js_to_number", i64, i64);
             Runtime("larva_js_text", i64, i64);
-            Runtime("larva_js_text_take", v, ptr);
+            Runtime("larva_js_text_take", v, i64, ptr);
+            Runtime("larva_js_text_length", i64, i64);
             Runtime("larva_js_free", v, i64);
             Runtime("larva_js_thrown", i64);
             Runtime("larva_js_callback", i64, ptr, ptr);
@@ -459,6 +460,9 @@ namespace Larva.Llvm
             Runtime("larva_js_callback_return", v, i64);
             Runtime("larva_js_same", i64, i64, i64);
             Runtime("larva_js_eval", i64, ptr);
+            Runtime("larva_js_has", i64, i64, ptr);
+            Runtime("larva_js_error_text", i64, i64);
+            Runtime("larva_js_callback_dispose", v, i64);
             Runtime("larva_math_sqrt", i64, i64);
             Runtime("larva_math_sin", i64, i64);
             Runtime("larva_math_cos", i64, i64);

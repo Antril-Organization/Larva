@@ -31,6 +31,7 @@ into namespace System.Web
 		extern("js.string") StringNative(u8[] text) : i64;
 		extern("js.number") NumberNative(f64 value) : i64;
 		extern("js.bool") BoolNative(bool value) : i64;
+		extern("js.has") HasNative(i64 handle, u8[] key) : i64;
 		extern("js.get") GetNative(i64 handle, u8[] key) : i64;
 		extern("js.set") SetNative(i64 handle, u8[] key, i64 value) : i64;
 		extern("js.arg") ArgNative(i64 handle);
@@ -39,10 +40,13 @@ into namespace System.Web
 		extern("js.kind") KindNative(i64 handle) : i64;
 		extern("js.to.number") NumberOf(i64 handle) : f64;
 		extern("js.text") TextNative(i64 handle) : i64;
-		extern("js.text.take") TakeNative(u8[] bytes);
+		extern("js.text.take") TakeNative(i64 transfer, u8[] bytes);
+		extern("js.text.length") TextLengthNative(i64 transfer) : i64;
+		extern("js.error.text") ErrorTextNative(i64 handle) : i64;
 		extern("js.free") FreeNative(i64 handle);
 		extern("js.thrown") ThrownNative() : i64;
 		extern("js.callback") CallbackNative(func body) : i64;
+		extern("js.callback.dispose") DisposeCallbackNative(i64 handle);
 		extern("js.callback.count") CountNative() : i64;
 		extern("js.callback.arg") ArgOfNative(i64 index) : i64;
 		extern("js.callback.return") ReturnNative(i64 handle);
@@ -55,12 +59,16 @@ into namespace System.Web
 		static Checked(i64 handle, str what) : JsValue
 		{
 			if (handle == -1)
-			{
-				JsValue thrown = new JsValue(ThrownNative());
-				str message = thrown.Kind == JsKind.Object && thrown.Has("message") ? thrown.Get("message").ToString() : thrown.ToString();
-				throw new JsError(what + ": " + message, thrown);
-			}
+				throw Error(what);
 			return new JsValue(handle);
+		}
+
+		static Error(str what) : JsError
+		{
+			i64 original = ThrownNative();
+			JsValue thrown = new JsValue(original);
+			str message = TakeText(ErrorTextNative(original));
+			return new JsError(what + ": " + message, thrown);
 		}
 
 		static Push(JsValue[] args)
@@ -72,16 +80,33 @@ into namespace System.Web
 		/// The text of a value (as JavaScript's `String(value)`).
 		static TextOf(i64 handle) : str
 		{
-			i64 length = TextNative(handle);
-			u8[] bytes = new u8[(i32)length];
-			TakeNative(bytes);
-			return new String<u8>(bytes);
+			i64 transfer = TextNative(handle);
+			if (transfer == -1)
+				throw Error("String");
+			return TakeText(transfer);
+		}
+
+		static TakeText(i64 transfer) : str
+		{
+			try
+			{
+				u8[] bytes = new u8[(i32)TextLengthNative(transfer)];
+				TakeNative(transfer, bytes);
+				return new String<u8>(bytes);
+			}
+			finally { FreeNative(transfer); }
 		}
 
 		internal:
 			new(i64 handle) { this.handle = handle; }
 
 			i64 Handle { get => handle; }
+
+			DisposeCallback()
+			{
+				DisposeCallbackNative(handle);
+				Dispose();
+			}
 
 		public:
 			/// JavaScript's global object (`globalThis`: `window` in a page).
@@ -142,7 +167,10 @@ into namespace System.Web
 				JsKind kind = Kind;
 				if (kind != JsKind.Object && kind != JsKind.Function)
 					return false;
-				return !Get(name).IsUndefined;
+				i64 found = HasNative(handle, name.Units());
+				if (found == -1)
+					throw Error(name);
+				return found != 0;
 			}
 
 			/// Sets a property (`value.name = to`).
@@ -159,15 +187,17 @@ into namespace System.Web
 			/// Calls a method (`value.name(args...)`).
 			Call(str name, variadic JsValue[] args) : JsValue
 			{
+				u8[] key = name.Units();
 				Push(args);
-				return Checked(CallNative(handle, name.Units()), name);
+				return Checked(CallNative(handle, key), name);
 			}
 
 			/// Calls the value itself, a function (`value(args...)`).
 			Invoke(variadic JsValue[] args) : JsValue
 			{
+				u8[] key = "".Units();
 				Push(args);
-				return Checked(CallNative(handle, "".Units()), "call");
+				return Checked(CallNative(handle, key), "call");
 			}
 
 			/// Makes an object of the value, a class (`new value(args...)`).
@@ -286,10 +316,42 @@ into namespace System.Web
 			/// The first element inside it that matches a CSS selector.
 			Find(str selector) : Element? => Of(js.Call("querySelector", JsValue.From(selector)));
 
-			/// Runs `handler` on each `type` event (`click`, `input`, `submit`...).
-			On(str type, func<Event> handler)
+			/// Runs `handler` on each `type` event. Dispose the subscription to stop listening.
+			On(str type, func<Event> handler) : EventSubscription
 			{
-				js.Call("addEventListener", JsValue.From(type), JsValue.Action(args => handler(new Event(args[0]))));
+				JsValue eventType = JsValue.From(type);
+				JsValue listener = JsValue.Action(args => handler(new Event(args[0])));
+				EventSubscription subscription = new EventSubscription(js, eventType, listener);
+				js.Call("addEventListener", eventType, listener);
+				return subscription;
+			}
+	}
+
+	/// A listener registered by Element.On. It stays active until removed, even if this subscription is collected.
+	public final class EventSubscription
+	{
+		JsValue? target;
+		JsValue type;
+		JsValue listener;
+
+		internal:
+			new(JsValue target, JsValue type, JsValue listener)
+			{
+				this.target = target;
+				this.type = type;
+				this.listener = listener;
+			}
+
+		public:
+			/// Removes the listener and releases its captured values.
+			Dispose()
+			{
+				if (target is not JsValue current)
+					return;
+				current.Call("removeEventListener", type, listener);
+				target = null;
+				listener.DisposeCallback();
+				type.Dispose();
 			}
 	}
 

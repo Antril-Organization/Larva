@@ -201,8 +201,8 @@ namespace Larva.IR
             new(110, "ids.resolve", [Bytes, new ReferenceType(new ArrayType(IrType.I32), Mutable: true)], IrType.I64, "larva_ids_resolve"),
             new(111, "plugin.load", [Bytes], IrType.I64, "larva_plugin_load"),
             // JavaScript (WebAssembly only; elsewhere they stop the program). A JavaScript value is held by a handle (an
-            // i64; 0 is undefined) until `js.free`. Text crosses as UTF-8: in as bytes, out by `js.text` (its length,
-            // kept by the runtime) and `js.text.take` (copied into bytes). Arguments of `js.call` and `js.new` are pushed
+            // i64; 0 is undefined) until `js.free`. Text crosses as UTF-8: in as bytes, out by `js.text` (a transfer handle),
+            // `js.text.length` and `js.text.take` (copy into bytes), then `js.free`. Arguments of `js.call` and `js.new` are pushed
             // first with `js.arg`. A call that throws gives -1, and `js.thrown` the error's handle. `js.callback` makes
             // a JavaScript function of a function value (kept until `js.free`): when called, its arguments are read with
             // `js.callback.count` and `js.callback.arg`, and `js.callback.return` gives what it returns.
@@ -218,7 +218,7 @@ namespace Larva.IR
             new(121, "js.kind", [IrType.I64], IrType.I64, "larva_js_kind"),
             new(122, "js.to.number", [IrType.I64], IrType.F64, "larva_js_to_number"),
             new(123, "js.text", [IrType.I64], IrType.I64, "larva_js_text"),
-            new(124, "js.text.take", [MutableBytes], IrType.Unit, "larva_js_text_take"),
+            new(124, "js.text.take", [IrType.I64, MutableBytes], IrType.Unit, "larva_js_text_take"),
             new(125, "js.free", [IrType.I64], IrType.Unit, "larva_js_free"),
             new(126, "js.thrown", [], IrType.I64, "larva_js_thrown"),
             new(127, "js.callback", [Callback, CallbackEnvironment], IrType.I64, "larva_js_callback"),
@@ -227,6 +227,10 @@ namespace Larva.IR
             new(130, "js.callback.return", [IrType.I64], IrType.Unit, "larva_js_callback_return"),
             new(131, "js.same", [IrType.I64, IrType.I64], IrType.I64, "larva_js_same"),
             new(132, "js.eval", [Bytes], IrType.I64, "larva_js_eval"),
+            new(133, "js.has", [IrType.I64, Bytes], IrType.I64, "larva_js_has"),
+            new(134, "js.error.text", [IrType.I64], IrType.I64, "larva_js_error_text"),
+            new(135, "js.callback.dispose", [IrType.I64], IrType.Unit, "larva_js_callback_dispose"),
+            new(136, "js.text.length", [IrType.I64], IrType.I64, "larva_js_text_length"),
         ];
 
         private static readonly Dictionary<string, Info> byName = All.ToDictionary(i => i.Name);

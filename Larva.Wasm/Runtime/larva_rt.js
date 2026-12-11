@@ -524,7 +524,8 @@ export async function run(options = {}) {
     const jsValues = [undefined], jsFree = [], jsFrames = [];
     const jsUnpin = at => { const n = pins.get(at); if (n > 1) pins.set(at, n - 1); else pins.delete(at); };
     const jsFunctions = typeof FinalizationRegistry === "function" ? new FinalizationRegistry(jsUnpin) : null;
-    let jsArgs = [], jsThrown, jsText = new Uint8Array(0);
+    const jsCallbacks = new WeakMap();
+    let jsArgs = [], jsThrown;
     const jsEncoder = new TextEncoder();
     const jsHold = value => {
         if (value === undefined) return 0n;
@@ -536,6 +537,8 @@ export async function run(options = {}) {
     const jsUtf8 = at => { at = N(at); const length = Number(dv.getBigInt64(at, true)); return decoder.decode(bytes.subarray(at + 8, at + 8 + length)); };
     const jsTake = () => { const args = jsArgs; jsArgs = []; return args; };
     const jsTry = action => { try { return jsHold(action()); } catch (e) { jsThrown = e; return -1n; } };
+    // A finalizer can convert text while another transfer is allocating its destination.
+    const jsEncode = text => jsHold(jsEncoder.encode(text));
     const jsKind = value => value === undefined ? 0n : value === null ? 1n : ({ boolean: 2n, number: 3n, string: 4n, function: 5n, bigint: 7n, symbol: 8n })[typeof value] ?? 6n;
 
     const panics = { 1: (a, b) => `index ${a} out of bounds for length ${b}`, 2: () => "division by zero", 3: () => "unreachable code",
@@ -832,6 +835,11 @@ export async function run(options = {}) {
             larva_js_number: bits => jsHold(fromBits(bits)),
             larva_js_bool: value => jsHold(value !== 0),
             larva_js_get: (handle, at) => { const key = jsUtf8(at); return jsTry(() => jsValue(handle)[key]); },
+            larva_js_has: (handle, at) => {
+                const key = jsUtf8(at);
+                try { return Reflect.has(jsValue(handle), key) ? 1n : 0n; }
+                catch (e) { jsThrown = e; return -1n; }
+            },
             larva_js_set: (handle, at, value) => { const key = jsUtf8(at); try { jsValue(handle)[key] = jsValue(value); return 0n; } catch (e) { jsThrown = e; return -1n; } },
             larva_js_arg: handle => { jsArgs.push(jsValue(handle)); },
             larva_js_call: (handle, at) => {
@@ -841,26 +849,60 @@ export async function run(options = {}) {
             larva_js_new: handle => { const args = jsTake(), type = jsValue(handle); return jsTry(() => new type(...args)); },
             larva_js_kind: handle => jsKind(jsValue(handle)),
             larva_js_to_number: handle => toBits(Number(jsValue(handle))),
-            larva_js_text: handle => { const value = jsValue(handle); jsText = jsEncoder.encode(value === undefined ? "undefined" : String(value)); return BigInt(jsText.length); },
-            larva_js_text_take: at => { at = N(at); const length = Math.min(Number(dv.getBigInt64(at, true)), jsText.length); bytes.set(jsText.subarray(0, length), at + 8); },
+            larva_js_text: handle => {
+                try { return jsEncode(String(jsValue(handle))); }
+                catch (e) { jsThrown = e; return -1n; }
+            },
+            larva_js_error_text: handle => {
+                const value = jsValue(handle);
+                try {
+                    const object = value !== null && (typeof value === "object" || typeof value === "function");
+                    const message = object ? value.message : undefined;
+                    return jsEncode(String(message === undefined ? value : message));
+                } catch {
+                    return jsEncode("JavaScript exception");
+                }
+            },
+            larva_js_text_length: transfer => BigInt(jsValue(transfer).length),
+            larva_js_text_take: (transfer, at) => {
+                at = N(at);
+                const length = Number(dv.getBigInt64(at, true));
+                bytes.set(jsValue(transfer).subarray(0, length), at + 8);
+            },
             larva_js_free: handle => {
                 const i = Number(handle);
                 if (i <= 0 || i >= jsValues.length) return;
                 jsValues[i] = undefined;
                 jsFree.push(i);
             },
-            larva_js_thrown: () => jsHold(jsThrown),
+            larva_js_thrown: () => { const value = jsThrown; jsThrown = undefined; return jsHold(value); },
             larva_js_callback: (code, env) => {
                 const run = table.get(typeof table.length === "bigint" ? BigInt(code) : Number(code)), at = N(env);
                 pins.set(at, (pins.get(at) ?? 0) + 1);
+                const state = { at, active: 0, disposed: false };
                 const callback = function (...args) {
+                    if (state.disposed) return;
+                    state.active++;
                     const frame = { args, result: undefined };
                     jsFrames.push(frame);
-                    try { run(env); } finally { jsFrames.pop(); flush(); }
+                    try { run(env); } finally {
+                        jsFrames.pop();
+                        if (--state.active === 0 && state.disposed) jsUnpin(at);
+                        flush();
+                    }
                     return frame.result;
                 };
-                jsFunctions?.register(callback, at);
+                jsCallbacks.set(callback, state);
+                jsFunctions?.register(callback, at, callback);
                 return jsHold(callback);
+            },
+            larva_js_callback_dispose: handle => {
+                const callback = jsValue(handle), state = jsCallbacks.get(callback);
+                if (!state || state.disposed) return;
+                state.disposed = true;
+                jsCallbacks.delete(callback);
+                jsFunctions?.unregister(callback);
+                if (state.active === 0) jsUnpin(state.at);
             },
             larva_js_callback_count: () => BigInt(jsFrames.length ? jsFrames[jsFrames.length - 1].args.length : 0),
             larva_js_callback_arg: index => jsHold(jsFrames.length ? jsFrames[jsFrames.length - 1].args[Number(index)] : undefined),

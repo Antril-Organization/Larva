@@ -183,7 +183,7 @@ namespace Larva.Native
         [UnmanagedCallersOnly] private static long JsKey(long handle, void* key) { NoJavaScript(); return 0; }
         [UnmanagedCallersOnly] private static long JsSet(long handle, void* key, long value) { NoJavaScript(); return 0; }
         [UnmanagedCallersOnly] private static void JsUse(long handle) => NoJavaScript();
-        [UnmanagedCallersOnly] private static void JsTake(void* bytes) => NoJavaScript();
+        [UnmanagedCallersOnly] private static void JsTake(long transfer, void* bytes) => NoJavaScript();
         [UnmanagedCallersOnly] private static long JsNone() { NoJavaScript(); return 0; }
         [UnmanagedCallersOnly] private static long JsCallback(void* code, void* environment) { NoJavaScript(); return 0; }
         [UnmanagedCallersOnly] private static long JsSame(long a, long b) { NoJavaScript(); return 0; }
@@ -197,17 +197,17 @@ namespace Larva.Native
             var none = (nint)(delegate* unmanaged<long>)&JsNone;
             foreach (string name in new[] { "global", "string", "eval" })
                 symbols["larva_js_" + name] = text;
-            foreach (string name in new[] { "number", "new", "kind", "to_number", "text", "callback_arg" })
+            foreach (string name in new[] { "number", "new", "kind", "to_number", "text", "callback_arg", "error_text", "text_length" })
                 symbols["larva_js_" + name] = value;
-            foreach (string name in new[] { "get", "call" })
+            foreach (string name in new[] { "get", "call", "has" })
                 symbols["larva_js_" + name] = key;
-            foreach (string name in new[] { "arg", "free", "callback_return" })
+            foreach (string name in new[] { "arg", "free", "callback_return", "callback_dispose" })
                 symbols["larva_js_" + name] = use;
             foreach (string name in new[] { "thrown", "callback_count" })
                 symbols["larva_js_" + name] = none;
             symbols["larva_js_bool"] = (nint)(delegate* unmanaged<int, long>)&JsBool;
             symbols["larva_js_set"] = (nint)(delegate* unmanaged<long, void*, long, long>)&JsSet;
-            symbols["larva_js_text_take"] = (nint)(delegate* unmanaged<void*, void>)&JsTake;
+            symbols["larva_js_text_take"] = (nint)(delegate* unmanaged<long, void*, void>)&JsTake;
             symbols["larva_js_callback"] = (nint)(delegate* unmanaged<void*, void*, long>)&JsCallback;
             symbols["larva_js_same"] = (nint)(delegate* unmanaged<long, long, long>)&JsSame;
         }

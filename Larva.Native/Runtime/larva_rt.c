@@ -5269,7 +5269,7 @@ LARVA_API int64_t larva_js_new(int64_t handle) { (void)handle; LARVA_NO_JS; retu
 LARVA_API int64_t larva_js_kind(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
 LARVA_API int64_t larva_js_to_number(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
 LARVA_API int64_t larva_js_text(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
-LARVA_API void larva_js_text_take(int64_t *bytes) { (void)bytes; LARVA_NO_JS; }
+LARVA_API void larva_js_text_take(int64_t transfer, int64_t *bytes) { (void)transfer; (void)bytes; LARVA_NO_JS; }
 LARVA_API void larva_js_free(int64_t handle) { (void)handle; LARVA_NO_JS; }
 LARVA_API int64_t larva_js_thrown(void) { LARVA_NO_JS; return 0; }
 LARVA_API int64_t larva_js_callback(void *code, void *environment) { (void)code; (void)environment; LARVA_NO_JS; return 0; }
@@ -5278,6 +5278,10 @@ LARVA_API int64_t larva_js_callback_arg(int64_t index) { (void)index; LARVA_NO_J
 LARVA_API void larva_js_callback_return(int64_t handle) { (void)handle; LARVA_NO_JS; }
 LARVA_API int64_t larva_js_same(int64_t a, int64_t b) { (void)a; (void)b; LARVA_NO_JS; return 0; }
 LARVA_API int64_t larva_js_eval(const int64_t *code) { (void)code; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_has(int64_t handle, const int64_t *key) { (void)handle; (void)key; LARVA_NO_JS; return 0; }
+LARVA_API int64_t larva_js_error_text(int64_t handle) { (void)handle; LARVA_NO_JS; return 0; }
+LARVA_API void larva_js_callback_dispose(int64_t handle) { (void)handle; LARVA_NO_JS; }
+LARVA_API int64_t larva_js_text_length(int64_t transfer) { (void)transfer; LARVA_NO_JS; return 0; }
 
 /* Loads the plugin at `path` (length, then UTF-8 bytes) into this program: 0, or 1 it cannot be loaded, 2 it is not a
    Larva plugin, 3 it was built for another runtime or library, 4 its start failed. */

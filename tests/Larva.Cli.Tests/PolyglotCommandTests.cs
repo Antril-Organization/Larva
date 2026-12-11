@@ -233,38 +233,60 @@ public sealed class PolyglotCommandTests
 
     private const string Shop = """
         import System;
+        import System.Web;
 
         into namespace Shop
         {
-        	public enum Size { Small, Large }
+            public enum Size { Small, Large }
+            public enum Serial : u64 { First = 18446744073709551615 }
+            public interface ILabel { Label() : str; }
 
-        	/// A cart that adds up its items.
-        	public class Cart
-        	{
-        		f64 total;
+            /// A cart that adds up its items.
+            public class Cart : ILabel
+            {
+                f64 total;
 
-        		public:
-        			str Owner { get; set; }
-        			Size Kind { get; set; }
+                public:
+                    str Owner { get; set; }
+                    Size Kind { get; set; }
 
-        			new(str owner) { Owner = owner; Kind = Size.Small; }
+                    Dispose() : i32 => 42;
 
-        			Add(f64 price) : f64
-        			{
-        				if (price < 0)
-        					throw new ArgumentError("a price is not negative");
-        				total += price;
-        				return total;
-        			}
+                    new(str owner) { Owner = owner; Kind = Size.Small; }
 
-        			f64 Total { get => total; }
+                    Add(f64 price) : f64
+                    {
+                        if (price < 0)
+                            throw new ArgumentError("a price is not negative");
+                        total += price;
+                        return total;
+                    }
 
-        			Label() : str => Owner + ": " + total;
+                    f64 Total { get => total; }
 
-        			static Factorial(i32 n) : i64 => n <= 1 ? 1 : n * Factorial(n - 1);
-        	}
+                    Label() : str => Owner + ": " + total;
 
-        	public Greet(str name) : str { return "¡Hola, " + name + "!"; }
+                    static Factorial(i32 n) : i64 => n <= 1 ? 1 : n * Factorial(n - 1);
+            }
+
+            public Greet(str a0) : str { return "¡Hola, " + a0 + "!"; }
+            public Echo(i32 r) : i32 => r;
+            public Join(str a0, str second) : str => a0 + second;
+            public EchoSerial(Serial serial) : Serial => serial;
+            public Width(i8 value) : i32 => 8;
+            public Width(i32 value) : i32 => 32;
+            public Touch(i32 value) { }
+            public Touch(str value) { }
+            public ReadLabel(ILabel label) : str => label.Label();
+            public ReadLabel(str label) : str => label;
+            public AsLabel(Cart cart) : ILabel => cart;
+            public RunHook() : i32 { JsValue.Named("hook").Invoke(); return 9; }
+        }
+
+        into namespace Another.Shop
+        {
+            public Greet(str name) : str => name;
+            public class Cart { }
         }
 
         """;
@@ -298,22 +320,69 @@ public sealed class PolyglotCommandTests
         Assert.Equal(["js"], Directory.GetDirectories(polyglot).Select(Path.GetFileName)); // no native library
         Assert.Equal(["shop.d.ts", "shop.js", "shop.runtime.js", "shop.wasm"], Directory.GetFiles(js).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         string declarations = File.ReadAllText(Path.Combine(js, "shop.d.ts")).ReplaceLineEndings("\n");
-        Assert.Contains("/** A cart that adds up its items. */\nexport declare class Cart extends LarvaObject {\n    constructor(owner: string);", declarations);
+        Assert.Contains("/** A cart that adds up its items. */\nexport declare class $shop$Cart extends LarvaObject {\n    constructor(owner: string);", declarations);
         Assert.Contains("    add(price: number): number;", declarations);
         Assert.Contains("    static factorial(n: number): bigint;", declarations);
-        Assert.Contains("export declare function greet(name: string): string;", declarations);
+        Assert.Contains("export declare function $shop$greet(a0: string): string;", declarations);
 
         if (Node() is not { } node)
             return;
+        // Expose a count of live temporary text buffers while leaving the actual Wasm runtime in use.
+        string runtime = Path.Combine(js, "shop.runtime.js");
+        File.Move(runtime, Path.Combine(js, "shop.actual-runtime.js"));
+        File.WriteAllText(runtime, """
+            import { run as actualRun } from "./shop.actual-runtime.js";
+            export const texts = new Set();
+            export async function run(options) {
+                const runtime = await actualRun(options);
+                return {
+                    ...runtime,
+                    text(value) {
+                        const text = runtime.text(value);
+                        texts.add(BigInt(text[0]));
+                        return text;
+                    },
+                    free(at) {
+                        texts.delete(at);
+                        runtime.free(at);
+                    },
+                };
+            }
+            """);
         File.WriteAllText(Path.Combine(js, "use.mjs"), """
-            import { Cart, Size, greet, LarvaError } from "./shop.js";
+            import assert from "node:assert/strict";
+            import { texts } from "./shop.runtime.js";
+            import { $shop$Cart as Cart, $another$shop$Cart as OtherCart, Size, Serial, $shop$greet as greet,
+                $another$shop$greet as otherGreet, LarvaError, echo, echoSerial, width, touch, readLabel, asLabel, runHook, join } from "./shop.js";
             const cart = new Cart("Ana");
             cart.add(2.5);
             cart.kind = Size.Large;
             console.log(cart.add(1), cart.total, cart.owner, cart.kind, cart.label());
             console.log(Cart.factorial(20), greet("José"));
             try { cart.add(-1); } catch (e) { console.log(e instanceof LarvaError, e.type, e.message); }
-            cart.dispose();
+            assert.equal(echo(33), 33);
+            assert.equal(join("a", "b"), "ab");
+            assert.equal(texts.size, 0);
+            assert.throws(() => join("allocated", null), TypeError);
+            assert.equal(texts.size, 0);
+            assert.equal(otherGreet("hi"), "hi");
+            new OtherCart().dispose();
+            assert.equal(echoSerial(Serial.First), 18446744073709551615n);
+            assert.equal(width(127), 8);
+            assert.equal(width(1000), 32);
+            assert.throws(() => width(1.25), TypeError);
+            assert.equal(touch(1), undefined);
+            assert.equal(touch(""), undefined);
+            assert.equal(readLabel(cart), "Ana: 3.5");
+            assert.equal(readLabel("text"), "text");
+            const wrapped = asLabel(cart);
+            assert.ok(wrapped instanceof Cart);
+            assert.equal(wrapped.label(), "Ana: 3.5");
+            wrapped.dispose();
+            globalThis.hook = () => { assert.throws(() => cart.add(-1), LarvaError); };
+            assert.equal(runHook(), 9);
+            assert.equal(cart.$dispose(), 42);
+            cart[Symbol.dispose]();
             try { cart.label(); } catch (e) { console.log(e.constructor.name, e.message); }
             try { new Cart(null); } catch (e) { console.log(e.constructor.name, e.message); }
             """);
@@ -323,7 +392,7 @@ public sealed class PolyglotCommandTests
             3.5 3.5 Ana 1 Ana: 3.5
             2432902008176640000n ¡Hola, José!
             true System.ArgumentError a price is not negative
-            TypeError this Cart was disposed
+            TypeError this $shop$Cart was disposed
             TypeError owner: a string is needed, not null
 
             """.ReplaceLineEndings("\n"), written);
@@ -338,18 +407,33 @@ public sealed class PolyglotCommandTests
 
             into namespace Page
             {
-            	Main()
-            	{
-            		JsValue list = JsValue.Eval("[3, 1, 2]");
-            		list.Call("sort");
-            		Console.WriteLine(list.Call("join", JsValue.From("-")).ToString() + " " + list.Get("length").AsInt());
-            		JsValue twice = JsValue.Function(args => JsValue.From(args[0].AsNumber() * 2));
-            		Console.WriteLine(list.Call("map", twice).ToString());
-            		Console.WriteLine(JsValue.Named("Math").Call("max", JsValue.From(4), JsValue.From(9)).AsNumber());
-            		try { JsValue.Eval("null").Get("x"); }
-            		catch (JsError e) { Console.WriteLine("JsError " + (e.Thrown.Get("name").ToString())); }
-            		Console.WriteLine(JsValue.From("text").Kind + " " + JsValue.Undefined.IsNullish + " " + JsValue.From(0).AsBool());
-            	}
+                Main()
+                {
+                    JsValue list = JsValue.Eval("[3, 1, 2]");
+                    list.Call("sort");
+                    Console.WriteLine(list.Call("join", JsValue.From("-")).ToString() + " " + list.Get("length").AsInt());
+                    JsValue twice = JsValue.Function(args => JsValue.From(args[0].AsNumber() * 2));
+                    Console.WriteLine(list.Call("map", twice).ToString());
+                    Console.WriteLine(JsValue.Named("Math").Call("max", JsValue.From(4), JsValue.From(9)).AsNumber());
+                    try { JsValue.Eval("null").Get("x"); }
+                    catch (JsError e) { Console.WriteLine("JsError " + (e.Thrown.Get("name").ToString())); }
+                    Console.WriteLine(JsValue.From("text").Kind + " " + JsValue.Undefined.IsNullish + " " + JsValue.From(0).AsBool());
+                    JsValue obj = JsValue.Eval("Object.create({x: undefined}, {y: {get() { throw new Error('getter'); }}})");
+                    Console.WriteLine(obj.Has("x") + " " + obj.Has("y") + " " + obj.Has("z"));
+                    JsValue original = JsValue.Eval("globalThis.original = Object.create(null)");
+                    try { JsValue.Eval("throw original"); }
+                    catch (JsError e) { Console.WriteLine(e.Message + " " + e.Thrown.Same(original)); }
+                    try { JsValue.Eval("throw { get message() { throw new Error('failed to format'); } }"); }
+                    catch (JsError e) { Console.WriteLine(e.Message); }
+                    JsValue target = JsValue.Eval("new EventTarget()");
+                    Element element = new Element(target);
+                    EventSubscription first = element.On("ping", e => Console.WriteLine("first"));
+                    element.On("ping", e => Console.WriteLine("second"));
+                    target.Call("dispatchEvent", JsValue.Named("Event").New(JsValue.From("ping")));
+                    first.Dispose();
+                    first.Dispose();
+                    target.Call("dispatchEvent", JsValue.Named("Event").New(JsValue.From("ping")));
+                }
             }
 
             """;
@@ -372,7 +456,7 @@ public sealed class PolyglotCommandTests
             return;
         var (ran, written) = RunNode(node, folder, "page.js");
         Assert.True(ran == 0, written);
-        Assert.Equal("1-2-3 3\n2,4,6\n9\nJsError TypeError\nString true false\n", written);
+        Assert.Equal("1-2-3 3\n2,4,6\n9\nJsError TypeError\nString true false\ntrue true false\neval: JavaScript exception true\neval: JavaScript exception\nfirst\nsecond\nsecond\n", written);
     }
 
     [Fact]

@@ -1,4 +1,6 @@
+using System.Numerics;
 using System.Text;
+using Larva.Hir.Services;
 using Larva.Hir;
 
 namespace Larva.Polyglot
@@ -26,6 +28,14 @@ namespace Larva.Polyglot
         private readonly StringBuilder js = new();
         private readonly StringBuilder dts = new();
         private readonly Dictionary<PolyglotMember, List<CExport>> byMember = [];
+
+        private static readonly HashSet<string> ModuleReserved = [
+            "LarvaError", "LarvaObject", "run", "Error", "Symbol", "FinalizationRegistry", "Number",
+            "BigInt", "TypeError", "Map", "Object", "Infinity", "NaN", "undefined",
+        ];
+
+        private readonly Dictionary<PolyglotType, string> typeNames = [];
+        private readonly Dictionary<(PolyglotType, string), string> functionNames = [];
 
         /// <summary>The members left out, as <c>Calc.Shapes.Area(Point[])</c>: what JavaScript cannot call yet.</summary>
         public List<string> Skipped { get; } = [];
@@ -58,6 +68,10 @@ namespace Larva.Polyglot
 
         private static Primitive PrimitiveOf(Cross x) => ((PrimitiveType)(x.Global ?? x.Library)).Kind;
 
+        private string Name(PolyglotType type) => typeNames[type];
+
+        private static Primitive EnumAbi(PolyglotType type) => ((PrimitiveType)type.Source.Definition.Underlying!).Kind;
+
         private static bool Wide(Primitive kind) => kind is Primitive.I64 or Primitive.U64;
 
         /// <summary>Whether JavaScript can pass or receive it.</summary>
@@ -75,9 +89,9 @@ namespace Larva.Polyglot
         private string Ts(Cross x) => x.Kind switch
         {
             CrossKind.Number => PrimitiveOf(x) == Primitive.Bool ? "boolean" : Wide(PrimitiveOf(x)) ? "bigint" : "number",
-            CrossKind.Enum => x.Target!.Names[TS],
+            CrossKind.Enum => Name(x.Target!),
             CrossKind.Text => x.Nullable ? "string | null" : "string",
-            CrossKind.Handle => x.Target!.Names[TS] + (x.Nullable ? " | null" : ""),
+            CrossKind.Handle => Name(x.Target!) + (x.Nullable ? " | null" : ""),
             _ => "unknown",
         };
 
@@ -87,14 +101,24 @@ namespace Larva.Polyglot
         private string Test(Cross x, string a) => x.Kind switch
         {
             CrossKind.Number when PrimitiveOf(x) == Primitive.Bool => $"typeof {a} === \"boolean\"",
-            CrossKind.Number when Wide(PrimitiveOf(x)) => $"(typeof {a} === \"bigint\" || Number.isInteger({a}))",
             CrossKind.Number when PrimitiveOf(x) is Primitive.F32 or Primitive.F64 => $"typeof {a} === \"number\"",
-            CrossKind.Number => $"Number.isInteger({a})",
-            CrossKind.Enum => $"Number.isInteger({a})",
+            CrossKind.Number => IntegerTest(PrimitiveOf(x), a, acceptNumber: true),
+            CrossKind.Enum => IntegerTest(EnumAbi(x.Target!), a, acceptNumber: false),
             CrossKind.Text => x.Nullable ? $"({a} === null || typeof {a} === \"string\")" : $"typeof {a} === \"string\"",
-            CrossKind.Handle => x.Nullable ? $"({a} === null || {a} instanceof {x.Target!.Names[TS]})" : $"{a} instanceof {x.Target!.Names[TS]}",
+            CrossKind.Handle => x.Nullable ? $"({a} === null || __is({a}, {Name(x.Target!)}))" : $"__is({a}, {Name(x.Target!)})",
             _ => "false",
         };
+
+        private static string IntegerTest(Primitive kind, string value, bool acceptNumber)
+        {
+            var bound = BigInteger.One << (kind.Bits() - (kind.IsSigned() ? 1 : 0));
+            var min = kind.IsSigned() ? -bound : BigInteger.Zero;
+            string number = $"Number.isInteger({value}) && {value} >= {min} && {value} < {bound}";
+            if (!Wide(kind))
+                return $"({number})";
+            string bigint = $"typeof {value} === \"bigint\" && {value} >= {min}n && {value} < {bound}n";
+            return acceptNumber ? $"(({bigint}) || ({number}))" : $"({bigint})";
+        }
 
         private bool Offered(PolyglotType type) => type.Source.Arity == 0 && !type.Source.IsValue
             && (api.Handles.Any(h => h.Name == type.Names[TargetLanguage.C]) || api.Enums.Any(e => e.Name == type.Names[TargetLanguage.C])
@@ -110,6 +134,7 @@ namespace Larva.Polyglot
         {
             var native = new List<string>();
             var texts = new List<string>();
+            var prepare = new StringBuilder();
             for (int i = 0; i < e.Arguments.Count; i++)
             {
                 var x = e.Arguments[i].Cross;
@@ -120,22 +145,26 @@ namespace Larva.Polyglot
                         native.Add(PrimitiveOf(x) == Primitive.Bool ? $"({a} ? 1 : 0)" : Wide(PrimitiveOf(x)) ? $"__wide({a})" : a);
                         break;
                     case CrossKind.Enum:
-                        native.Add(a);
+                        native.Add($"__enum({a}, {IntegerTest(EnumAbi(x.Target!), a, acceptNumber: false)}, \"{e.Arguments[i].Name}\")");
                         break;
                     case CrossKind.Text:
-                        t.Append($"{indent}const [{n}, {n}_length] = __text({a}, {(x.Nullable ? "true" : "false")}, \"{e.Arguments[i].Name}\");\n");
+                        prepare.Append($"{indent}    [{n}, {n}_length] = __text({a}, {(x.Nullable ? "true" : "false")}, \"{e.Arguments[i].Name}\");\n");
                         texts.Add(n);
                         native.Add(n);
                         native.Add($"{n}_length");
                         break;
                     default: // a handle
-                        native.Add(a == "this" ? "__self(this)" : $"__handle({a}, {x.Target!.Names[TS]}, {(x.Nullable ? "true" : "false")}, \"{e.Arguments[i].Name}\")");
+                        native.Add(a == "this" ? "__self(this)" : $"__handle({a}, {Name(x.Target!)}, {(x.Nullable ? "true" : "false")}, \"{e.Arguments[i].Name}\")");
                         break;
                 }
             }
             native.Add("__error");
             if (texts.Count > 0)
-                t.Append($"{indent}try {{\n");
+            {
+                foreach (var n in texts)
+                    t.Append($"{indent}let {n} = 0n, {n}_length;\n");
+                t.Append($"{indent}try {{\n{prepare}");
+            }
             string inner = texts.Count > 0 ? indent + "    " : indent;
             t.Append($"{inner}__clear();\n");
             t.Append($"{inner}const r = __x.{e.Name}({string.Join(", ", native)});\n");
@@ -144,6 +173,8 @@ namespace Larva.Polyglot
                 t.Append($"{inner}return r;\n");
             else if (e.Returns is { } returns)
                 t.Append($"{inner}return {Convert(returns)};\n");
+            else
+                t.Append($"{inner}return;\n");
             if (texts.Count > 0)
                 t.Append($"{indent}}} finally {{\n{string.Concat(texts.Select(n => $"{indent}    __free({n});\n"))}{indent}}}\n");
         }
@@ -158,9 +189,16 @@ namespace Larva.Polyglot
                 Primitive.U64 => "BigInt.asUintN(64, r)",
                 _ => "r",
             },
-            CrossKind.Enum => "r",
+            CrossKind.Enum => EnumAbi(x.Target!) switch
+            {
+                Primitive.I8 => "(r << 24) >> 24",
+                Primitive.I16 => "(r << 16) >> 16",
+                Primitive.U32 => "r >>> 0",
+                Primitive.U64 => "BigInt.asUintN(64, r)",
+                _ => "r",
+            },
             CrossKind.Text => x.Nullable ? "__take(r)" : "__take(r) ?? \"\"",
-            _ => $"__wrap(r, {x.Target!.Names[TS]})",
+            _ => $"__wrap(r, {Name(x.Target!)})",
         };
 
         /// <summary>
@@ -198,7 +236,9 @@ namespace Larva.Polyglot
                 if (self && name == "self")
                     continue;
                 string n = TargetRules.For(TS).Escape(name, NameKind.Parameter);
-                names.Add(names.Contains(n) ? n + names.Count : n);
+                while (names.Contains(n))
+                    n += "$";
+                names.Add(n);
             }
             return names;
         }
@@ -252,14 +292,22 @@ namespace Larva.Polyglot
                 const __check = () => {
                     const error = __larva.view().getBigUint64(Number(__error), true);
                     if (error === 0n) return;
-                    const message = __take(__x.{{p}}_error_message(error)) ?? "";
-                    const type = __take(__x.{{p}}_error_type(error)) ?? "System.Exception";
-                    __x.{{p}}_release(error);
-                    throw new LarvaError(message, type);
+                    __clear();
+                    try {
+                        const message = __take(__x.{{p}}_error_message(error)) ?? "";
+                        const type = __take(__x.{{p}}_error_type(error)) ?? "System.Exception";
+                        throw new LarvaError(message, type);
+                    } finally {
+                        __x.{{p}}_release(error);
+                    }
                 };
                 const __self = object => {
                     if (object.__handle === 0n) throw new TypeError(`this ${object.constructor.name} was disposed`);
                     return object.__handle;
+                };
+                const __enum = (value, fits, name) => {
+                    if (!fits) throw new TypeError(`${name}: expected an enum value within its integer range`);
+                    return value;
                 };
                 const __wide = value => typeof value === "bigint" ? value : BigInt(Math.trunc(value));
                 const __text = (value, nullable, name) => {
@@ -277,12 +325,32 @@ namespace Larva.Polyglot
                     __x.{{p}}_string_free(at);
                     return value;
                 };
+                const __interfaces = new Map();
+                const __linkInterfaces = (type, interfaces) => {
+                    const prototype = type.prototype;
+                    __interfaces.set(prototype, interfaces);
+                    // An explicit implementation can be called through the interface shim.
+                    for (const iface of interfaces)
+                        for (const key of Object.getOwnPropertyNames(iface.prototype))
+                            if (!(key in prototype))
+                                Object.defineProperty(prototype, key, Object.getOwnPropertyDescriptor(iface.prototype, key));
+                };
+                const __is = (value, type) => {
+                    if (value instanceof type) return true;
+                    if (!(value instanceof LarvaObject)) return false;
+                    return __implements(Object.getPrototypeOf(value), type);
+                };
+                const __implements = (prototype, type) => {
+                    for (; prototype !== null; prototype = Object.getPrototypeOf(prototype))
+                        if (__interfaces.get(prototype)?.includes(type)) return true;
+                    return false;
+                };
                 const __handle = (value, type, nullable, name) => {
                     if (value === null || value === undefined) {
                         if (!nullable) throw new TypeError(`${name}: a ${type.name} is needed, not ${value}`);
                         return 0n;
                     }
-                    if (!(value instanceof type)) throw new TypeError(`${name}: a ${type.name} is needed`);
+                    if (!__is(value, type)) throw new TypeError(`${name}: a ${type.name} is needed`);
                     if (value.__handle === 0n) throw new TypeError(`${name}: the ${type.name} was disposed`);
                     return value.__handle;
                 };
@@ -290,7 +358,7 @@ namespace Larva.Polyglot
                 const __wrap = (handle, type) => {
                     if (handle === 0n) return null;
                     const known = __classes[__x.{{p}}_type_of(handle)];
-                    return new (known !== undefined && (known === type || known.prototype instanceof type) ? known : type)(__HANDLE, handle);
+                    return new (known !== undefined && (known === type || known.prototype instanceof type || __implements(known.prototype, type)) ? known : type)(__HANDLE, handle);
                 };
 
 
@@ -313,6 +381,7 @@ namespace Larva.Polyglot
                 """);
             // Base classes first: a class extends one declared before it.
             var types = model.Types.Where(Offered).ToList();
+            AllocateNames(types);
             var ordered = new List<PolyglotType>();
             void Add(PolyglotType type)
             {
@@ -326,8 +395,66 @@ namespace Larva.Polyglot
                 Add(type);
             foreach (var type in ordered)
                 Type(type);
+            foreach (var type in ordered.Where(t => !t.IsModule && !t.Source.IsEnum && !t.Source.IsStatic))
+            {
+                var interfaces = Interfaces(type).Select(Name).ToList();
+                if (interfaces.Count == 0)
+                    continue;
+                string name = Name(type);
+                js.Append($"__linkInterfaces({name}, [{string.Join(", ", interfaces)}]);\n");
+                dts.Append($"export interface {name} extends {string.Join(", ", interfaces)} {{}}\n");
+            }
             // The classes by the number the library gives an object (its type_of).
-            js.Append($"const __classes = [{string.Join(", ", api.Classes.Select(c => Offered(c) && !c.Source.IsInterface && !c.IsModule ? c.Names[TS] : "undefined"))}];\n");
+            js.Append($"const __classes = [{string.Join(", ", api.Classes.Select(c => Offered(c) && !c.Source.IsInterface && !c.IsModule ? Name(c) : "undefined"))}];\n");
+        }
+
+        private void AllocateNames(List<PolyglotType> types)
+        {
+            var exports = new List<(PolyglotType Type, string? Member, string Name)>();
+            foreach (var type in types)
+            {
+                if (!type.IsModule)
+                    exports.Add((type, null, type.Names[TS]));
+                else
+                    exports.AddRange(type.Members.Where(m => m.Names[TS].Length > 0 &&
+                        (m.Kind == NameKind.Constant ? Literal(m) is not null :
+                            byMember.TryGetValue(m, out var entries) && entries.Any(e => e.Role == ExportRole.Method && Callable(e))))
+                        .Select(m => m.Names[TS][0]).Distinct().Select(n => (type, (string?)n, n)));
+            }
+            var counts = exports.GroupBy(e => e.Name).ToDictionary(g => g.Key, g => g.Count());
+            var used = counts.Keys.ToHashSet();
+            used.UnionWith(ModuleReserved);
+            foreach (var (type, member, original) in exports)
+            {
+                string name = original;
+                if (counts[original] > 1 || original.StartsWith("__", StringComparison.Ordinal)
+                    || ModuleReserved.Contains(original))
+                {
+                    string prefix = type.Namespaces[TS].Replace('/', '$').Replace('-', '$');
+                    name = "$" + prefix + "$" + original;
+                    while (!used.Add(name))
+                        name += "$";
+                }
+                if (member is null)
+                    typeNames.Add(type, name);
+                else
+                    functionNames.Add((type, member), name);
+            }
+        }
+
+        private IEnumerable<PolyglotType> Interfaces(PolyglotType type)
+        {
+            var found = new HashSet<CatalogType>();
+            void Add(CatalogType source)
+            {
+                if (source.Base is { } b)
+                    Add(b);
+                foreach (var iface in source.Interfaces)
+                    if (found.Add(iface))
+                        Add(iface);
+            }
+            Add(type.Source);
+            return model.Types.Where(t => t.Source.IsInterface && typeNames.ContainsKey(t) && found.Contains(t.Source));
         }
 
         private PolyglotType? Base(PolyglotType type) =>
@@ -353,7 +480,7 @@ namespace Larva.Polyglot
                 Functions(type);
                 return;
             }
-            string name = type.Names[TS];
+            string name = Name(type);
             if (source.IsStatic)
             {
                 // A static class: a class of static members, never made.
@@ -367,7 +494,7 @@ namespace Larva.Polyglot
                 dts.Append("}\n\n");
                 return;
             }
-            string @base = Base(type)?.Names[TS] ?? "LarvaObject";
+            string @base = Base(type) is { } b ? Name(b) : "LarvaObject";
             Doc(js, source.Doc, "");
             Doc(dts, source.Doc, "");
             js.Append($"export class {name} extends {@base} {{\n");
@@ -409,7 +536,8 @@ namespace Larva.Polyglot
             foreach (var group in type.Members.Where(m => m.Kind != NameKind.Constructor && byMember.ContainsKey(m) && m.Source.IsStatic != instance)
                 .GroupBy(m => m.Names[TS].FirstOrDefault() ?? ""))
             {
-                string name = group.Key;
+                string name = instance && group.Key.TrimStart('$') is ("dispose" or "__handle" or "constructor")
+                    ? "$" + group.Key : group.Key;
                 if (name.Length == 0)
                     continue;
                 var exports = group.SelectMany(m => byMember[m]).ToList();
@@ -467,20 +595,12 @@ namespace Larva.Polyglot
                     continue;
                 Doc(js, group.First().Source.Doc, "");
                 Doc(dts, group.First().Source.Doc, "");
-                if (exports.Count == 1)
-                {
-                    var names = Parameters(exports[0], self: false);
-                    js.Append($"export function {group.Key}({string.Join(", ", names)}) {{\n");
-                    Call(js, "    ", exports[0], names);
-                }
-                else
-                {
-                    js.Append($"export function {group.Key}(...args) {{\n");
-                    Dispatch(js, "    ", exports, group.Key, self: false);
-                }
+                string name = functionNames[(type, group.Key)];
+                js.Append($"export function {name}(...args) {{\n");
+                Dispatch(js, "    ", exports, name, self: false);
                 js.Append("}\n\n");
                 foreach (var e in exports)
-                    dts.Append($"export declare function {group.Key}({Signature(e, false)}): {(e.Returns is { } r ? Ts(r) : "void")};\n");
+                    dts.Append($"export declare function {name}({Signature(e, false)}): {(e.Returns is { } r ? Ts(r) : "void")};\n");
             }
             dts.Append('\n');
         }
@@ -515,6 +635,7 @@ namespace Larva.Polyglot
                 switch (form)
                 {
                     case "module":
+                        name = functionNames[(type, name)];
                         js.Append($"export const {name} = {literal};\n\n");
                         dts.Append($"export declare const {name}: {ts};\n");
                         break;
@@ -532,7 +653,7 @@ namespace Larva.Polyglot
 
         private void Enum(PolyglotType type)
         {
-            string name = type.Names[TS];
+            string name = Name(type);
             Doc(js, type.Source.Doc, "");
             Doc(dts, type.Source.Doc, "");
             var members = type.Members.Where(m => m.Kind == NameKind.EnumMember).Select(m => (Name: m.Names[TS][0], Value: m.Source.Field?.Value switch
@@ -541,9 +662,12 @@ namespace Larva.Polyglot
                 EnumConstant e => e.Value.ToString(),
                 _ => "0",
             })).ToList();
+            bool wide = Wide(EnumAbi(type));
+            if (wide)
+                members = members.Select(m => (m.Name, m.Value + "n")).ToList();
             js.Append($"export const {name} = Object.freeze({{ {string.Join(", ", members.Select(m => $"{m.Name}: {m.Value}"))} }});\n\n");
             dts.Append($"export declare const {name}: {{ {string.Join(" ", members.Select(m => $"readonly {m.Name}: {m.Value};"))} }};\n");
-            dts.Append($"export type {name} = {(members.Count == 0 ? "number" : string.Join(" | ", members.Select(m => m.Value).Distinct()))};\n\n");
+            dts.Append($"export type {name} = {(members.Count == 0 ? (wide ? "bigint" : "number") : string.Join(" | ", members.Select(m => m.Value).Distinct()))};\n\n");
         }
     }
 }
