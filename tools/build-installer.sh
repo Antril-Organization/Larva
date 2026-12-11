@@ -32,7 +32,7 @@ cp -R "$root/artifacts/larva/languages" "$stage/languages"
 for template in "$root"/Templates/*/; do
     "$stage/larva" new --pack "${template%/}" -o "$stage/templates"
 done
-for name in lva lvo lvm bind queen tqueen qbin hive; do
+for name in lva lvo lvm bind queen tqueen qbin hive weave; do
     cp "$root/brand/file-$name.svg" "$root/brand/file-$name.icns" "$stage/icons/"
 done
 cp "$root/brand/larva-app.svg" "$root/brand/larva-app.icns" "$stage/icons/"
@@ -51,7 +51,7 @@ System.Bindings.dll  what binding profiles are written against (larva bind --pro
 languages/         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
 templates/         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)
-icons/             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .qbin, .hive)
+icons/             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .qbin, .hive, .weave)
 
 Native executables are linked by the system's C compiler (cc: clang or gcc; on macOS, the Xcode command line tools).
 larva bind preprocesses C headers with clang when it is installed.

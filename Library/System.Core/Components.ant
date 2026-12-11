@@ -1,0 +1,1040 @@
+// Components for the web: what a .weave compiles to runs here. Larva writes a view's markup as a template (JSON, read
+// once per view) and the view's language writes its code as a class over Component: ViewEval, ViewItems, ViewHandle...
+// answer for the template's fragments by number. The template is drawn with the DOM (System.Web) and, after every event,
+// each binding is evaluated again and only what changed is written.
+
+import System;
+import System.Collections;
+import System.Text;
+import System.Web;
+
+into namespace System.Web.Components
+{
+	/// A part of an attribute's text: literal text, or a fragment's value (`Fragment` >= 0).
+	public class ViewPart
+	{
+		public:
+			str Text;
+			i32 Fragment;
+
+			new(str text, i32 fragment) { Text = text; Fragment = fragment; }
+	}
+
+	/// An attribute of an element in a template (`Kind`: static, attr, class, style, on, bind, ref).
+	public class ViewAttr
+	{
+		public:
+			str Kind;
+			str Name;
+			str Value;
+			i32 Fragment;
+			i32 Second;
+			bool Prevent;
+			bool Stop;
+			bool Once;
+			List<ViewPart> Parts;
+
+			new(str kind, str name)
+			{
+				Kind = kind;
+				Name = name;
+				Value = "";
+				Fragment = -1;
+				Second = -1;
+				Parts = new List<ViewPart>();
+			}
+	}
+
+	/// A branch of an `@if`: its condition (-1: else) and its nodes.
+	public class ViewBranch
+	{
+		public:
+			i32 Condition;
+			List<ViewNode> Kids;
+
+			new(i32 condition, List<ViewNode> kids) { Condition = condition; Kids = kids; }
+	}
+
+	/// A node of a template (`Kind`: text, expr, html, el, if, each, comp, slot).
+	public class ViewNode
+	{
+		public:
+			str Kind;
+			str Text;
+			i32 Fragment;
+			i32 Key;
+			List<ViewAttr> Attrs;
+			List<ViewNode> Kids;
+			/// if: its branches.
+			List<ViewBranch> Branches;
+			/// comp: each property's value and setter fragments, each event's emitter and handler fragments.
+			List<i32> PropValues;
+			List<i32> PropSets;
+			List<i32> EventEmitters;
+			List<i32> EventHandlers;
+
+			new(str kind)
+			{
+				Kind = kind;
+				Text = "";
+				Fragment = -1;
+				Key = -1;
+				Attrs = new List<ViewAttr>();
+				Kids = new List<ViewNode>();
+				Branches = new List<ViewBranch>();
+				PropValues = new List<i32>();
+				PropSets = new List<i32>();
+				EventEmitters = new List<i32>();
+				EventHandlers = new List<i32>();
+			}
+	}
+
+	/// Templates read from their JSON, once each.
+	public static class Templates
+	{
+		Dictionary<str, List<ViewNode>> read = new Dictionary<str, List<ViewNode>>();
+
+		Int(JsonValue o, str key, i32 fallback) : i32
+		{
+			if (o.Get(key) is JsonValue v)
+				return (i32)v.AsNumber;
+			return fallback;
+		}
+
+		Text(JsonValue o, str key) : str
+		{
+			if (o.Get(key) is JsonValue v)
+				return v.AsString;
+			return "";
+		}
+
+		Flag(JsonValue o, str key) : bool
+		{
+			if (o.Get(key) is JsonValue v)
+				return v.AsBool;
+			return false;
+		}
+
+		Nodes(JsonValue? list) : List<ViewNode>
+		{
+			List<ViewNode> nodes = new List<ViewNode>();
+			if (list is JsonValue array)
+				loop (i32 i = 0; i < array.Count; i++)
+					nodes.Add(Node(array.At(i)));
+			return nodes;
+		}
+
+		Node(JsonValue o) : ViewNode
+		{
+			ViewNode node = new ViewNode(Text(o, "t"));
+			node.Text = Text(o, "v");
+			node.Fragment = Int(o, "f", -1);
+			node.Key = Int(o, "key", -1);
+			node.Kids = Nodes(o.Get("kids"));
+			if (o.Get("attrs") is JsonValue attrs)
+			{
+				loop (i32 i = 0; i < attrs.Count; i++)
+				{
+					JsonValue a = attrs.At(i);
+					ViewAttr attr = new ViewAttr(Text(a, "k"), Text(a, "n"));
+					attr.Value = Text(a, "v");
+					attr.Fragment = Int(a, "f", -1);
+					attr.Second = Int(a, "s", -1);
+					attr.Prevent = Flag(a, "prevent");
+					attr.Stop = Flag(a, "stop");
+					attr.Once = Flag(a, "once");
+					if (a.Get("parts") is JsonValue parts)
+					{
+						loop (i32 p = 0; p < parts.Count; p++)
+						{
+							JsonValue part = parts.At(p);
+							attr.Parts.Add(new ViewPart(Text(part, "v"), Int(part, "f", -1)));
+						}
+					}
+					node.Attrs.Add(attr);
+				}
+			}
+			if (o.Get("branches") is JsonValue branches)
+			{
+				loop (i32 i = 0; i < branches.Count; i++)
+				{
+					JsonValue b = branches.At(i);
+					node.Branches.Add(new ViewBranch(Int(b, "f", -1), Nodes(b.Get("kids"))));
+				}
+			}
+			if (o.Get("props") is JsonValue props)
+			{
+				loop (i32 i = 0; i < props.Count; i++)
+				{
+					node.PropValues.Add(Int(props.At(i), "f", -1));
+					node.PropSets.Add(Int(props.At(i), "s", -1));
+				}
+			}
+			if (o.Get("events") is JsonValue events)
+			{
+				loop (i32 i = 0; i < events.Count; i++)
+				{
+					node.EventEmitters.Add(Int(events.At(i), "e", -1));
+					node.EventHandlers.Add(Int(events.At(i), "h", -1));
+				}
+			}
+			return node;
+		}
+
+		public:
+			/// A template's nodes (read the first time it is asked for).
+			Of(str json) : List<ViewNode>
+			{
+				if (read.ContainsKey(json))
+					return read.Get(json);
+				List<ViewNode> nodes = json.Length == 0 ? new List<ViewNode>() : Nodes(JsonValue.Parse(json));
+				read.Set(json, nodes);
+				return nodes;
+			}
+	}
+
+	/// The DOM operations the views use.
+	public static class Dom
+	{
+		public:
+			static JsValue Document { get => JsValue.Named("document"); }
+
+			static Text(str text) : JsValue => Document.Call("createTextNode", JsValue.From(text));
+
+			static Anchor() : JsValue => Document.Call("createComment", JsValue.From(""));
+
+			static Insert(JsValue parent, JsValue node, JsValue before)
+			{
+				parent.Call("insertBefore", node, before);
+			}
+
+			static Remove(JsValue node)
+			{
+				if (!node.Get("parentNode").IsNullish)
+					node.Get("parentNode").Call("removeChild", node);
+			}
+	}
+
+	/// Where fragments are evaluated: the component that answers, and the values of the loops around them.
+	public class Scope
+	{
+		public:
+			Component Owner;
+			List<any> Locals;
+
+			new(Component owner, List<any> locals) { Owner = owner; Locals = locals; }
+	}
+
+	/// Something drawn that changes: evaluated again after each event.
+	public class Binding
+	{
+		public:
+			virtual Update() { }
+			virtual Remove() { }
+	}
+
+	/// Nodes drawn together (a view, a branch, an item): their bindings, the nodes at their top and their components.
+	public class Block
+	{
+		public:
+			List<Binding> Bindings;
+			List<JsValue> Tops;
+
+			new()
+			{
+				Bindings = new List<Binding>();
+				Tops = new List<JsValue>();
+			}
+
+			Update()
+			{
+				loop (i32 i = 0; i < Bindings.Count; i++)
+					Bindings[i].Update();
+			}
+
+			Remove()
+			{
+				loop (i32 i = 0; i < Bindings.Count; i++)
+					Bindings[i].Remove();
+				loop (i32 i = 0; i < Tops.Count; i++)
+					Dom.Remove(Tops[i]);
+			}
+	}
+
+	/// The text of a value as a view writes it.
+	public static class Texts
+	{
+		public:
+			/// Whether a value is text, a bool or a number (its text says all of it).
+			static Plain(any? value) : bool
+			{
+				if (value is str s)
+					return true;
+				if (value is bool b)
+					return true;
+				if (value is i32 i)
+					return true;
+				if (value is f64 f)
+					return true;
+				return value is null;
+			}
+
+			static Of(any? value) : str
+			{
+				if (value is str s)
+					return s;
+				if (value is bool b)
+					return b ? "true" : "false";
+				if (value is any v)
+					return v.ToString();
+				return "";
+			}
+	}
+
+	public class TextBinding : Binding
+	{
+		Scope scope;
+		i32 fragment;
+		JsValue node;
+		str last;
+
+		public:
+			new(Scope scope, i32 fragment, JsValue node)
+			{
+				this.scope = scope;
+				this.fragment = fragment;
+				this.node = node;
+				last = "";
+			}
+
+			override Update()
+			{
+				str now = Texts.Of(scope.Owner.ViewEval(fragment, scope.Locals));
+				if (now != last)
+				{
+					node.Set("nodeValue", now);
+					last = now;
+				}
+			}
+	}
+
+	public class HtmlBinding : Binding
+	{
+		Scope scope;
+		i32 fragment;
+		JsValue node;
+		str last;
+
+		public:
+			new(Scope scope, i32 fragment, JsValue node)
+			{
+				this.scope = scope;
+				this.fragment = fragment;
+				this.node = node;
+				last = "";
+			}
+
+			override Update()
+			{
+				str now = Texts.Of(scope.Owner.ViewEval(fragment, scope.Locals));
+				if (now != last)
+				{
+					node.Set("innerHTML", now);
+					last = now;
+				}
+			}
+	}
+
+	/// An attribute with values in it: a single value that is a bool says whether it is there, null takes it away.
+	public class AttrBinding : Binding
+	{
+		Scope scope;
+		ViewAttr attr;
+		JsValue element;
+		str last;
+		bool present;
+
+		public:
+			new(Scope scope, ViewAttr attr, JsValue element)
+			{
+				this.scope = scope;
+				this.attr = attr;
+				this.element = element;
+				last = "";
+				present = false;
+			}
+
+			override Update()
+			{
+				bool here = true;
+				str now = "";
+				if (attr.Parts.Count == 1 && attr.Parts[0].Fragment >= 0)
+				{
+					any? value = scope.Owner.ViewEval(attr.Parts[0].Fragment, scope.Locals);
+					if (value is null)
+						here = false;
+					else if (value is bool b)
+						here = b;
+					else
+						now = Texts.Of(value);
+				}
+				else
+				{
+					loop (i32 i = 0; i < attr.Parts.Count; i++)
+					{
+						ViewPart part = attr.Parts[i];
+						now = now + (part.Fragment >= 0 ? Texts.Of(scope.Owner.ViewEval(part.Fragment, scope.Locals)) : part.Text);
+					}
+				}
+				if (!here)
+				{
+					if (present)
+						element.Call("removeAttribute", JsValue.From(attr.Name));
+					present = false;
+					return;
+				}
+				if (!present || now != last)
+				{
+					element.Call("setAttribute", JsValue.From(attr.Name), JsValue.From(now));
+					last = now;
+					present = true;
+				}
+			}
+	}
+
+	/// `class:name={...}`: the class is there while the value is true.
+	public class ClassBinding : Binding
+	{
+		Scope scope;
+		ViewAttr attr;
+		JsValue element;
+		i32 last;
+
+		public:
+			new(Scope scope, ViewAttr attr, JsValue element)
+			{
+				this.scope = scope;
+				this.attr = attr;
+				this.element = element;
+				last = -1;
+			}
+
+			override Update()
+			{
+				i32 now = scope.Owner.ViewEval(attr.Fragment, scope.Locals) is bool b && b ? 1 : 0;
+				if (now != last)
+				{
+					element.Get("classList").Call(now == 1 ? "add" : "remove", JsValue.From(attr.Name));
+					last = now;
+				}
+			}
+	}
+
+	/// `style:property={...}`.
+	public class StyleBinding : Binding
+	{
+		Scope scope;
+		ViewAttr attr;
+		JsValue element;
+		str last;
+
+		public:
+			new(Scope scope, ViewAttr attr, JsValue element)
+			{
+				this.scope = scope;
+				this.attr = attr;
+				this.element = element;
+				last = "\u0001";
+			}
+
+			override Update()
+			{
+				any? value = scope.Owner.ViewEval(attr.Fragment, scope.Locals);
+				str now = value is null ? "" : Texts.Of(value);
+				if (now != last)
+				{
+					JsValue style = element.Get("style");
+					if (now.Length == 0)
+						style.Call("removeProperty", JsValue.From(attr.Name));
+					else
+						style.Call("setProperty", JsValue.From(attr.Name), JsValue.From(now));
+					last = now;
+				}
+			}
+	}
+
+	/// `bind:value={...}` and `bind:checked={...}`: the element shows the value, and what is typed goes back.
+	public class BindBinding : Binding
+	{
+		Scope scope;
+		ViewAttr attr;
+		JsValue element;
+		str last;
+
+		public:
+			new(Scope scope, ViewAttr attr, JsValue element)
+			{
+				this.scope = scope;
+				this.attr = attr;
+				this.element = element;
+				last = "\u0001";
+				Scope s = scope;
+				ViewAttr a = attr;
+				JsValue e = element;
+				bool checkbox = attr.Name == "checked";
+				JsValue heard = JsValue.Action(args =>
+				{
+					any value = checkbox ? (any)e.Get("checked").AsBool() : (any)e.Get(a.Name).ToString();
+					s.Owner.ViewAssign(a.Second, s.Locals, value);
+					App.Refresh();
+				});
+				// Text is heard as it is typed; a checkbox, and a select changed by a script, when it changes.
+				element.Call("addEventListener", JsValue.From("change"), heard);
+				if (!checkbox)
+					element.Call("addEventListener", JsValue.From("input"), heard);
+			}
+
+			override Update()
+			{
+				any? value = scope.Owner.ViewEval(attr.Fragment, scope.Locals);
+				str now = Texts.Of(value);
+				if (now != last)
+				{
+					if (attr.Name == "checked")
+						element.Set("checked", value is bool b && b);
+					else if (element.Get(attr.Name).ToString() != now)
+						element.Set(attr.Name, now);
+					last = now;
+				}
+			}
+	}
+
+	/// `@if {...} { } else if {...} { } else { }`: the first branch whose condition holds is drawn before its anchor.
+	public class IfBinding : Binding
+	{
+		Scope scope;
+		ViewNode node;
+		JsValue anchor;
+		i32 shown;
+		Block? block;
+
+		public:
+			new(Scope scope, ViewNode node, JsValue anchor)
+			{
+				this.scope = scope;
+				this.node = node;
+				this.anchor = anchor;
+				shown = -1;
+			}
+
+			override Update()
+			{
+				i32 now = -1;
+				loop (i32 i = 0; i < node.Branches.Count && now < 0; i++)
+				{
+					i32 condition = node.Branches[i].Condition;
+					if (condition < 0 || scope.Owner.ViewEval(condition, scope.Locals) is bool b && b)
+						now = i;
+				}
+				if (now != shown)
+				{
+					if (block is Block old)
+						old.Remove();
+					block = null;
+					shown = now;
+					if (now >= 0)
+					{
+						Block drawn = new Block();
+						Renderer.Draw(node.Branches[now].Kids, anchor.Get("parentNode"), anchor, scope, drawn, true);
+						block = drawn;
+					}
+				}
+				if (block is Block current)
+					current.Update();
+			}
+
+			override Remove()
+			{
+				if (block is Block old)
+					old.Remove();
+				Dom.Remove(anchor);
+			}
+	}
+
+	/// An item of an `@each`: its key, its values (the loops' and its own item and index) and what it drew.
+	public class EachItem
+	{
+		public:
+			str Key;
+			List<any> Locals;
+			Block Drawn;
+			/// What it drew is between these two (a component's nodes, an @if's content: all of it moves together).
+			JsValue Start;
+			JsValue End;
+
+			new(str key, List<any> locals, Block drawn, JsValue start, JsValue end)
+			{
+				Key = key;
+				Locals = locals;
+				Drawn = drawn;
+				Start = start;
+				End = end;
+			}
+
+			/// Puts all it drew before `before`, in order.
+			MoveBefore(JsValue parent, JsValue before)
+			{
+				List<JsValue> nodes = new List<JsValue>();
+				nodes.Add(Start);
+				JsValue node = Start;
+				loop (!node.Same(End) && !node.IsNullish)
+				{
+					node = node.Get("nextSibling");
+					nodes.Add(node);
+				}
+				loop (i32 i = 0; i < nodes.Count; i++)
+					Dom.Insert(parent, nodes[i], before);
+			}
+
+			Remove()
+			{
+				Drawn.Remove();
+				Dom.Remove(Start);
+				Dom.Remove(End);
+			}
+	}
+
+	/// `@each item in {...} key={...} { }`: an item keeps what it drew while its key is there, wherever it moves.
+	public class EachBinding : Binding
+	{
+		Scope scope;
+		ViewNode node;
+		JsValue anchor;
+		List<EachItem> items;
+
+		public:
+			new(Scope scope, ViewNode node, JsValue anchor)
+			{
+				this.scope = scope;
+				this.node = node;
+				this.anchor = anchor;
+				items = new List<EachItem>();
+			}
+
+			override Update()
+			{
+				List<any> values = scope.Owner.ViewItems(node.Fragment, scope.Locals);
+				Dictionary<str, EachItem> old = new Dictionary<str, EachItem>();
+				loop (i32 i = 0; i < items.Count; i++)
+					old.Set(items[i].Key, items[i]);
+				List<EachItem> now = new List<EachItem>();
+				JsValue parent = anchor.Get("parentNode");
+				bool moved = false;
+				loop (i32 i = 0; i < values.Count; i++)
+				{
+					List<any> locals = new List<any>();
+					locals.AddRange(scope.Locals);
+					locals.Add(values[i]);
+					locals.Add(i);
+					str key = node.Key >= 0 ? Texts.Of(scope.Owner.ViewEval(node.Key, locals)) : "#" + i;
+					if (old.ContainsKey(key))
+					{
+						EachItem kept = old.Get(key);
+						old.Remove(key);
+						kept.Locals.SetAt(kept.Locals.Count - 2, values[i]);
+						kept.Locals.SetAt(kept.Locals.Count - 1, i);
+						if (i >= items.Count || items[i] != kept)
+							moved = true;
+						now.Add(kept);
+					}
+					else
+					{
+						Block drawn = new Block();
+						JsValue start = Dom.Anchor();
+						JsValue end = Dom.Anchor();
+						Dom.Insert(parent, start, anchor);
+						Dom.Insert(parent, end, anchor);
+						Renderer.Draw(node.Kids, parent, end, new Scope(scope.Owner, locals), drawn, true);
+						now.Add(new EachItem(key, locals, drawn, start, end));
+						moved = true;
+					}
+				}
+				List<str> gone = old.Keys();
+				loop (i32 i = 0; i < gone.Count; i++)
+					old.Get(gone[i]).Remove();
+				if (moved)
+				{
+					// In order, each before the anchor: nodes already there move.
+					loop (i32 i = 0; i < now.Count; i++)
+						now[i].MoveBefore(parent, anchor);
+				}
+				items = now;
+				loop (i32 i = 0; i < items.Count; i++)
+					items[i].Drawn.Update();
+			}
+
+			override Remove()
+			{
+				loop (i32 i = 0; i < items.Count; i++)
+					items[i].Remove();
+				Dom.Remove(anchor);
+			}
+	}
+
+	/// A component inside a view: its properties set from the view's values, its emitters heard by the view.
+	public class ChildBinding : Binding
+	{
+		Scope scope;
+		ViewNode node;
+		Component child;
+		List<str> last;
+
+		public:
+			new(Scope scope, ViewNode node, Component child)
+			{
+				this.scope = scope;
+				this.node = node;
+				this.child = child;
+				last = new List<str>();
+				loop (i32 i = 0; i < node.PropValues.Count; i++)
+					last.Add("\u0001");
+			}
+
+			override Update()
+			{
+				loop (i32 i = 0; i < node.PropValues.Count; i++)
+				{
+					any? value = scope.Owner.ViewEval(node.PropValues[i], scope.Locals);
+					str now = value is null ? "\u0002" : Texts.Of(value);
+					// Objects are set again each time (their text says little about what is inside).
+					if (now != last[i] || !Texts.Plain(value))
+					{
+						scope.Owner.ViewSet(node.PropSets[i], child, value);
+						last.SetAt(i, now);
+					}
+				}
+				child.ViewUpdate();
+			}
+
+			override Remove() { child.ViewUnmount(); }
+	}
+
+	/// `<slot/>`: the content the parent wrote between the component's tags, drawn here and evaluated in the parent.
+	public class SlotBinding : Binding
+	{
+		Block drawn;
+
+		public:
+			new(Block drawn) { this.drawn = drawn; }
+
+			override Update() { drawn.Update(); }
+			override Remove() { drawn.Remove(); }
+	}
+
+	/// What the parent wrote between a component's tags, and where it is evaluated.
+	public class Content
+	{
+		public:
+			List<ViewNode> Nodes;
+			Scope Where;
+
+			new(List<ViewNode> nodes, Scope where) { Nodes = nodes; Where = where; }
+	}
+
+	/// Draws a template's nodes into the DOM.
+	public static class Renderer
+	{
+		On(Scope scope, ViewAttr attr, JsValue element)
+		{
+			Scope s = scope;
+			ViewAttr a = attr;
+			JsValue handler = JsValue.Action(args =>
+			{
+				JsValue e = args[0];
+				if (a.Prevent)
+					e.Call("preventDefault");
+				if (a.Stop)
+					e.Call("stopPropagation");
+				s.Owner.ViewHandle(a.Fragment, s.Locals, new Event(e));
+				App.Refresh();
+			});
+			if (attr.Once)
+				element.Call("addEventListener", JsValue.From(attr.Name), handler, JsValue.Eval("({ once: true })"));
+			else
+				element.Call("addEventListener", JsValue.From(attr.Name), handler);
+		}
+
+		public:
+			/// Draws `nodes` into `parent` before `before` (undefined: at the end), their bindings into `block`;
+			/// `top`: the nodes drawn are the block's top ones.
+			static Draw(List<ViewNode> nodes, JsValue parent, JsValue before, Scope scope, Block block, bool top)
+			{
+				loop (i32 i = 0; i < nodes.Count; i++)
+				{
+					ViewNode node = nodes[i];
+					JsValue drawn = JsValue.Undefined;
+					if (node.Kind == "text")
+						drawn = Dom.Text(node.Text);
+					else if (node.Kind == "expr")
+					{
+						drawn = Dom.Text("");
+						block.Bindings.Add(new TextBinding(scope, node.Fragment, drawn));
+					}
+					else if (node.Kind == "html")
+					{
+						drawn = Dom.Document.Call("createElement", JsValue.From("span"));
+						drawn.Get("style").Call("setProperty", JsValue.From("display"), JsValue.From("contents"));
+						block.Bindings.Add(new HtmlBinding(scope, node.Fragment, drawn));
+					}
+					else if (node.Kind == "el")
+					{
+						drawn = Dom.Document.Call("createElement", JsValue.From(node.Text));
+						loop (i32 a = 0; a < node.Attrs.Count; a++)
+						{
+							ViewAttr attr = node.Attrs[a];
+							if (attr.Kind == "static")
+								drawn.Call("setAttribute", JsValue.From(attr.Name), JsValue.From(attr.Value));
+							else if (attr.Kind == "attr")
+								block.Bindings.Add(new AttrBinding(scope, attr, drawn));
+							else if (attr.Kind == "class")
+								block.Bindings.Add(new ClassBinding(scope, attr, drawn));
+							else if (attr.Kind == "style")
+								block.Bindings.Add(new StyleBinding(scope, attr, drawn));
+							else if (attr.Kind == "on")
+								On(scope, attr, drawn);
+							else if (attr.Kind == "bind")
+								block.Bindings.Add(new BindBinding(scope, attr, drawn));
+							else if (attr.Kind == "ref")
+								scope.Owner.ViewAssign(attr.Fragment, scope.Locals, new Element(drawn));
+						}
+						Draw(node.Kids, drawn, JsValue.Undefined, scope, block, false);
+					}
+					else if (node.Kind == "if")
+					{
+						drawn = Dom.Anchor();
+						Dom.Insert(parent, drawn, before);
+						block.Bindings.Add(new IfBinding(scope, node, drawn));
+						if (top)
+							block.Tops.Add(drawn);
+						continue;
+					}
+					else if (node.Kind == "each")
+					{
+						drawn = Dom.Anchor();
+						Dom.Insert(parent, drawn, before);
+						block.Bindings.Add(new EachBinding(scope, node, drawn));
+						if (top)
+							block.Tops.Add(drawn);
+						continue;
+					}
+					else if (node.Kind == "comp")
+					{
+						Component child = scope.Owner.ViewCreate(node.Fragment);
+						child.ViewContent = new Content(node.Kids, scope);
+						loop (i32 e = 0; e < node.EventEmitters.Count; e++)
+							scope.Owner.ViewEmitter(node.EventEmitters[e], child).Listen(scope.Owner, node.EventHandlers[e], scope.Locals);
+						ChildBinding binding = new ChildBinding(scope, node, child);
+						drawn = Dom.Anchor();
+						Dom.Insert(parent, drawn, before);
+						// Its properties first: what it draws the first time already has them.
+						binding.Update();
+						child.ViewMount(parent, drawn);
+						block.Bindings.Add(binding);
+						if (top)
+							block.Tops.Add(drawn);
+						continue;
+					}
+					else if (node.Kind == "slot")
+					{
+						if (scope.Owner.ViewContent is Content content)
+						{
+							drawn = Dom.Anchor();
+							Dom.Insert(parent, drawn, before);
+							Block inside = new Block();
+							Draw(content.Nodes, parent, drawn, content.Where, inside, true);
+							block.Bindings.Add(new SlotBinding(inside));
+							if (top)
+								block.Tops.Add(drawn);
+						}
+						continue;
+					}
+					Dom.Insert(parent, drawn, before);
+					if (top)
+						block.Tops.Add(drawn);
+				}
+			}
+	}
+
+	/// What a component offers its parent to hear (`on:name={...}` on its tag).
+	/// A handler of a view that hears an Emitter.
+	public class Listener
+	{
+		public:
+			Component Owner;
+			i32 Handler;
+			List<any> Locals;
+
+			new(Component owner, i32 handler, List<any> locals) { Owner = owner; Handler = handler; Locals = locals; }
+	}
+
+	public class Emitter
+	{
+		List<Listener> listeners;
+
+		public:
+			new() { listeners = new List<Listener>(); }
+
+			/// Runs `handler` of `owner` (a view's fragment) at each Emit.
+			Listen(Component owner, i32 handler, List<any> where)
+			{
+				listeners.Add(new Listener(owner, handler, where));
+			}
+
+			Emit() { Emit(null); }
+
+			/// Tells the listeners, with a value (`e` in their handlers).
+			Emit(any? value)
+			{
+				loop (i32 i = 0; i < listeners.Count; i++)
+					listeners[i].Owner.ViewHandle(listeners[i].Handler, listeners[i].Locals, value);
+				App.Refresh();
+			}
+	}
+
+	/// A part of a page: what a .weave compiles to (its code in any language), or a class of its own.
+	public class Component
+	{
+		Block? drawn;
+		JsValue? anchor;
+
+		public:
+			/// What the parent wrote between the component's tags (drawn at `<slot/>`).
+			Content? ViewContent;
+
+			/// The template larva wrote of the view's markup (JSON).
+			virtual ViewTemplate() : str => "";
+
+			/// A fragment's value.
+			virtual ViewEval(i32 id, List<any> locals) : any? => null;
+
+			/// An `@each`'s items.
+			virtual ViewItems(i32 id, List<any> locals) : List<any> => new List<any>();
+
+			/// Runs a handler (`e`: the DOM's Event, or what an Emitter emitted).
+			virtual ViewHandle(i32 id, List<any> locals, any? e) { }
+
+			/// Assigns a value to a fragment (`bind:`, `ref`).
+			virtual ViewAssign(i32 id, List<any> locals, any? value) { }
+
+			/// A new component for the `index`-th component tag of the view.
+			virtual ViewCreate(i32 index) : Component => new Component();
+
+			/// Sets a property of a component of the view.
+			virtual ViewSet(i32 id, Component child, any? value) { }
+
+			/// An Emitter of a component of the view.
+			virtual ViewEmitter(i32 id, Component child) : Emitter => new Emitter();
+
+			/// After the component is drawn.
+			virtual Mounted() { }
+
+			/// After each time the component is drawn again.
+			virtual Updated() { }
+
+			/// After the component is taken out of the page.
+			virtual Unmounted() { }
+
+			/// Draws the page again (after a change that did not come from one of its events: a timer, an answer).
+			Refresh() { App.Refresh(); }
+
+			/// Draws the component into `parent`, before `before`.
+			ViewMount(JsValue parent, JsValue before)
+			{
+				anchor = before;
+				Block block = new Block();
+				Renderer.Draw(Templates.Of(ViewTemplate()), parent, before, new Scope(this, new List<any>()), block, true);
+				drawn = block;
+				block.Update();
+				Mounted();
+			}
+
+			/// Evaluates its bindings again.
+			ViewUpdate()
+			{
+				if (drawn is Block block)
+				{
+					block.Update();
+					Updated();
+				}
+			}
+
+			/// Takes it out of the page.
+			ViewUnmount()
+			{
+				if (drawn is Block block)
+					block.Remove();
+				if (anchor is JsValue a)
+					Dom.Remove(a);
+				drawn = null;
+				Unmounted();
+			}
+
+			/// A value typed into a page made the type of `current` (text to a number or a bool); other values as they are.
+			static ViewCoerce(any? value, any? current) : any?
+			{
+				if (value is str text)
+				{
+					if (current is i32 n)
+						return Int32.TryParse(text) ?? 0;
+					if (current is f64 x)
+						return Float64.TryParse(text) ?? 0.0;
+					if (current is bool y)
+						return text == "true" || text == "on";
+				}
+				return value;
+			}
+	}
+
+	/// The page's components: the root mounted, and all drawn again after each event.
+	public static class App
+	{
+		List<Component> roots = new List<Component>();
+		bool updating = false;
+		bool again = false;
+
+		public:
+			/// Draws `root` into the element `selector` names (its content replaced).
+			static Mount(Component root, str selector)
+			{
+				if (Document.Find(selector) is not Element host)
+					throw new ArgumentError("no element " + selector + " in the page");
+				host.Html = "";
+				roots.Add(root);
+				root.ViewMount(host.Js, JsValue.Undefined);
+			}
+
+			/// Evaluates every component's bindings again and writes what changed.
+			static Refresh()
+			{
+				if (updating)
+				{
+					again = true;
+					return;
+				}
+				updating = true;
+				try
+				{
+					loop (bool first = true; first || again; first = false)
+					{
+						again = false;
+						loop (i32 i = 0; i < roots.Count; i++)
+							roots[i].ViewUpdate();
+					}
+				}
+				finally
+				{
+					updating = false;
+				}
+			}
+	}
+}

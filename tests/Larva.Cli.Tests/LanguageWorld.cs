@@ -15,13 +15,16 @@ internal sealed class LanguageWorld
 {
     /// <summary>
     /// The Antril dev pack: beside the repository (<c>../Antril/artifacts/pack/Antril</c>), or, in a worktree under
-    /// <c>.claude/worktrees</c>, beside the main checkout above it, or in a folder <c>LARVA_LANGUAGES</c> names.
+    /// <c>.claude/worktrees</c>, beside the main checkout above it, or in a folder <c>LARVA_LANGUAGES</c> names;
+    /// <c>LARVA_TEST_PACK</c> (a pack's folder) before them all, for a pack built elsewhere (another worktree of Antril).
     /// </summary>
     public static string SourcePack { get; } = FindSourcePack();
 
     private static string FindSourcePack()
     {
         var candidates = new List<string>();
+        if (Environment.GetEnvironmentVariable("LARVA_TEST_PACK") is { Length: > 0 } chosen)
+            candidates.Add(chosen);
         for (var folder = new DirectoryInfo(LarvaProcess.Repository); folder?.Parent is not null; folder = folder.Parent)
             candidates.Add(Path.Combine(folder.Parent.FullName, "Antril", "artifacts", "pack", "Antril"));
         if (Environment.GetEnvironmentVariable("LARVA_LANGUAGES") is { Length: > 0 } list)

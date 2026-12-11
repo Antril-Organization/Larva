@@ -168,7 +168,8 @@ function startClient(context) {
   const languages = larvaLanguages();
   vscode.commands.executeCommand('setContext', 'larva.languages', languages.map((l) => l.id));
   const executable = { command: larva.command, args: [...larva.args, 'lsp'], transport: TransportKind.stdio };
-  const selector = [{ scheme: 'file', language: 'queen' }, { scheme: 'file', language: 'tqueen' }];
+  // Weave pages and components (.weave): their code is their language's, which the server finds for each.
+  const selector = [{ scheme: 'file', language: 'queen' }, { scheme: 'file', language: 'tqueen' }, { scheme: 'file', language: 'weave' }];
   for (const language of languages) {
     selector.push(
       { scheme: 'file', language: language.id },
@@ -177,7 +178,7 @@ function startClient(context) {
       { scheme: 'larva', language: language.id }
     );
   }
-  const watched = ['queen', 'tqueen', ...languages.flatMap((l) => l.extensions.map((e) => e.replace(/^\./, '')))];
+  const watched = ['queen', 'tqueen', 'weave', ...languages.flatMap((l) => l.extensions.map((e) => e.replace(/^\./, '')))];
   client = new LanguageClient(
     'larva',
     'Larva',
