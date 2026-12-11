@@ -271,6 +271,7 @@ public sealed class PolyglotCommandTests
 
             public Greet(str a0) : str { return "¡Hola, " + a0 + "!"; }
             public Echo(i32 r) : i32 => r;
+            public EchoWide(i64 value) : i64 => value;
             public Join(str a0, str second) : str => a0 + second;
             public EchoSerial(Serial serial) : Serial => serial;
             public Width(i8 value) : i32 => 8;
@@ -287,6 +288,8 @@ public sealed class PolyglotCommandTests
         {
             public Greet(str name) : str => name;
             public class Cart { }
+            public class String { }
+            public class Math { }
         }
 
         """;
@@ -324,6 +327,8 @@ public sealed class PolyglotCommandTests
         Assert.Contains("    add(price: number): number;", declarations);
         Assert.Contains("    static factorial(n: number): bigint;", declarations);
         Assert.Contains("export declare function $shop$greet(a0: string): string;", declarations);
+        Assert.Contains("export declare class $another$shop$String extends LarvaObject", declarations);
+        Assert.Contains("export declare class $another$shop$Math extends LarvaObject", declarations);
 
         if (Node() is not { } node)
             return;
@@ -352,7 +357,8 @@ public sealed class PolyglotCommandTests
         File.WriteAllText(Path.Combine(js, "use.mjs"), """
             import assert from "node:assert/strict";
             import { texts } from "./shop.runtime.js";
-            import { $shop$Cart as Cart, $another$shop$Cart as OtherCart, Size, Serial, $shop$greet as greet,
+            import { $shop$Cart as Cart, $another$shop$Cart as OtherCart, $another$shop$String as ShopString, $another$shop$Math as ShopMath,
+                Size, Serial, $shop$greet as greet, echoWide,
                 $another$shop$greet as otherGreet, LarvaError, echo, echoSerial, width, touch, readLabel, asLabel, runHook, join } from "./shop.js";
             const cart = new Cart("Ana");
             cart.add(2.5);
@@ -360,6 +366,9 @@ public sealed class PolyglotCommandTests
             console.log(cart.add(1), cart.total, cart.owner, cart.kind, cart.label());
             console.log(Cart.factorial(20), greet("José"));
             try { cart.add(-1); } catch (e) { console.log(e instanceof LarvaError, e.type, e.message); }
+            new ShopString().dispose();
+            new ShopMath().dispose();
+            assert.equal(echoWide(12.75), 12n);
             assert.equal(echo(33), 33);
             assert.equal(join("a", "b"), "ab");
             assert.equal(texts.size, 0);

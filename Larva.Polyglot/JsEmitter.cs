@@ -31,7 +31,7 @@ namespace Larva.Polyglot
 
         private static readonly HashSet<string> ModuleReserved = [
             "LarvaError", "LarvaObject", "run", "Error", "Symbol", "FinalizationRegistry", "Number",
-            "BigInt", "TypeError", "Map", "Object", "Infinity", "NaN", "undefined",
+            "BigInt", "TypeError", "Map", "Object", "String", "Math", "Infinity", "NaN", "undefined",
         ];
 
         private readonly Dictionary<PolyglotType, string> typeNames = [];
