@@ -1,6 +1,6 @@
 # Weave: componentes web de Larva — documento de diseño
 
-> Estado: **fase 1 implementada** (ver §12). Fecha: 2026-12-10.
+> Estado: **fase 1 implementada** (ver §12); directivas del lenguaje y render en el servidor (ver §13). Fecha: 2026-12-11.
 > **Weave** es el nombre de la tecnología: sus archivos son `.weave` (antes `.view`). Como las hormigas tejedoras, que arman el nido cosiendo hojas, una página se teje con componentes.
 > Se apoya en el puente con JavaScript (`System.Web`, `js.*`, `larva polyglot build --lang js`; ver `polyglot.md`, incremento 9).
 
@@ -44,13 +44,21 @@ Cada `.weave` **es una clase**: `Counter.weave` produce la clase `Counter`, que 
 
 ### 3.1 Estructura del archivo
 
+Las directivas van al principio de una línea, fuera de los elementos. Hay dos clases:
+
+- **Las de Weave**, iguales en cualquier lenguaje: `@language`, `@namespace`, `@code`, `@prelude`, `@style` y `@page`.
+- **Las del lenguaje**, que declara su pack (§13.1). En Antril: `@import`, `@using` (lo mismo), `@inherits`, `@implements`, `@attribute` y `@typeparam`. Su texto es código del lenguaje y lo escribe el pack.
+
+Una `@palabra` al principio de una línea que no es ninguna de ellas es un error (`WV0012`), no texto. Una @ en el texto se escribe `@@`.
+
 | Directiva | Qué hace |
 | --- | --- |
 | `@language id` | El lenguaje de las expresiones y de los bloques de código, por id de pack (`antril`). Si falta, se usa el lenguaje del proyecto (el pack de sus fuentes); si el proyecto tiene varios, es obligatoria. |
 | `@namespace App.Widgets` | El namespace de la clase. Por defecto, el del proyecto más las carpetas. |
-| `@inherits Nombre` | La clase base, si no es `Component`; tiene que heredar de `Component`. |
+| `@inherits Nombre` | La clase base, si no es `Component`; tiene que heredar de `Component`. (Del lenguaje.) |
+| `@import X`, `@attribute [...]`, `@implements I`, `@typeparam T` | Del lenguaje (Antril): un import del archivo, un atributo de la clase, una interfaz, un parámetro de tipo. |
 | `@prelude { ... }` | Código del lenguaje que va al principio del archivo generado, fuera de la clase: imports, alias. |
-| `@code { ... }` | Miembros de la clase en el lenguaje: campos, propiedades, métodos, constructores. Puede haber varios. |
+| `@code { ... }` | Miembros de la clase en el lenguaje: campos, propiedades, métodos, constructores. Puede haber varios, arriba o abajo del marcado. |
 | `@style { ... }` | CSS del componente. Se limita a él con un atributo generado (`data-v-<hash>`). |
 | `@page "/ruta/{Id}"` | Registra el componente como página del router (§9). |
 
@@ -98,7 +106,7 @@ La estructura es de Larva; las condiciones y las colecciones son expresiones del
 }
 ```
 
-- **`@if {expr} { } else if {expr} { } else { }`.**
+- **`@if {expr} { } else if {expr} { } else { }`.** La condición también puede ir entre paréntesis: `@if (Count >= 10) { ... }`.
 - **`@each nombre in {colección} key={expr} { }`.**
   - `nombre` queda en alcance de las expresiones de adentro: Larva se lo pasa al pack como un parámetro de esas expresiones (§6.2).
   - `key` mantiene la identidad de cada elemento, aunque cambie de lugar. Sin `key`, cuenta la posición.
@@ -358,6 +366,7 @@ Los valores de los `@each` llegan en `locals`: el ítem en `2d` y el índice en 
 | WV0009 | Un atributo mal escrito: prefijo, modificador o valor. |
 | WV0010 | Un nombre de archivo que no sirve como nombre de clase. |
 | WV0011 | Lo que no va en un componente: `class:`, `bind:`, `ref`, texto con `{...}`. |
+| WV0012 | Una `@palabra` al principio de una línea que no es una directiva de Weave ni del lenguaje, o una directiva dentro de un elemento. |
 
 ### 12.3 El template se interpreta; no se genera HIR por vista
 
@@ -385,3 +394,61 @@ El template se lee una vez por clase. El costo por evento es una evaluación por
     - los errores en su lugar.
     - Las pruebas de vistas corren si el pack de Antril tiene `views`; `LARVA_TEST_PACK` elige el pack.
   - `ViewTests` (Antril): las formas 1 y 2, los errores y `$type` fuera de las vistas.
+
+## 13. Directivas del lenguaje y render en el servidor
+
+### 13.1 Las directivas las da el lenguaje
+
+Larva no tiene una lista fija de directivas del lenguaje. El pack las dice en su respuesta a `info`, junto con sus comillas y comentarios:
+
+```json
+"views": {
+  "quotes": ["\"", "'"], "escape": "\\", "lineComment": "//", "blockComment": ["/*", "*/"],
+  "directives": [
+    { "name": "import", "help": "Names from a namespace...", "example": "@import System.Text" },
+    { "name": "attribute", "help": "An attribute on the component's class...", "example": "@attribute [Tag(\"x\")]" }
+  ]
+}
+```
+
+- Lo que diga `info` va por encima del `views` del manifiesto. El manifiesto sigue diciendo si el pack escribe vistas.
+- El parser de Weave (`ViewParser`) toma de ahí qué `@palabra` es una directiva. Le pasa al pack cada una, con su texto tal como está escrito (el resto de la línea, o código entre llaves) y dónde empieza: `"directives": [{ "name", "text", "start" }]` en la consulta `compile`.
+- El pack de Antril saca el nombre de `@import` de la palabra clave de su lexer. Escribe el texto de cada directiva con su propia sintaxis: `import <texto>;`, el atributo antes de la clase, `<T>` después del nombre, la interfaz después de la base. Si Antril cambia cómo importa o cómo escribe atributos, la vista lo sigue sin tocar Larva. Los errores del texto salen en la línea y la columna del `.weave`.
+- Un pack que no da `directives` conserva `@using` e `@inherits`, que Larva le pasa como antes (`imports`, `base`).
+- **El editor:**
+  - El language server completa y explica las directivas después de una `@` al principio de una línea. Las saca de la misma lista.
+  - La gramática de VS Code colorea cualquier `@palabra` al principio de una línea como directiva, y su texto con la gramática del lenguaje.
+- No hay `@inject`, porque todavía no hay un modelo de servicios: es un `WV0012` que lista las directivas que hay.
+
+### 13.2 Tres formas de dibujar un componente
+
+El renderer de `System.Web.Components` ya no usa el DOM del navegador directamente. Dibuja sobre nodos (`DomNode`): `BrowserNode` es el DOM del navegador, y `MemoryNode` es un nodo en memoria. Con el mismo código hay tres formas:
+
+| Forma | Dónde corre | Qué hace |
+| --- | --- | --- |
+| `App.Mount(root, "#app")` | Navegador (wasm) | Dibuja el componente. Si había HTML del servidor, lo reemplaza. |
+| `App.Render(root) : str` | Cualquier build (nativo) | Dibuja una vez en memoria y devuelve el HTML (prerender). No llama a `Mounted`. |
+| `App.Hydrate(root, "#app") : bool` | Navegador (wasm) | Toma el HTML que escribió `App.Render`: conserva sus nodos y conecta los eventos, sin redibujar. Si el HTML no es lo que dibuja la vista, redibuja como `Mount` y devuelve `false`. |
+| `new Server(() => new Root()).Listen(puerto)` | Nativo, con TCP | Interactivo en el servidor: el componente vive en el servidor. El navegador muestra la página, le manda cada evento y aplica los cambios que le devuelve. |
+
+**El HTML del servidor.** Las anclas de `@if`, `@each`, los componentes y los slots se escriben como `<!---->`. Entre dos textos seguidos va `<!--,-->`, porque el HTML los juntaría en uno. Los textos vacíos no se escriben.
+
+**Hidratar.** El navegador toma los nodos en el orden del documento. Lo que dibuja un `@if`, un `@each`, un componente o un slot va antes de su ancla, así que mientras hidrata los dibuja antes de tomar el ancla. Cada elemento lleva un cursor de cuál de sus hijos sigue. Un texto vacío que falta se crea, y los separadores se quitan. Los valores se escriben después de tomar toda la página, y recién entonces se llama a `Mounted`. Si los valores del cliente son otros (otro estado), los bindings los corrigen como después de un evento.
+
+**Interactivo en el servidor (`Server`).**
+- `GET /` abre una página nueva:
+  - el servidor crea sus componentes con `make()` y los dibuja en memoria;
+  - responde el HTML (la primera pintura) y un script con la página dibujada como lista de cambios.
+- Cada evento que escucha la página es un `POST /_weave/event`: `{s, id, type, value, checked, key}`.
+  - El servidor pone el `value` y el `checked` en el nodo (lo que lee `bind:`) y corre los handlers.
+  - Responde los cambios: `["new", id, tipo, texto]`, `["insert", padre, id, antes]`, `["text", id, v]`, `["attr", id, n, v]`, `["class", id, n, sí]`, `["listen", id, tipo, prevent, stop, once]`, etc.
+- Cada página tiene sus componentes y su lista de raíces (`App.Use`). El servidor atiende un pedido a la vez (un `Lock`) y cada conexión en su hilo.
+- Una página que el servidor ya olvidó (guarda `Keep`, 1000 por defecto) recibe `[["reload"]]`.
+- `Answer(method, path, body)` sirve para que un host con su propio servidor HTTP lo use en sus rutas.
+
+### 13.3 Lo que falta
+
+- **Cambios que no vienen de un evento.** En el modo servidor, un `Refresh()` desde un temporizador no le llega al navegador hasta el próximo evento. Hace falta un canal de vuelta (SSE o WebSocket).
+- **El estado del prerender.** El cliente que hidrata crea sus componentes con su propio estado. Si el servidor dibujó con otros datos, el cliente los corrige (no se rompe, pero se ve el cambio). Falta pasar el estado del servidor al cliente.
+- **`@typeparam` en una etiqueta.** Un componente genérico se declara, pero `<Box>` todavía no puede dar su tipo (`<Box T="i32">`).
+- **HTML que el navegador reordena** (una `<table>` sin `<tbody>`, un `<p>` dentro de otro). No se hidrata: se redibuja.

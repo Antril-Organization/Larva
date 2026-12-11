@@ -343,6 +343,12 @@ internal sealed class LspServer
             case "textDocument/hover" when IsQueen(parameters!):
                 Reply(id!, QueenAt(parameters!, (p, t, l, c) => QueenFiles.Hover(p, t, l, c, () => ProgramTypesNear(p))));
                 return true;
+            case "textDocument/completion" when WeaveDirective(parameters!) is { } at:
+                Reply(id!, DirectiveCompletion(at));
+                return true;
+            case "textDocument/hover" when WeaveDirective(parameters!) is { } at && DirectiveHover(at) is { } hover:
+                Reply(id!, hover);
+                return true;
             case "textDocument/completion":
                 Reply(id!, At(parameters!, "lsp.completion"));
                 return true;
@@ -1175,6 +1181,62 @@ internal sealed class LspServer
             ["line"] = position["line"]!.GetValue<int>(),
             ["character"] = position["character"]!.GetValue<int>(),
         });
+    }
+
+    // ── Weave's directives ─────────────────────────
+
+    /// <summary>
+    /// An <c>@word</c> at the start of a line of a .weave, where the position is (the word written so far, the whole word,
+    /// where it starts, and the directives there are: Weave's, the language's and the blocks); null elsewhere.
+    /// </summary>
+    private (string Typed, string Word, int Line, int Start, List<Larva.Views.ViewDirective> Directives)? WeaveDirective(JsonObject parameters)
+    {
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        if (!ViewFiles.Is(PathOf(uri)) || !documents.TryGetValue(uri, out var text))
+            return null;
+        int line = parameters["position"]!["line"]!.GetValue<int>(), character = parameters["position"]!["character"]!.GetValue<int>();
+        string[] lines = text.Split('\n');
+        if (line >= lines.Length)
+            return null;
+        string current = lines[line].TrimEnd('\r');
+        int at = current.Length - current.TrimStart().Length;
+        if (at >= current.Length || current[at] != '@' || character <= at || character > current.Length)
+            return null;
+        int end = at + 1;
+        while (end < current.Length && (char.IsLetterOrDigit(current[end]) || current[end] == '_'))
+            end++;
+        if (character > end)
+            return null;
+        var syntax = ProjectOf(PathOf(uri)) is { } project && ViewFiles.LanguageOf(text, project.Sources.Where(s => !ViewFiles.Is(s))) is { } pack
+            ? ViewFiles.Syntax(pack) : Larva.Views.ViewSyntax.C;
+        var directives = Larva.Views.ViewParser.Own.Concat(syntax.Directives).Concat(Larva.Views.ViewParser.Blocks).ToList();
+        return (current[(at + 1)..character], current[(at + 1)..end], line, at, directives);
+    }
+
+    private static JsonObject DirectiveCompletion((string Typed, string Word, int Line, int Start, List<Larva.Views.ViewDirective> Directives) at) => new()
+    {
+        ["isIncomplete"] = false,
+        ["items"] = new JsonArray([.. at.Directives.Where(d => d.Name.StartsWith(at.Typed, StringComparison.Ordinal)).Select(d => (JsonNode)new JsonObject
+        {
+            ["label"] = "@" + d.Name,
+            ["kind"] = 14, // keyword
+            ["detail"] = d.Example ?? "@" + d.Name,
+            ["documentation"] = d.Help ?? "",
+            ["filterText"] = "@" + d.Name,
+            ["textEdit"] = new JsonObject { ["range"] = Range(at.Line, at.Start, at.Line, at.Start + 1 + at.Typed.Length), ["newText"] = "@" + d.Name },
+        })]),
+    };
+
+    private static JsonObject? DirectiveHover((string Typed, string Word, int Line, int Start, List<Larva.Views.ViewDirective> Directives) at)
+    {
+        if (at.Directives.FirstOrDefault(d => d.Name == at.Word) is not { } directive)
+            return null;
+        string example = directive.Example is { } e ? $"\n\n```weave\n{e}\n```" : "";
+        return new JsonObject
+        {
+            ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = $"**@{directive.Name}**: {directive.Help}{example}" },
+            ["range"] = Range(at.Line, at.Start, at.Line, at.Start + 1 + at.Word.Length),
+        };
     }
 
     /// <summary>The document's semantic tokens, their types moved to where its language's are in the legend.</summary>
