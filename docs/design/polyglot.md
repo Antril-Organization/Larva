@@ -916,3 +916,41 @@ Pendiente:
 - **Interfaces con propiedades o eventos** todavía no se pueden implementar desde afuera.
 - **Pasar el mismo objeto C# dos veces** crea dos objetos foráneos distintos. Hace falta un caché débil si la identidad importa del lado de Larva.
 - **Heredar desde C# una clase de la librería** para sobrescribir sus métodos virtuales sigue fuera del alcance (§2).
+
+### Incremento 9 — destino JavaScript y la página desde Larva (2026-12-10)
+
+Hecho:
+
+- **`larva polyglot build --lang js`** (alias `ts`, `javascript`; nombres de TypeScript): escribe `js/` con `<prefijo>.wasm` (la librería con sus shims, compilada con LLVM para wasm64 y enlazada con `wasm-ld --export=` por cada export: `WasmBuilder.BuildLibrary`), `<prefijo>.runtime.js` (el runtime con ABI c64), `<prefijo>.js` (la fachada: un módulo ES con `await` de nivel superior) y `<prefijo>.d.ts`. No construye librería nativa si no se pide C ni C#.
+- **Modo librería del runtime**: `run({ library: true })` instancia el módulo sin correr ninguna entrada. Devuelve los exports y ayudas para la fachada: `text` (texto UTF-8 en el heap), `read` (un `char*`), `alloc`/`free`, `view`, `heap` y `flush`. `larva_mem_alloc` y `larva_mem_free` existen para el ABI de C.
+- **La fachada (`JsEmitter`)**:
+  - Las clases extienden su base o `LarvaObject`. El handle se suelta con un `FinalizationRegistry`, o antes con `dispose()` / `using`.
+  - Un objeto que da la librería se envuelve en la clase más derivada que JavaScript conoce, según `type_of`.
+  - Los enteros de 64 bits son `bigint` (también se acepta un `number`); `bool` es `boolean`; `str` es `string` (y `str?` es `string | null`).
+  - Los enums son objetos congelados más un tipo con sus valores. Las constantes son campos `static` o `export const`.
+  - Una clase estática es una clase de miembros `static` que no se puede construir.
+  - Las sobrecargas son una sola función que elige por cantidad y por tipo de los argumentos (`typeof`/`instanceof`).
+  - Un error de la librería se lanza como `LarvaError`, con `type`, el nombre completo de la clase.
+  - Lo que no cruza todavía (values, arrays, listas, opcionales de values, punteros, funciones, indexadores, operadores) se deja afuera, con un aviso por miembro.
+- **JavaScript desde Larva (`js.*`, ids 112–132)**:
+  - Los valores de JavaScript viven en una tabla de handles del runtime (0 es `undefined`). Hay servicios para:
+    - leer y escribir propiedades;
+    - llamar y construir (`js.arg` apila los argumentos);
+    - consultar el tipo y convertir el valor a número o a texto;
+    - el error lanzado (`-1` y después `js.thrown`);
+    - `eval`.
+  - **Callbacks**: `js.callback` crea una función de JavaScript a partir de un valor función. El environment queda fijado mientras JavaScript tenga la función; un `FinalizationRegistry` lo libera. Así un manejador de eventos sobrevive aunque se libere su handle.
+  - En `larva_rt.c`, `NativeRuntime` y la VM, cada servicio detiene el programa con `larva panic: JavaScript is reached only from WebAssembly (build with --target wasm-llvm)` (pánico 8).
+- **System.Web** (`Library/System.Core/Web.ant`): `JsValue`, `JsKind`, `JsError`, `Document`, `Element`, `Event` y `Window`.
+- **Tests**:
+  - `JsEmitterTests` (incluye `node --check` del módulo).
+  - En la CLI, la librería usada desde Node (texto, `bigint`, enums, errores, `dispose`) y un programa que usa JavaScript, en Node y como ejecutable nativo, que se detiene.
+- **Ejemplo probado en un navegador**: una lista de tareas.
+  - La página crea `Lista` y `Vista` desde JavaScript. `Vista` dibuja con el DOM y atiende los eventos en Larva.
+  - Sigue respondiendo después de 300 redibujos con colecciones de por medio.
+
+Pendiente:
+- Values, arrays, listas, opcionales de values y callbacks en la fachada JavaScript.
+- Un `package.json` para publicar la fachada en npm.
+- `--target wasm` (el back end propio) no tiene modo librería: la fachada usa siempre LLVM.
+- Una plantilla `larva new web` con una página que monte un programa.

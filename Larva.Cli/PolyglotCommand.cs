@@ -17,11 +17,11 @@ internal static class PolyglotCommand
 {
     private const string Usage = """
         usage: larva polyglot names <Lib.dll> [--lang <language>[,<language>...]] [--java-package <root>] [--acronyms <language>=keep|short-upper|words] [--core <dir>] [<filter>]
-               larva polyglot build [<Lib.dll>|<project.queen>] [--lang c[,csharp]] [-o <folder>] [--backend llvm|x64] [-O0..3] [--exclude <Namespace.Type[.Member]>]...
+               larva polyglot build [<Lib.dll>|<project.queen>] [--lang c[,csharp][,js]] [-o <folder>] [--backend llvm|x64] [-O0..3] [--exclude <Namespace.Type[.Member]>]...
                                     [--csharp-root <Namespace>] [--csharp-framework <net8.0>] [--core <dir>]
-               languages: c, csharp, python, java, typescript (build: c, csharp)
+               languages: c, csharp, python, java, typescript (build: c, csharp, js: WebAssembly and an ES module)
                build takes a compiled library, or a library project (none named: the project of the folder you are in).
-               It writes a folder per language in <folder> (default: bin\polyglot in a project, polyglot beside a library): c\, csharp\.
+               It writes a folder per language in <folder> (default: bin\polyglot in a project, polyglot beside a library): c\, csharp\, js\.
                Each one is whole by itself (the native library is copied into each): copy it, or reference it, as it is.
         """;
 
@@ -114,7 +114,7 @@ internal static class PolyglotCommand
         string backend = "llvm";
         int optimization = 2;
         var excluded = new List<string>();
-        bool c = false, csharp = false;
+        bool c = false, csharp = false, js = false;
         string csharpRoot = "", framework = "net8.0";
         for (int i = 0; i < args.Length; i++)
         {
@@ -136,13 +136,14 @@ internal static class PolyglotCommand
                     foreach (string asked in args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
                         var language = TargetRules.Parse(asked);
-                        if (language is not (TargetLanguage.C or TargetLanguage.CSharp))
+                        if (language is not (TargetLanguage.C or TargetLanguage.CSharp or TargetLanguage.TypeScript))
                         {
-                            Console.Error.WriteLine($"larva polyglot build: `{asked}` is not built yet (c and csharp are; larva polyglot names shows the others' names)");
+                            Console.Error.WriteLine($"larva polyglot build: `{asked}` is not built yet (c, csharp and js are; larva polyglot names shows the others' names)");
                             return 2;
                         }
                         c |= language == TargetLanguage.C;
                         csharp |= language == TargetLanguage.CSharp;
+                        js |= language == TargetLanguage.TypeScript;
                     }
                     break;
                 case "--csharp-root" when i + 1 < args.Length:
@@ -206,13 +207,13 @@ internal static class PolyglotCommand
         }
         if (library is null || Catalog(library, core) is not { } catalog)
             return 1;
-        if (!csharp)
+        if (!csharp && !js)
             c = true; // no --lang: C
         // --exclude: declarations left out (a type, or a member: what its full name starts with).
         bool Excluded(string name) => excluded.Any(e => name == e || name.StartsWith(e + ".", StringComparison.Ordinal) || name.StartsWith(e + "(", StringComparison.Ordinal));
         var model = PolyglotModel.Build(catalog, catalog.Assemblies[0], new PolyglotOptions
         {
-            Languages = csharp ? [TargetLanguage.C, TargetLanguage.CSharp] : [TargetLanguage.C],
+            Languages = [TargetLanguage.C, .. csharp ? new[] { TargetLanguage.CSharp } : [], .. js ? new[] { TargetLanguage.TypeScript } : []],
             CSharpNamespaceRoot = csharpRoot,
             IncludeType = t => !Excluded(t.FullName),
             IncludeMember = m => !Excluded($"{m.Type.FullName}.{m.Name}"),
@@ -231,7 +232,8 @@ internal static class PolyglotCommand
         folder = Path.GetFullPath(folder ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(library))!, "polyglot"));
         string cFolder = Path.Combine(folder, "c"), csharpFolder = Path.Combine(folder, "csharp");
         string building = c ? cFolder : Path.Combine(folder, "obj");
-        Directory.CreateDirectory(building);
+        if (c || csharp)
+            Directory.CreateDirectory(building); // JavaScript alone builds no native library
         string output = Path.Combine(building, api.Prefix + ".dll");
 
         // HIR: System.Core, the standard libraries, the library and its shims linked; lowered from the exports.
@@ -281,6 +283,34 @@ internal static class PolyglotCommand
                 Console.Error.WriteLine($"larva polyglot: {error}");
             return 1;
         }
+        string version = string.Join(".", lib.Version);
+        if (js)
+        {
+            // JavaScript: the library for WebAssembly, its runtime and loader, and the module over it (with its types).
+            string jsFolder = Path.Combine(folder, "js");
+            Directory.CreateDirectory(jsFolder);
+            string wasm = Path.Combine(jsFolder, api.Prefix + ".wasm");
+            var (built, wasmMessage) = Larva.Driver.WasmBuilder.BuildLibrary(ir, wasm, [.. api.Exports.Select(e => e.Name)], new Larva.Driver.ExecutableOptions
+            {
+                OptimizationLevel = optimization,
+                Compilation = compilation,
+            });
+            if (built is null)
+            {
+                Console.Error.WriteLine($"larva polyglot: {wasmMessage}");
+                return 1;
+            }
+            string runtime = api.Prefix + ".runtime.js";
+            File.WriteAllText(Path.Combine(jsFolder, runtime), Larva.Wasm.WasmBackend.Glue(api.Prefix + ".wasm", compilation.Gc, abi: "c64"), new UTF8Encoding(false));
+            var (module, declarations, skipped) = JsEmitter.Write(model, api, runtime, version);
+            File.WriteAllText(Path.Combine(jsFolder, api.Prefix + ".js"), module, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(jsFolder, api.Prefix + ".d.ts"), declarations, new UTF8Encoding(false));
+            foreach (string member in skipped)
+                Console.Error.WriteLine($"{name}: warning: {member} is not offered to JavaScript (it takes or gives a value, an array, a list, an optional, a pointer or a function)");
+            Console.WriteLine($"{api.Prefix}.wasm, {api.Prefix}.js, {api.Prefix}.d.ts, {runtime}: {lib.Name} for JavaScript ({wasmMessage}) in {jsFolder}");
+            if (!c && !csharp)
+                return 0;
+        }
         var (success, message) = Larva.Driver.ExecutableBuilder.BuildLibrary(ir, output, new Larva.Driver.ExecutableOptions
         {
             Backend = backend == "x64" ? Larva.Driver.Backend.X64 : Larva.Driver.Backend.Llvm,
@@ -292,7 +322,6 @@ internal static class PolyglotCommand
             Console.Error.WriteLine($"larva polyglot: {message}");
             return 1;
         }
-        string version = string.Join(".", lib.Version);
         if (c)
         {
             // C: the library, its import library and its header.

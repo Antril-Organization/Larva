@@ -1090,6 +1090,7 @@ namespace Larva.Native
                 2 => "division by zero",
                 4 => $"invalid array length {a}",
                 5 => "null reference",
+                8 => "JavaScript is reached only from WebAssembly (build with --target wasm-llvm)",
                 _ => $"trap {code}",
             };
             Environment.FailFast($"larva panic: {LastPanic}");
