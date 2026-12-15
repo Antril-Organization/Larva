@@ -66,7 +66,7 @@ internal static class ViewFiles
     /// </summary>
     public static (JsonArray Requests, Dictionary<string, ViewDocument> Read) ReadTexts(IEnumerable<(string Path, string Text)> texts, LanguagePack language)
     {
-        var syntax = ViewSyntax.From(language.Manifest["views"] as JsonObject);
+        var syntax = Syntax(language);
         var requests = new JsonArray();
         var read = new Dictionary<string, ViewDocument>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, text) in texts)
@@ -79,6 +79,24 @@ internal static class ViewFiles
             requests.Add(document.Request());
         }
         return (requests, read);
+    }
+
+    /// <summary>
+    /// How <paramref name="language"/> writes views: what it says of itself (<c>info</c>'s <c>views</c>: its strings,
+    /// comments and directives, so a change to the language is a change to its views) over its manifest's <c>views</c>.
+    /// </summary>
+    public static ViewSyntax Syntax(LanguagePack language)
+    {
+        JsonObject? info = null;
+        try
+        {
+            info = language.Info["views"] as JsonObject;
+        }
+        catch (LanguagePackException)
+        {
+            // A pack that does not load says so when it compiles; its manifest is enough to read the views.
+        }
+        return ViewSyntax.From(language.Manifest["views"] as JsonObject, info, language.Name);
     }
 
     /// <summary>The language a view's `@language` names, or null.</summary>
@@ -96,7 +114,7 @@ internal static class ViewFiles
     /// <summary>The views read for <paramref name="language"/>'s pack, or null (their problems printed).</summary>
     public static JsonArray? Read(List<string> views, LanguagePack language)
     {
-        var syntax = ViewSyntax.From(language.Manifest["views"] as JsonObject);
+        var syntax = Syntax(language);
         var result = new JsonArray();
         bool failed = false;
         foreach (string path in views)

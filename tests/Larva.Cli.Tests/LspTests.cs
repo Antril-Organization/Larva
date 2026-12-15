@@ -182,6 +182,18 @@ public sealed class LspTests
         Assert.EndsWith("Shop.ant", target?["uri"]?.GetValue<string>() ?? "");
         Assert.Equal(10, (int)target!["range"]!["start"]!["line"]!);
 
+        // The directives after an @ at the start of a line: Weave's and the language's (its pack says which).
+        server.Notify("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(page), ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = "@namespace Store\n@i\n<p>{Total()}</p>\n" }),
+        });
+        var directives = ((At("textDocument/completion", 1, 2) as JsonObject)?["items"] as JsonArray ?? []).Select(i => (string?)i!["label"]).ToList();
+        Assert.True(directives.Contains("@import") && directives.Contains("@implements") && directives.Contains("@inherits") && directives.Contains("@if"),
+            "directives offered: " + string.Join(", ", directives));
+        Assert.DoesNotContain("@namespace", directives);
+        Assert.Contains("namespace of the component", At("textDocument/hover", 0, 3)?["contents"]?["value"]?.GetValue<string>() ?? "");
+
         // The class's file: what is wrong in the page is not said here.
         server.Notify("textDocument/didOpen", new JsonObject
         {

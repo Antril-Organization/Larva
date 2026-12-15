@@ -191,4 +191,70 @@ public sealed class ViewParserTests
         Assert.Equal('\\', python.Escape);
         Assert.Same(ViewSyntax.C, ViewSyntax.From(null));
     }
+
+    /// <summary>A language that gives views its own directives (as a pack says in <c>info</c>'s <c>views</c>).</summary>
+    private static readonly ViewSyntax Antrilish = ViewSyntax.From(null,
+        JsonNode.Parse("""{"directives": ["import", "using", "inherits", "implements", "attribute", {"name": "typeparam", "example": "@typeparam T"}]}""")!.AsObject(),
+        "Antril");
+
+    [Fact]
+    public void The_language_directives_go_to_its_pack_as_written_wherever_the_code_is()
+    {
+        var view = Read("""
+            @namespace Demo
+            @code {
+                public:
+                    i32 Count;
+            }
+            @import System.Text;
+            @import A, B from C.D
+            @attribute [Route("/counter"), Tag("x")]
+            @implements IDisposable
+            @typeparam T
+            <p>{Count}</p>
+            @code { Reset() { Count = 0; } }
+            """, syntax: Antrilish);
+        Assert.False(view.HasErrors, string.Join("\n", view.Messages()));
+        Assert.Equal(["import:System.Text", "import:A, B from C.D", "attribute:[Route(\"/counter\"), Tag(\"x\")]", "implements:IDisposable", "typeparam:T"],
+            view.Directives.Select(d => d.Name + ":" + d.Text));
+        var import = view.Directives[0];
+        Assert.Equal("System.Text", view.Text.Substring(import.Start, import.Text.Length));
+        Assert.Equal(2, view.Code.Count);
+        var request = view.Request();
+        Assert.Equal(5, request["directives"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public void Conditions_may_be_in_parentheses()
+    {
+        var view = ReadClean("@if (Count >= 10) { <b>{Count}</b> } else if (Count == 0) { <i>0</i> } else { x }\n@each item in (Items) { <li>{item}</li> }");
+        Assert.Equal("Count >= 10", Fragment(view, 0)["text"]!.GetValue<string>());
+        Assert.Equal("Count == 0", Fragment(view, 2)["text"]!.GetValue<string>());
+        Assert.Equal("items", Fragment(view, 3)["kind"]!.GetValue<string>());
+        Assert.Equal("Items", Fragment(view, 3)["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_directive_no_one_gives_is_an_error_not_text()
+    {
+        var view = Read("@inject HttpClient Http\n<div>\n  @for {x} { }\n  @import System\n  write me@antril.org\n</div>", syntax: Antrilish);
+        Assert.Equal(["WV0012", "WV0012", "WV0012"], view.Diagnostics.Select(d => d.Code));
+        var messages = view.Messages().ToList();
+        Assert.StartsWith("Card.weave(1,1): error WV0012: `@inject` is not a directive of Antril's views: the directives are @language,", messages[0]);
+        Assert.Contains("@import, @using, @inherits, @implements, @attribute, @typeparam", messages[0]);
+        Assert.StartsWith("Card.weave(3,3): error WV0012: `@for`", messages[1]);
+        Assert.StartsWith("Card.weave(4,3): error WV0012: `@import` goes at the top level", messages[2]);
+        var empty = Read("@typeparam\n<p/>", syntax: Antrilish);
+        Assert.Equal("Card.weave(1,1): error WV0008: `@typeparam` is followed by what it says: `@typeparam T`", empty.Messages().Single());
+    }
+
+    [Fact]
+    public void A_pack_that_names_no_directives_keeps_using_and_inherits()
+    {
+        var view = ReadClean("@using Shop.Model\n@inherits Page\n<p/>");
+        Assert.Equal(["Shop.Model"], view.Imports.Select(i => i.Name));
+        Assert.Equal("Page", view.Inherits!.Value.Name);
+        Assert.Equal(["using", "inherits"], view.Directives.Select(d => d.Name));
+        Assert.Equal("WV0012", Read("@import System\n<p/>").Diagnostics.Single().Code);
+    }
 }

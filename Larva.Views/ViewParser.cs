@@ -20,6 +20,8 @@ namespace Larva.Views
         public string? Namespace { get; internal set; }
         public (string Name, int Start)? Inherits { get; internal set; }
         public List<(string Name, int Start)> Imports { get; } = [];
+        /// <summary>The language's directives (<c>@import ...</c>, <c>@attribute ...</c>): name, text and where the text starts.</summary>
+        public List<(string Name, string Text, int Start)> Directives { get; } = [];
         public List<(string Text, int Start)> Prelude { get; } = [];
         public List<(string Text, int Start)> Code { get; } = [];
         public JsonArray Template { get; internal set; } = [];
@@ -63,6 +65,7 @@ namespace Larva.Views
                 ["imports"] = new JsonArray([.. Imports.Select(i => (JsonNode)new JsonObject { ["name"] = i.Name, ["start"] = i.Start })]),
                 ["prelude"] = new JsonArray([.. Prelude.Select(p => (JsonNode)new JsonObject { ["text"] = p.Text, ["start"] = p.Start })]),
                 ["code"] = new JsonArray([.. Code.Select(c => (JsonNode)new JsonObject { ["text"] = c.Text, ["start"] = c.Start })]),
+                ["directives"] = new JsonArray([.. Directives.Select(d => (JsonNode)new JsonObject { ["name"] = d.Name, ["text"] = d.Text, ["start"] = d.Start })]),
                 ["template"] = Template.ToJsonString(),
                 ["fragments"] = Fragments.DeepClone(),
             };
@@ -76,8 +79,10 @@ namespace Larva.Views
 
     /// <summary>
     /// Reads a .weave file. Markup is HTML; <c>{code}</c> in text and attributes is the language's (its strings and comments
-    /// skipped: <see cref="ViewSyntax"/>); <c>@if</c>, <c>@each</c>, <c>@html</c> and the file's directives (<c>@language</c>,
-    /// <c>@namespace</c>, <c>@inherits</c>, <c>@using</c>, <c>@code</c>, <c>@prelude</c>, <c>@style</c>) are the view's own.
+    /// skipped: <see cref="ViewSyntax"/>). <c>@if</c>, <c>@each</c>, <c>@html</c> and the file's own directives
+    /// (<see cref="Own"/>: <c>@language</c>, <c>@namespace</c>, <c>@code</c>...) are Weave's; the other directives are the
+    /// language's (<see cref="ViewSyntax.Directives"/>: <c>@import</c>, <c>@attribute</c>... for Antril), handed to its pack
+    /// as they are written. An <c>@word</c> at the start of a line that is neither is an error (an @ in text is <c>@@</c>).
     /// A tag with a capital letter is a component.
     /// </summary>
     public sealed class ViewParser
@@ -85,7 +90,26 @@ namespace Larva.Views
         private static readonly HashSet<string> VoidElements = new(StringComparer.OrdinalIgnoreCase)
             { "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr" };
 
-        private static readonly HashSet<string> FileDirectives = ["language", "namespace", "inherits", "using", "code", "prelude", "style", "page"];
+        /// <summary>The directives of every view, whatever its language: what Weave itself does with the file.</summary>
+        public static IReadOnlyList<ViewDirective> Own { get; } =
+        [
+            new("language", "The language of the code in braces (a language pack's id)", "@language antril"),
+            new("namespace", "The namespace of the component's class", "@namespace App.Widgets"),
+            new("code", "The class's members, in the file's language (at the top or the bottom, as many as needed)", "@code { ... }"),
+            new("prelude", "Code in the file's language before the class (outside it)", "@prelude { ... }"),
+            new("style", "The component's CSS", "@style { ... }"),
+            new("page", "The page's route (for the router; accepted, not used yet)", "@page \"/\""),
+        ];
+
+        /// <summary>The blocks of markup: Weave's, anywhere in it.</summary>
+        public static IReadOnlyList<ViewDirective> Blocks { get; } =
+        [
+            new("if", "Markup drawn while a condition holds: `@if {cond} { ... } else if {cond} { ... } else { ... }` (or `@if (cond)`)", "@if {Count > 0} { <p>{Count}</p> }"),
+            new("each", "Markup for each item of a collection", "@each item, i in {Items} key={item.Id} { <li>{item.Name}</li> }"),
+            new("html", "A value written as HTML (not as text)", "@html {Markdown}"),
+        ];
+
+        private static readonly HashSet<string> BlockWords = ["if", "each", "html", "switch"];
 
         private readonly string text;
         private readonly ViewSyntax syntax;
@@ -130,6 +154,68 @@ namespace Larva.Views
             while (pos < text.Length && (char.IsLetterOrDigit(text[pos]) || text[pos] == '_'))
                 pos++;
             return text[start..pos];
+        }
+
+        /// <summary>Whether only spaces are between the line's start and <paramref name="at"/>.</summary>
+        private bool LineStart(int at)
+        {
+            for (int i = at - 1; i >= 0 && text[i] != '\n'; i--)
+                if (!char.IsWhiteSpace(text[i]))
+                    return false;
+            return true;
+        }
+
+        /// <summary>
+        /// A directive's value at <see cref="pos"/> (after its name): code in braces, or the rest of its line (a final
+        /// <c>;</c> left out); its text and where it starts (null when there is none).
+        /// </summary>
+        private (string Text, int Start)? DirectiveValue()
+        {
+            while (pos < text.Length && text[pos] is ' ' or '\t')
+                pos++;
+            if (Current == '{')
+            {
+                if (Braced("its code") is not var (code, at))
+                    return null;
+                return code.Trim().Length == 0 ? null : (code, at);
+            }
+            int end = text.IndexOf('\n', pos);
+            if (end < 0)
+                end = text.Length;
+            string rest = text[pos..end].TrimEnd();
+            int start = pos;
+            pos = end;
+            if (rest.EndsWith(';'))
+                rest = rest[..^1].TrimEnd();
+            return rest.Length == 0 ? null : (rest, start);
+        }
+
+        /// <summary>Past a directive that is not there: its value (code in braces, or its line).</summary>
+        private void SkipDirective()
+        {
+            int errors = document.Diagnostics.Count;
+            DirectiveValue();
+            document.Diagnostics.RemoveRange(errors, document.Diagnostics.Count - errors);
+        }
+
+        /// <summary>
+        /// A directive of the language (<c>@import System.Text</c>, <c>@attribute [Obsolete]</c>): its text goes to the
+        /// pack as it is, which writes it in its syntax.
+        /// </summary>
+        private void LanguageDirective(string word, int start)
+        {
+            if (DirectiveValue() is not var (value, at))
+            {
+                var example = syntax.Directive(word)?.Example;
+                Error("WV0008", $"`@{word}` is followed by what it says{(example is null ? "" : $": `{example}`")}", start);
+                return;
+            }
+            document.Directives.Add((word, value, at));
+            // What packs before the language's directives were given.
+            if (word == "using")
+                document.Imports.Add((value, at));
+            else if (word == "inherits")
+                document.Inherits = (value, at);
         }
 
         // ── Code in braces ─────────────────────────────
@@ -183,18 +269,21 @@ namespace Larva.Views
             return -1;
         }
 
-        /// <summary>The code in the braces at <see cref="pos"/> (after them when done): its text and where it starts.</summary>
-        private (string Text, int Start)? Braced(string what)
+        /// <summary>
+        /// The code in the braces at <see cref="pos"/> (after them when done): its text and where it starts. With
+        /// <paramref name="parentheses"/>, <c>(...)</c> is taken as well (a condition: <c>@if (Count > 0)</c>).
+        /// </summary>
+        private (string Text, int Start)? Braced(string what, bool parentheses = false)
         {
-            if (Current != '{')
+            if (Current != '{' && !(parentheses && Current == '('))
             {
-                Error("WV0002", $"{what} is in braces: `{{...}}`", pos);
+                Error("WV0002", parentheses ? $"{what} is in braces or parentheses: `{{...}}`, `(...)`" : $"{what} is in braces: `{{...}}`", pos);
                 return null;
             }
             int close = Closing(pos);
             if (close < 0)
             {
-                Error("WV0001", $"this `{{` is not closed (or its brackets, strings or comments are not)", pos);
+                Error("WV0001", $"this `{Current}` is not closed (or its brackets, strings or comments are not)", pos);
                 pos = text.Length;
                 return null;
             }
@@ -292,11 +381,28 @@ namespace Larva.Views
                     int start = pos;
                     pos++;
                     string word = Word();
-                    if (word is "if" or "each" or "html" or "switch" || top && FileDirectives.Contains(word))
+                    bool own = Own.Any(d => d.Name == word);
+                    bool language = !own && syntax.Directive(word) is not null;
+                    if (BlockWords.Contains(word) || top && (own || language))
                     {
                         Flush();
-                        if (Directive(word, start, top) is { } node)
+                        if (language)
+                            LanguageDirective(word, start);
+                        else if (Directive(word, start, top) is { } node)
                             nodes.Add((JsonNode)node);
+                        continue;
+                    }
+                    if (LineStart(start))
+                    {
+                        // At the start of a line an @word is a directive: one that is not there is said, not drawn.
+                        Flush();
+                        if (own || language)
+                            Error("WV0012", $"`@{word}` goes at the top level of the file, outside elements and blocks", start);
+                        else
+                            Error("WV0012", $"`@{word}` is not a directive of {(syntax.Language is { } name ? name + "'s views" : "this view's language")}: "
+                                + $"the directives are {string.Join(", ", Own.Concat(syntax.Directives).Select(d => "@" + d.Name))}"
+                                + " and the blocks @if, @each and @html (an @ in text is written @@)", start);
+                        SkipDirective();
                         continue;
                     }
                     pending.Append(text, start, pos - start);
@@ -344,7 +450,7 @@ namespace Larva.Views
                 {
                     var branches = new JsonArray();
                     SkipSpace();
-                    if (Braced("`@if`'s condition") is not var (condition, at))
+                    if (Braced("`@if`'s condition", parentheses: true) is not var (condition, at))
                         return null;
                     int id = Fragment("expression", condition, at);
                     branches.Add((JsonNode)new JsonObject { ["f"] = id, ["kids"] = Block("`@if {...}`") });
@@ -363,7 +469,7 @@ namespace Larva.Views
                         {
                             pos += 2;
                             SkipSpace();
-                            if (Braced("`else if`'s condition") is not var (other, otherAt))
+                            if (Braced("`else if`'s condition", parentheses: true) is not var (other, otherAt))
                                 return null;
                             int otherId = Fragment("expression", other, otherAt);
                             branches.Add((JsonNode)new JsonObject { ["f"] = otherId, ["kids"] = Block("`else if {...}`") });
@@ -398,7 +504,7 @@ namespace Larva.Views
                     }
                     pos += 2;
                     SkipSpace();
-                    if (Braced("what `@each` goes over") is not var (collection, collectionAt))
+                    if (Braced("what `@each` goes over", parentheses: true) is not var (collection, collectionAt))
                         return null;
                     int items = Fragment("items", collection, collectionAt);
                     var scope = new JsonObject
@@ -431,34 +537,24 @@ namespace Larva.Views
                 case "html":
                 {
                     SkipSpace();
-                    if (Braced("`@html`'s value") is not var (code, at))
+                    if (Braced("`@html`'s value", parentheses: true) is not var (code, at))
                         return null;
                     return new JsonObject { ["t"] = "html", ["f"] = Fragment("expression", code, at) };
                 }
                 case "switch":
                     Error("WV0007", "`@switch` is not there yet: use `@if {...} { } else if {...} { }`", start);
                     return null;
-                case "language" or "namespace" or "inherits" or "using" or "page":
+                case "language" or "namespace" or "page":
                 {
-                    int end = text.IndexOf('\n', pos);
-                    if (end < 0)
-                        end = text.Length;
-                    string rest = text[pos..end];
-                    int restStart = pos + (rest.Length - rest.TrimStart().Length);
-                    string value = rest.Trim().TrimEnd(';');
-                    pos = end;
-                    if (value.Length == 0)
+                    if (DirectiveValue() is not var (value, _))
                     {
                         Error("WV0008", $"`@{word}` names something: `@{word} {(word == "language" ? "antril" : word == "page" ? "\"/path\"" : "Name")}`", start);
                         return null;
                     }
-                    switch (word)
-                    {
-                        case "language": document.Language = value; break;
-                        case "namespace": document.Namespace = value; break;
-                        case "inherits": document.Inherits = (value, restStart); break;
-                        case "using": document.Imports.Add((value, restStart)); break;
-                    }
+                    if (word == "language")
+                        document.Language = value;
+                    else if (word == "namespace")
+                        document.Namespace = value;
                     return null;
                 }
                 case "code" or "prelude":

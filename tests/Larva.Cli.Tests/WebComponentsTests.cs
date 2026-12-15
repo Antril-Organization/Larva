@@ -21,6 +21,8 @@ class Node {
     node.parentNode = this; return node;
   }
   appendChild(node) { return this.insertBefore(node, null); }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get nodeName() { return this.nodeType === 1 ? this.tagName.toUpperCase() : this.nodeType === 3 ? "#text" : "#comment"; }
   get nextSibling() { const p = this.parentNode; return p ? p.childNodes[p.childNodes.indexOf(this) + 1] ?? null : null; }
   append(...nodes) { for (const n of nodes) this.appendChild(n); }
   removeChild(node) { const i = this.childNodes.indexOf(node); if (i >= 0) this.childNodes.splice(i, 1); node.parentNode = null; return node; }
@@ -505,5 +507,247 @@ into namespace Tareas
         Assert.Contains("a view without sources beside it says its language: `@language antril`", output);
         var (_, other) = Folder("view-unknown", ("Card.weave", "@language cobol\n<p>hola</p>\n"));
         Assert.Contains("no installed language is `cobol`", other.Run("build", "--check", "Card.weave").Output);
+    }
+
+    // ── Blazor-like directives, and rendering on a server ──────────
+
+    /// <summary>A counter as a page with its code at the top: `@if` with its condition in parentheses or braces.</summary>
+    private const string Counter = """"
+@namespace Demo
+
+@code {
+	public:
+		i32 Count;
+		str Title = "Contador";
+
+		Increment() { Count++; }
+		Reset() { Count = 0; }
+}
+
+<section class="counter">
+  <h2>{Title}</h2>
+  <p color={Count >= 10 ? "#c0392b" : "ffffff"}>{Count} clicks</p>
+  <button id="plus" on:click={Increment()}>+1</button>
+  <button id="reset" on:click={Reset()} disabled={Count == 0}>Reset</button>
+  @if {Count >= 10} {
+    <p class="warn">¡Muchos clicks!</p>
+  }
+  @if (Count == 1) {
+    <p class="one">uno</p>
+  }
+</section>
+"""";
+
+    /// <summary>The language's directives: an import and an attribute of the class (Tag, declared in the program).</summary>
+    private const string Notes = """"
+@namespace Demo
+@import System.Text
+@attribute [Tag("notas")]
+
+<p id="notes">{Joined()}</p>
+
+@code {
+	public:
+		Joined() : str
+		{
+			StringBuilder b = new StringBuilder();
+			b.Append("a");
+			b.Append("b");
+			return b.ToString();
+		}
+}
+"""";
+
+    private static string Program(string main) => $$"""
+        import System;
+        import System.Web.Components;
+
+        into namespace Demo
+        {
+        	public attribute Tag
+        	{
+        		public:
+        			str Name;
+        			new(str name) { Name = name; }
+        	}
+
+        	Main()
+        	{
+        		{{main}}
+        	}
+        }
+        """;
+
+    /// <summary>A small HTML reader for the fake DOM (what App.Render writes: elements, attributes, text, comments).</summary>
+    private const string HtmlReader = """"
+const VOID = new Set(["area","base","br","col","embed","hr","img","input","link","meta","source","track","wbr"]);
+const unescape = t => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+export function parseInto(parent, html) {
+  const stack = [parent]; let i = 0;
+  const top = () => stack[stack.length - 1];
+  while (i < html.length) {
+    if (html.startsWith("<!--", i)) { const end = html.indexOf("-->", i + 4); top().appendChild(document.createComment(html.slice(i + 4, end))); i = end + 3; continue; }
+    if (html.startsWith("</", i)) { stack.pop(); i = html.indexOf(">", i) + 1; continue; }
+    if (html[i] === "<") {
+      const m = /^<([A-Za-z][\w-]*)((?:\s+[^\s=>]+(?:="[^"]*")?)*)\s*>/.exec(html.slice(i));
+      const el = document.createElement(m[1]);
+      for (const a of m[2].matchAll(/([^\s=>]+)(?:="([^"]*)")?/g)) el.setAttribute(a[1], unescape(a[2] ?? ""));
+      top().appendChild(el); i += m[0].length;
+      if (!VOID.has(m[1])) stack.push(el);
+      continue;
+    }
+    const end = html.indexOf("<", i), text = html.slice(i, end < 0 ? html.length : end);
+    top().appendChild(document.createTextNode(unescape(text))); i += text.length;
+  }
+}
+"""";
+
+    /// <summary>Builds a native program in <paramref name="folder"/> (null: no LLVM here): its path.</summary>
+    private static string? BuildNative(string folder, LarvaProcess larva, params string[] sources)
+    {
+        var (code, output) = larva.Run(["build", "-o", "page.exe", .. sources]);
+        if (code != 0 && (output.Contains("LLVM") || output.Contains("clang")))
+            return null;
+        Assert.True(code == 0, output);
+        return Path.Combine(folder, "page.exe");
+    }
+
+    private static (int Code, string Output) RunProgram(string program)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program)!, RedirectStandardOutput = true, RedirectStandardError = true };
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, (output + errors.Result).ReplaceLineEndings("\n"));
+    }
+
+    private const string CounterMount = """<section class="counter"><h2>Contador</h2><p color="ffffff">0 clicks</p><button id="plus">+1</button><button id="reset" disabled="">Reset</button></section>""";
+
+    [Fact]
+    public void A_counter_with_its_code_at_the_top_imports_and_attributes_runs_in_the_browser()
+    {
+        if (!PackWritesViews())
+            return;
+        string? written = BuildAndRun("counter", Prelude + """
+            show("mount");
+            byId("plus").dispatch("click"); show("1");
+            for (let i = 0; i < 9; i++) byId("plus").dispatch("click"); show("10");
+            byId("reset").dispatch("click"); show("reset");
+            """, ("main.ant", Program("App.Mount(new Counter(), \"#app\");")), ("Counter.weave", Counter), ("Notes.weave", Notes));
+        if (written is null)
+            return;
+        Assert.Equal($"""
+            mount {CounterMount}
+            1 <section class="counter"><h2>Contador</h2><p color="ffffff">1 clicks</p><button id="plus">+1</button><button id="reset">Reset</button><p class="one">uno</p></section>
+            10 <section class="counter"><h2>Contador</h2><p color="#c0392b">10 clicks</p><button id="plus">+1</button><button id="reset">Reset</button><p class="warn">¡Muchos clicks!</p></section>
+            reset {CounterMount}
+
+            """.ReplaceLineEndings("\n"), written);
+    }
+
+    [Fact]
+    public void A_page_written_on_a_server_is_taken_over_by_the_browser()
+    {
+        if (!PackWritesViews() || Node() is not { } node)
+            return;
+        // The server: the components drawn once, written as HTML (a native program).
+        var (serverFolder, server) = Folder("render", ("main.ant", Program("""
+            Counter counter = new Counter();
+            Console.WriteLine(App.Render(counter));
+            counter.Count = 12;
+            Console.WriteLine(App.Render(counter));
+            Console.WriteLine(App.Render(new Notes()));
+            """)), ("Counter.weave", Counter), ("Notes.weave", Notes));
+        if (BuildNative(serverFolder, server, "main.ant", "Counter.weave", "Notes.weave") is not { } program)
+            return;
+        var (ran, html) = RunProgram(program);
+        Assert.True(ran == 0, html);
+        string page = """<section class="counter"><h2>Contador</h2><p color="ffffff">0<!--,--> clicks</p><button id="plus">+1</button><button id="reset" disabled="">Reset</button><!----><!----></section>""";
+        Assert.Equal($"""
+            {page}
+            <section class="counter"><h2>Contador</h2><p color="#c0392b">12<!--,--> clicks</p><button id="plus">+1</button><button id="reset">Reset</button><p class="warn">¡Muchos clicks!</p><!----><!----></section>
+            <p id="notes">ab</p>
+
+            """.ReplaceLineEndings("\n"), html);
+
+        // The browser: the same nodes kept, their events heard; a page that is not the view's is drawn anew.
+        string script = """
+            import { install } from "./fakedom.mjs";
+            import { parseInto } from "./html.mjs";
+            const body = install();
+            const app = document.createElement("div"); app.setAttribute("id", "app"); body.appendChild(app);
+            parseInto(app, (await import("node:fs")).readFileSync("page.html", "utf8"));
+            const before = app.findAll(() => true);
+            const { run } = await import("./app.js");
+            const result = await run({ write: t => console.log(t.trim()) });
+            if (result?.error) console.log("error", result.error);
+            const show = label => console.log(label + " " + app.innerHTML);
+            const byId = id => app.find(e => e.getAttribute("id") === id);
+            console.log("same " + before.every((e, k) => app.findAll(() => true)[k] === e));
+            show("hydrated");
+            byId("plus").dispatch("click"); show("1");
+            """;
+        var (folder, browser) = Folder("hydrate", ("main.ant", Program("""Console.WriteLine(App.Hydrate(new Counter(), "#app") ? "kept" : "drawn anew");""")),
+            ("Counter.weave", Counter), ("Notes.weave", Notes), ("fakedom.mjs", FakeDom), ("html.mjs", HtmlReader), ("hydrate.mjs", script));
+        var (built, log) = browser.Run("build", "--target", "wasm-llvm", "-o", "app.js", "main.ant", "Counter.weave", "Notes.weave");
+        if (built != 0 && log.Contains("wasm-ld"))
+            return; // no LLVM here
+        Assert.True(built == 0, log);
+        File.WriteAllText(Path.Combine(folder, "page.html"), page);
+        var (kept, said) = PolyglotCommandTests.RunNode(node, folder, "hydrate.mjs");
+        Assert.True(kept == 0, said);
+        Assert.Equal($"""
+            kept
+            same true
+            hydrated {CounterMount}
+            1 <section class="counter"><h2>Contador</h2><p color="ffffff">1 clicks</p><button id="plus">+1</button><button id="reset">Reset</button><p class="one">uno</p></section>
+
+            """.ReplaceLineEndings("\n"), said);
+        File.WriteAllText(Path.Combine(folder, "page.html"), "<section><h2>Otro</h2></section>");
+        var (other, drawn) = PolyglotCommandTests.RunNode(node, folder, "hydrate.mjs");
+        Assert.True(other == 0, drawn);
+        Assert.StartsWith("drawn anew\nsame false\nhydrated " + CounterMount, drawn);
+    }
+
+    [Fact]
+    public void A_page_that_lives_on_a_server_hears_the_browser_and_answers_what_changed()
+    {
+        if (!PackWritesViews())
+            return;
+        var (folder, larva) = Folder("live", ("main.ant", Program("""
+            Server server = new Server(() => new Counter());
+            server.Title = "Contador";
+            server.Listen(0);
+            """)), ("Counter.weave", Counter), ("Notes.weave", Notes));
+        if (BuildNative(folder, larva, "main.ant", "Counter.weave", "Notes.weave") is not { } program)
+            return;
+        var start = new System.Diagnostics.ProcessStartInfo(program) { WorkingDirectory = folder, RedirectStandardOutput = true };
+        using var process = System.Diagnostics.Process.Start(start)!;
+        try
+        {
+            string said = process.StandardOutput.ReadLine() ?? "";
+            Assert.StartsWith("weave: http://localhost:", said);
+            using var http = new HttpClient { BaseAddress = new Uri(said["weave: ".Length..]) };
+            string page = http.GetStringAsync("/").Result;
+            Assert.Contains("<title>Contador</title>", page);
+            Assert.Contains("""<div id="app"><section class="counter"><h2>Contador</h2><p color="ffffff">0<!--,--> clicks</p>""", page);
+            string id = System.Text.RegularExpressions.Regex.Match(page, "weave\\(\"([^\"]+)\"").Groups[1].Value;
+            Assert.Contains("""["listen",7,"click",false,false,false]""", page);
+            string Click(string pageId, int node) => http.PostAsync("/_weave/event",
+                new StringContent($$"""{"s":"{{pageId}}","id":{{node}},"type":"click","value":"","checked":false,"key":""}""")).Result.Content.ReadAsStringAsync().Result;
+            Assert.Equal("""[["text",5,"1"],["unattr",9,"disabled"],["new",13,1,"p"],["insert",1,13,12],["attr",13,"class","one"],["new",14,3,"uno"],["insert",13,14,-1]]""", Click(id, 7));
+            Assert.Equal("""[["text",5,"2"],["remove",13]]""", Click(id, 7));
+            Assert.Equal("""[["text",5,"0"],["attr",9,"disabled",""]]""", Click(id, 9));
+            // Each browser has its own components; a page the server no longer has is opened anew.
+            string other = System.Text.RegularExpressions.Regex.Match(http.GetStringAsync("/").Result, "weave\\(\"([^\"]+)\"").Groups[1].Value;
+            Assert.NotEqual(id, other);
+            Assert.StartsWith("""[["text",5,"1"]""", Click(other, 7));
+            Assert.Equal("""[["reload"]]""", Click("gone", 7));
+        }
+        finally
+        {
+            process.Kill();
+        }
     }
 }
