@@ -152,7 +152,7 @@ internal static class SourceBuild
     /// </summary>
     internal static Compiled? Compile(LanguagePack language, IEnumerable<string> sources, string name, IEnumerable<JsonObject> references,
         IEnumerable<H.HirResource>? resources = null, IEnumerable<string>? external = null, bool library = false, IReadOnlyDictionary<string, string>? texts = null,
-        JsonObject? options = null, bool quiet = false)
+        JsonObject? options = null, bool quiet = false, JsonArray? views = null)
     {
         var parameters = new JsonObject
         {
@@ -169,6 +169,8 @@ internal static class SourceBuild
             parameters["external"] = new JsonArray([.. external.Select(e => (JsonNode)e)]);
         if (options is not null)
             parameters["options"] = options.Parent is null ? options : options.DeepClone();
+        if (views is not null)
+            parameters["views"] = views;
         JsonNode? result;
         try
         {
@@ -411,8 +413,14 @@ internal static class SourceBuild
         // `-o` into a folder that is not there yet: it is made (as a project's bin/ is).
         if (!check)
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        // Views (.weave): their markup read here, their code written by the language of the program's sources.
+        var viewPaths = inputs.Where(ViewFiles.Is).ToList();
+        inputs.RemoveAll(viewPaths.Contains);
         LanguagePack? language = null;
-        if (!compiledOnly && (language = Language(inputs)) is null)
+        if (!compiledOnly && (language = viewPaths.Count > 0 ? ViewFiles.Language(inputs, viewPaths) : Language(inputs)) is null)
+            return 1;
+        JsonArray? views = null;
+        if (viewPaths.Count > 0 && (views = ViewFiles.Read(viewPaths, language!)) is null)
             return 1;
         var timings = new Timings();
         if (CoreLibrary(core, noCache, out bool cached, out string? corePath) is not { } coreBytes)
@@ -480,7 +488,7 @@ internal static class SourceBuild
         byte[][] programBytes = [];
         if (!compiledOnly)
         {
-            var program = Compile(language!, inputs, name, references, resources, externals.Select(e => e.Name), options: frontendOptions);
+            var program = Compile(language!, inputs, name, references, resources, externals.Select(e => e.Name), options: frontendOptions, views: views);
             timings.Mark("frontend");
             if (program?.Assembly is not { } compiledProgram)
                 return 1;

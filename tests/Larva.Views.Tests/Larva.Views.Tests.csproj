@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Larva.Views: a .view file read into a template and numbered fragments, and what is wrong in it. -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Larva.Views\Larva.Views.csproj" />
+  </ItemGroup>
+
+</Project>

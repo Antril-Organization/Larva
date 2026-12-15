@@ -26,7 +26,8 @@
     "workspaceContains:**/*.tqueen",
     "onLanguage:queen",
     "onLanguage:tqueen",
-    "onLanguage:larva-bind"
+    "onLanguage:larva-bind",
+    "onLanguage:weave"
   ],
   "contributes": {
     "languages": [
@@ -58,6 +59,21 @@
         "icon": {
           "light": "./images/tqueen-file.svg",
           "dark": "./images/tqueen-file.svg"
+        }
+      },
+      {
+        "id": "weave",
+        "aliases": [
+          "Weave",
+          "weave"
+        ],
+        "extensions": [
+          ".weave"
+        ],
+        "configuration": "./weave-configuration.json",
+        "icon": {
+          "light": "./images/weave-file.svg",
+          "dark": "./images/weave-file.svg"
         }
       },
       {
@@ -149,6 +165,14 @@
         "language": "tqueen",
         "scopeName": "source.tqueen",
         "path": "./syntaxes/tqueen.tmLanguage.json"
+      },
+      {
+        "language": "weave",
+        "scopeName": "text.html.weave",
+        "path": "./syntaxes/weave.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.css": "css"
+        }
       }
     ],
     "commands": [

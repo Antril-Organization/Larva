@@ -1,0 +1,229 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Weave",
+  "scopeName": "text.html.weave",
+  "comment": "A .weave file: HTML with code in braces in the file's language. The code is meta.embedded.weave-code: a language's extension injects its grammar there (Antril's does, where the file says no other @language); here it only gets strings, comments, numbers and balanced brackets.",
+  "patterns": [
+    { "include": "#other-language" },
+    { "include": "#markup" }
+  ],
+  "repository": {
+    "other-language": {
+      "comment": "@language <not antril>: everything after it is that language's (meta.weave.language.other), so Antril's grammar keeps out.",
+      "begin": "^\\s*(@)(language)\\s+(?!antril\\b)([\\w.+-]+)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.directive.weave" },
+        "3": { "name": "entity.name.type.language.weave" }
+      },
+      "end": "(?!)",
+      "name": "meta.weave.language.other",
+      "patterns": [{ "include": "#markup" }]
+    },
+    "markup": {
+      "patterns": [
+        { "include": "#escape" },
+        { "include": "#comment" },
+        { "include": "#file-directive" },
+        { "include": "#code-directive" },
+        { "include": "#style-directive" },
+        { "include": "#if" },
+        { "include": "#each" },
+        { "include": "#html" },
+        { "include": "#switch" },
+        { "include": "#else" },
+        { "include": "#block" },
+        { "include": "#code" },
+        { "include": "#closing-tag" },
+        { "include": "#tag" },
+        { "include": "#entity" }
+      ]
+    },
+    "escape": {
+      "match": "\\{\\{|\\}\\}|@@",
+      "name": "constant.character.escape.weave"
+    },
+    "comment": {
+      "begin": "<!--",
+      "end": "-->",
+      "name": "comment.block.html"
+    },
+    "entity": {
+      "match": "&(?:#\\d+|#x[0-9A-Fa-f]+|\\w+);",
+      "name": "constant.character.entity.html"
+    },
+    "file-directive": {
+      "match": "^\\s*(@)(language|namespace|inherits|using|page)\\b\\s*(.*)$",
+      "captures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.directive.weave" },
+        "3": { "name": "entity.name.namespace.weave" }
+      }
+    },
+    "code-directive": {
+      "comment": "@code { members } and @prelude { declarations }: the file's language.",
+      "begin": "^\\s*(@)(code|prelude)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.directive.weave" },
+        "3": { "name": "punctuation.section.embedded.begin.weave" }
+      },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.weave" } },
+      "contentName": "meta.embedded.weave-code",
+      "patterns": [{ "include": "#code-inside" }]
+    },
+    "style-directive": {
+      "begin": "^\\s*(@)(style)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.directive.weave" },
+        "3": { "name": "punctuation.section.embedded.begin.weave" }
+      },
+      "end": "^\\s*(\\})",
+      "endCaptures": { "1": { "name": "punctuation.section.embedded.end.weave" } },
+      "contentName": "source.css",
+      "patterns": [{ "include": "source.css" }]
+    },
+    "if": {
+      "comment": "@if {condition}: the markup block after it is #block.",
+      "begin": "(@)(if)\\b",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.conditional.weave" }
+      },
+      "end": "(?<=\\})|(?=\\{\\s*(?:<|@|$))",
+      "patterns": [{ "include": "#code" }]
+    },
+    "else": {
+      "match": "(?<=\\})\\s*(else)\\b(?:\\s+(if)\\b)?",
+      "captures": {
+        "1": { "name": "keyword.control.conditional.weave" },
+        "2": { "name": "keyword.control.conditional.weave" }
+      }
+    },
+    "each": {
+      "comment": "@each item, i in {collection} key={key}: up to its markup block.",
+      "begin": "(@)(each)\\b",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.loop.weave" }
+      },
+      "end": "(?=\\{\\s*(?:<|@|$))",
+      "patterns": [
+        { "match": "\\b(in)\\b", "name": "keyword.control.loop.weave" },
+        { "match": "\\b(key)\\s*(=)", "captures": { "1": { "name": "keyword.other.key.weave" }, "2": { "name": "punctuation.separator.key-value.weave" } } },
+        { "include": "#code" },
+        { "match": "[A-Za-z_]\\w*", "name": "variable.other.loop.weave" },
+        { "match": ",", "name": "punctuation.separator.comma.weave" }
+      ]
+    },
+    "html": {
+      "begin": "(@)(html)\\b",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.other.html.weave" }
+      },
+      "end": "(?<=\\})",
+      "patterns": [{ "include": "#code" }]
+    },
+    "switch": {
+      "match": "(@)(switch)\\b",
+      "captures": {
+        "1": { "name": "punctuation.definition.keyword.weave" },
+        "2": { "name": "keyword.control.switch.weave" }
+      }
+    },
+    "block": {
+      "comment": "{ markup } after @if, else and @each: a brace followed by a tag, a directive or the end of the line.",
+      "begin": "\\{(?=\\s*(?:<|@|$))",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.weave" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.weave" } },
+      "patterns": [{ "include": "#markup" }]
+    },
+    "code": {
+      "comment": "{code} in the file's language.",
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.weave" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.weave" } },
+      "contentName": "meta.embedded.weave-code",
+      "patterns": [{ "include": "#code-inside" }]
+    },
+    "code-inside": {
+      "patterns": [
+        { "begin": "//", "end": "$", "name": "comment.line.double-slash.weave" },
+        { "begin": "/\\*", "end": "\\*/", "name": "comment.block.weave" },
+        { "begin": "\"", "end": "\"", "name": "string.quoted.double.weave", "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.weave" }] },
+        { "begin": "'", "end": "'", "name": "string.quoted.single.weave", "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.weave" }] },
+        { "match": "\\b\\d[\\d_]*(?:\\.\\d+)?\\b", "name": "constant.numeric.weave" },
+        { "match": "\\b(?:true|false|null)\\b", "name": "constant.language.weave" },
+        { "begin": "\\{", "end": "\\}", "patterns": [{ "include": "#code-inside" }] },
+        { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#code-inside" }] },
+        { "begin": "\\[", "end": "\\]", "patterns": [{ "include": "#code-inside" }] }
+      ]
+    },
+    "closing-tag": {
+      "match": "(</)(?:([A-Z][\\w.]*)|([A-Za-z][\\w:.-]*))\\s*(>)",
+      "captures": {
+        "1": { "name": "punctuation.definition.tag.begin.html" },
+        "2": { "name": "entity.name.type.class.component.weave" },
+        "3": { "name": "entity.name.tag.html" },
+        "4": { "name": "punctuation.definition.tag.end.html" }
+      }
+    },
+    "tag": {
+      "begin": "(<)(?:([A-Z][\\w.]*)|([A-Za-z][\\w:.-]*))",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.html" },
+        "2": { "name": "entity.name.type.class.component.weave" },
+        "3": { "name": "entity.name.tag.html" }
+      },
+      "end": "/?>",
+      "endCaptures": { "0": { "name": "punctuation.definition.tag.end.html" } },
+      "name": "meta.tag.weave",
+      "patterns": [
+        { "include": "#directive-attribute" },
+        { "include": "#special-attribute" },
+        { "include": "#attribute" },
+        { "include": "#code" },
+        { "include": "#attribute-string" }
+      ]
+    },
+    "directive-attribute": {
+      "comment": "on:click.prevent, bind:value, class:done, style:color.",
+      "match": "\\b(on|bind|class|style)(:)([\\w-]+)((?:\\.\\w+)*)",
+      "captures": {
+        "1": { "name": "storage.modifier.directive.weave" },
+        "2": { "name": "punctuation.separator.directive.weave" },
+        "3": { "name": "entity.other.attribute-name.weave" },
+        "4": { "name": "storage.modifier.event-modifier.weave" }
+      }
+    },
+    "special-attribute": {
+      "match": "\\b(ref|key)\\b(?=\\s*=)",
+      "name": "storage.modifier.directive.weave"
+    },
+    "attribute": {
+      "match": "[^\\s=/>\"'{}]+",
+      "name": "entity.other.attribute-name.html"
+    },
+    "attribute-string": {
+      "patterns": [
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.html",
+          "patterns": [{ "include": "#escape" }, { "include": "#code" }]
+        },
+        {
+          "begin": "'",
+          "end": "'",
+          "name": "string.quoted.single.html",
+          "patterns": [{ "include": "#escape" }, { "include": "#code" }]
+        }
+      ]
+    }
+  }
+}

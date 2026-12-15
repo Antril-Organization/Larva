@@ -55,7 +55,7 @@ System.Bindings.dll  what binding profiles are written against (larva bind --pro
 System.Data.dll    databases: connections, commands and rows (SQLite through sqlite3.dll)
 languages\         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
-icons\             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .hive)
+icons\             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .hive, .weave)
 templates\         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)
 LLVM-C.dll, libLLVMSharp.dll   the code generator larva uses
 

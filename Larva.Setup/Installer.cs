@@ -467,6 +467,7 @@ internal static class Installer
             (".tqueen", "Larva.ProfileTemplate", "Queen profile template", Path.Combine(icons, "file-tqueen.ico")),
             (".qbin", "Larva.QueenBinary", "Binary queen file", Path.Combine(icons, "file-qbin.ico")),
             (".hive", "Larva.Package", "Hive package", Path.Combine(icons, "file-hive.ico")),
+            (".weave", "Larva.Weave", "Weave page or component", Path.Combine(icons, "file-weave.ico")),
         };
         string languages = Path.Combine(folder, "languages");
         if (!Directory.Exists(languages))

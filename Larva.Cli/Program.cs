@@ -59,7 +59,7 @@ AppDomain.CurrentDomain.UnhandledException += (_, e) =>
     Environment.Exit(1);
 };
 // A project's sources are the files of the languages installed (their manifests say which extensions).
-Larva.Build.QueenProject.SourceExtensions = LanguageRegistry.Extensions;
+Larva.Build.QueenProject.SourceExtensions = [.. LanguageRegistry.Extensions, ViewFiles.Extension];
 // Queen files see the profiles their project's tools (and the user's) bring.
 ToolProfiles.Register();
 // A pack that could not be read is skipped, and said: a language missing silently is harder to understand.

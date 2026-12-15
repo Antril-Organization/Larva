@@ -626,7 +626,7 @@ internal sealed class LspServer
     private Project Loose(string path, JsonObject coreReference)
     {
         string? folder = Path.GetDirectoryName(path);
-        var files = folder is not null && Directory.Exists(folder) ? Directory.EnumerateFiles(folder).Where(LanguageRegistry.IsSource).ToList() : [];
+        var files = folder is not null && Directory.Exists(folder) ? Directory.EnumerateFiles(folder).Where(f => LanguageRegistry.IsSource(f) || ViewFiles.Is(f)).ToList() : [];
         return new Project(coreKey!, [], files, Libraries(coreReference), [], Larva.Build.LarvaDefaults.FrontendOptions());
     }
 
@@ -913,7 +913,8 @@ internal sealed class LspServer
         if (Analyze(uri) is { } diagnostics)
         {
             Notify("textDocument/publishDiagnostics", new JsonObject { ["uri"] = uri, ["diagnostics"] = diagnostics });
-            BorrowCheckLater(uri, diagnostics);
+            if (!ViewFiles.Is(PathOf(uri)))
+                BorrowCheckLater(uri, diagnostics);
         }
     }
 
@@ -1074,7 +1075,11 @@ internal sealed class LspServer
         if (!documents.TryGetValue(uri, out var text))
             return null;
         string path = PathOf(uri);
-        if (LanguageRegistry.ForFile(path) is not { } pack || ProjectOf(path) is not { } project)
+        bool isView = ViewFiles.Is(path);
+        if (ProjectOf(path) is not { } project)
+            return null;
+        var pack = isView ? ViewFiles.LanguageOf(text, project.Sources.Where(s => !ViewFiles.Is(s))) : LanguageRegistry.ForFile(path);
+        if (pack is null)
             return null;
         // The other open documents of the program, as they are in the editor.
         var open = new JsonObject();
@@ -1083,7 +1088,29 @@ internal sealed class LspServer
             if (otherUri != uri && otherUri.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                 open[PathOf(otherUri)] = otherText;
         }
-        var diagnostics = Ask(pack, "lsp.analyze", new JsonObject
+        // The program's views (.weave), as the editor has them: the language writes their code into its classes, so a
+        // view's code is analyzed with the class it joins, and a class with the code its view adds to it.
+        var viewTexts = new List<(string Path, string Text)>();
+        foreach (string view in project.Sources.Where(ViewFiles.Is).Append(path).Where(ViewFiles.Is).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            string full = Path.GetFullPath(view);
+            if (string.Equals(full, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                viewTexts.Add((view, text));
+            else if (documents.FirstOrDefault(d => d.Key.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+                         && string.Equals(Path.GetFullPath(PathOf(d.Key)), full, StringComparison.OrdinalIgnoreCase)).Value is { } openText)
+                viewTexts.Add((view, openText));
+            else if (File.Exists(view))
+                viewTexts.Add((view, File.ReadAllText(view)));
+        }
+        JsonArray? views = null;
+        Larva.Views.ViewDocument? read = null;
+        if (viewTexts.Count > 0 && pack.Manifest["views"] is JsonObject)
+        {
+            var (requests, documentsRead) = ViewFiles.ReadTexts(viewTexts, pack);
+            views = requests;
+            read = isView ? documentsRead.GetValueOrDefault(path) : null;
+        }
+        var request = new JsonObject
         {
             ["uri"] = uri,
             ["path"] = path,
@@ -1097,9 +1124,25 @@ internal sealed class LspServer
                 ["references"] = project.References.DeepClone(),
                 ["foreign"] = project.Foreign.DeepClone(),
             },
-        });
+        };
+        if (views is not null)
+            request["views"] = views;
+        // A view its language cannot write: only what is wrong in its markup.
+        var diagnostics = isView && views is null ? new JsonArray() : Ask(pack, "lsp.analyze", request) as JsonArray;
         if (diagnostics is null)
             return null;
+        foreach (var problem in read?.Diagnostics ?? [])
+        {
+            var (line, column) = read!.LineColumn(problem.Offset);
+            diagnostics.Add((JsonNode)new JsonObject
+            {
+                ["range"] = Range(line - 1, column - 1, line - 1, column),
+                ["severity"] = 1,
+                ["code"] = problem.Code,
+                ["source"] = "weave",
+                ["message"] = problem.Message,
+            });
+        }
         analyzed[uri] = pack;
         return diagnostics;
     }

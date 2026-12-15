@@ -9,6 +9,7 @@ const repository = path.join(root, '..');
 const manifest = load(path.join(root, 'package.json'));
 const queen = { repository: {}, ...load(path.join(root, 'syntaxes', 'queen.tmLanguage.json')) };
 const tqueen = { repository: {}, ...load(path.join(root, 'syntaxes', 'tqueen.tmLanguage.json')) };
+const weave = { repository: {}, ...load(path.join(root, 'syntaxes', 'weave.tmLanguage.json')) };
 
 /** `has(word, scope)`: the word is in that scope where it first is in the text (null: in none). */
 const checker = (lines) => (word, scope, occurrence = 1) => {
@@ -20,7 +21,7 @@ const checker = (lines) => (word, scope, occurrence = 1) => {
 };
 
 test('the grammars: every include names a rule, and every expression is one the engine reads', () => {
-    for (const grammar of [queen, tqueen]) {
+    for (const grammar of [queen, tqueen, weave]) {
         flatten(grammar, grammar.patterns);
         for (const { where, source } of expressions(grammar))
             assert.doesNotThrow(() => new RegExp(source, 'd'), `${where}: ${source}`);
@@ -63,6 +64,75 @@ test('a .queen file: its version, chunks, keys, values and comments', () => {
     has('is left', 'comment.block');
     has('DEPS', 'entity.name.section');
     has('gc.collector', 'variable.other.property');
+});
+
+test('a .weave file: markup, directives, the code in braces, components and blocks', () => {
+    const lines = tokenize(weave, [
+        '@namespace Tareas',
+        '<!-- the list -->',
+        '<h1 class="title">{Title}</h1>',
+        '<form on:submit.prevent={Add()} title="{Count} left">',
+        '  <input bind:value={NewText} ref={Box} disabled>',
+        '</form>',
+        '@if {Items.Count == 0} {',
+        '  <p>Nada {{aún}}</p>',
+        '} else {',
+        '  @each t, i in {Visible()} key={t.Id} {',
+        '    <Counter Value={Find("x}")} on:clear={Clear()} />',
+        '  }',
+        '}',
+        '@html {Summary()}',
+        '@code {',
+        '    i32 count = 0;',
+        '    Add() { count++; }',
+        '}',
+    ].join('\n'));
+    const has = checker(lines);
+    has('namespace', 'keyword.control.directive.weave');
+    has('Tareas', 'entity.name.namespace.weave');
+    has('the list', 'comment.block.html');
+    has('h1', 'entity.name.tag.html');
+    has('class', 'entity.other.attribute-name.html');
+    has('Title', 'meta.embedded.weave-code');
+    has('on', 'storage.modifier.directive.weave');
+    has('submit', 'entity.other.attribute-name.weave');
+    has('.prevent', 'storage.modifier.event-modifier.weave');
+    has('Add()', 'meta.embedded.weave-code');
+    has('Count', 'meta.embedded.weave-code');       // a value in an attribute's text
+    has('left', 'string.quoted.double.html');
+    has('bind', 'storage.modifier.directive.weave');
+    has('ref', 'storage.modifier.directive.weave');
+    has('disabled', 'entity.other.attribute-name.html');
+    has('if {Items', 'keyword.control.conditional.weave');
+    has('Items', 'meta.embedded.weave-code');
+    has('Nada', null);                              // text of a block is markup, not code
+    has('{{', 'constant.character.escape.weave');
+    has('else', 'keyword.control.conditional.weave');
+    has('each t', 'keyword.control.loop.weave');
+    has('in {Visible', 'keyword.control.loop.weave');
+    has('key', 'keyword.other.key.weave');
+    has('t.Id', 'meta.embedded.weave-code');
+    has('Counter', 'entity.name.type.class.component.weave');
+    has('"x}"', 'string.quoted.double.weave');      // a brace in a string does not close the code
+    has('Clear', 'meta.embedded.weave-code');
+    has('html {', 'keyword.other.html.weave');
+    has('Summary', 'meta.embedded.weave-code');
+    has('code {', 'keyword.control.directive.weave');
+    has('i32 count', 'meta.embedded.weave-code');
+    has('count++', 'meta.embedded.weave-code');
+    // After the code's last brace, markup again.
+    assert.deepEqual(lines.at(-1).scopes[0].filter(s => s === 'meta.embedded.weave-code'), []);
+});
+
+test('a .weave in another language: Antril keeps out of it', () => {
+    const has = checker(tokenize(weave, ['@language python', '<p>{len(items)}</p>'].join('\n')));
+    has('python', 'entity.name.type.language.weave');
+    has('len', 'meta.weave.language.other');
+    has('len', 'meta.embedded.weave-code');
+    const antril = checker(tokenize(weave, ['@language antril', '<p>{Count}</p>'].join('\n')));
+    antril('antril', 'entity.name.namespace.weave');
+    const scopes = scopesOf(tokenize(weave, ['@language antril', '<p>{Count}</p>'].join('\n')), 'Count');
+    assert.ok(!scopes.includes('meta.weave.language.other'), scopes.join(' '));
 });
 
 test('a .tqueen file: the profile, its chunks, keys, value types and conditions', () => {

@@ -142,8 +142,8 @@ public sealed class InstallerLogicTests
     {
         string folder = Folder("types-own");
         var types = Installer.FileTypes(folder);
-        Assert.Equal([".lva", ".lvo", ".lvm", ".bind", ".queen", ".tqueen", ".qbin", ".hive"], types.Select(t => t.Extension));
-        Assert.Equal(["Larva.Library", "Larva.Object", "Larva.Module", "Larva.Binding", "Larva.Project", "Larva.ProfileTemplate", "Larva.QueenBinary", "Larva.Package"], types.Select(t => t.Class));
+        Assert.Equal([".lva", ".lvo", ".lvm", ".bind", ".queen", ".tqueen", ".qbin", ".hive", ".weave"], types.Select(t => t.Extension));
+        Assert.Equal(["Larva.Library", "Larva.Object", "Larva.Module", "Larva.Binding", "Larva.Project", "Larva.ProfileTemplate", "Larva.QueenBinary", "Larva.Package", "Larva.Weave"], types.Select(t => t.Class));
         Assert.Contains((".queen", "Larva.Project", "Queen file", Path.Combine(folder, "icons", "file-queen.ico")), types);
         Assert.Contains((".hive", "Larva.Package", "Hive package", Path.Combine(folder, "icons", "file-hive.ico")), types);
         Assert.All(types, t => Assert.Equal(Path.Combine(folder, "icons"), Path.GetDirectoryName(t.Icon)));
@@ -171,7 +171,7 @@ public sealed class InstallerLogicTests
         Pack("not-a-list", """{ "name": "NotAList", "extensions": ".x" }""");
         Pack("broken", "{ not json");
         var types = Installer.FileTypes(folder);
-        Assert.Equal(8 + 4, types.Count);
+        Assert.Equal(9 + 4, types.Count);
         string own = Path.Combine(folder, "icons", "file-lva.ico");
         Assert.Contains((".ant", "Larva.Antril.ant", "Antril source file", Path.Combine(folder, "languages", "antril", "ant-file.ico")), types);
         Assert.Contains((".anth", "Larva.Antril.anth", "Antril source file", Path.Combine(folder, "languages", "antril", "ant-file.ico")), types);

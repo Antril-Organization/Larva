@@ -9,7 +9,7 @@
 # PATH of new shells unless --no-path). It runs the newest stable version installed, unless `larva +<version>`, a
 # project's `PROJ larva:` or `larva versions default` asks for another; `larva versions` lists them. It also makes
 # https://www.antril.org/hive-api larva's default package registry (not with --no-hive), and shows larva's files
-# (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .qbin, .hive and each language's source files) with their icons (not with --no-types).
+# (.lva, .lvo, .lvm, .bind, .queen, .tqueen, .qbin, .hive, .weave and each language's source files) with their icons (not with --no-types).
 # A version's copy (<folder>/versions/<version>/install.sh --uninstall) takes that version back; the last one takes
 # all of it, and nothing else.
 set -eu
@@ -79,7 +79,8 @@ file_types() {
         queen project "Queen file" "$home/icons/file-queen" \
         tqueen profile "Queen profile template" "$home/icons/file-tqueen" \
         qbin queen-binary "Binary queen file" "$home/icons/file-qbin" \
-        hive package "Hive package" "$home/icons/file-hive"
+        hive package "Hive package" "$home/icons/file-hive" \
+        weave weave "Weave page or component" "$home/icons/file-weave"
     for manifest in "$home"/languages/*/language.json; do
         [ -f "$manifest" ] || continue
         pack=$(dirname "$manifest")
