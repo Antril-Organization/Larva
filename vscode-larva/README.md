@@ -13,7 +13,7 @@ Each language comes in an extension of its own (its syntax, snippets and icons),
 - **Weave** (`.weave`: web pages and components): the markup, the directives (`@if`, `@each`, `@code`…), `on:`/`bind:`/`class:`/`style:` attributes and components (a tag with a capital letter) are colored; the code in braces is the file's language's, colored by that language's extension where it has a grammar for it.
 - **Icons** for `.queen` and `.tqueen` (a crown), `.bind` and `.weave` (a tag's brackets) files.
 - **Commands** (run as tasks in a terminal named Larva):
-  - *Larva: New Project from a Template*: `larva new` with one of Larva's templates (`Console-App`, `Library`…), written in the language you pick, in a folder of its own with its `project.queen`; then opened.
+  - *Larva: New Project from a Template*: `larva new` with one of Larva's templates (`Console-App`, `Library`, `Web-App`…), written in the language you pick, in a folder of its own with its `project.queen`; then opened.
   - *Larva: Run* (Ctrl+F5, or the play button): in a project, `larva run` (built only when something changed, then run); a lone file is built into a temporary folder and run.
   - *Larva: Check*: the errors only (`larva build --check`).
   - *Larva: Build Native Executable*: the project's BUILD `output`, or `NAME.exe` next to a lone file.

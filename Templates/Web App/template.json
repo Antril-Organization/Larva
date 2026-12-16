@@ -1,0 +1,14 @@
+{
+  "name": "Web App",
+  "description": "A web page of Weave components: in the browser (WebAssembly) or live on a server",
+  "author": "Larva",
+  "version": "1.0.0",
+  "type": "exe",
+  "namespace": "WebApp",
+  "next": [
+    "cd {{Folder}}",
+    "larva run                                                   live on a server: http://localhost:5000/",
+    "larva build --target wasm-llvm --entry {{Name}}.Browser.Start -o wwwroot/app.js",
+    "                                                            in the browser: serve wwwroot/ with any web server"
+  ]
+}

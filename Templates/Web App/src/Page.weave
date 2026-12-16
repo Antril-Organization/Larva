@@ -1,0 +1,5 @@
+@namespace WebApp
+
+<main>
+  <h1>Hello from Larva!</h1>
+</main>

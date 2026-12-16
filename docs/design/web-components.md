@@ -282,7 +282,7 @@ Un clic que cambia tres textos son tres operaciones en memoria y un solo cruce.
 - **Herramientas:**
   - El language server entiende los `.weave`. Le pide al pack del archivo el autocompletado y los errores dentro de `{...}` y `@code`, y resuelve él la estructura y las etiquetas.
   - Resaltado en VS Code.
-  - `larva new web`.
+  - `larva new Web-App` (§13.3).
 
 ## 10. Plan por fases
 
@@ -448,7 +448,28 @@ El renderer de `System.Web.Components` ya no usa el DOM del navegador directamen
 - Una página que el servidor ya olvidó (guarda `Keep`, 1000 por defecto) recibe `[["reload"]]`.
 - `Answer(method, path, body)` sirve para que un host con su propio servidor HTTP lo use en sus rutas.
 
-### 13.3 Lo que falta
+### 13.3 La plantilla `Web-App`
+
+`larva new Web-App Tienda --lang antril` crea:
+
+| Archivo | Qué es |
+|---|---|
+| `Program.ant` | `Main` sirve la página en vivo (`new Server(() => new Page()).Listen(5000)`). `Browser.Start` la monta en el navegador. |
+| `Page.weave` | La página, con `@namespace Tienda`. |
+| `wwwroot/index.html` | La página que carga `app.js`. |
+| `project.queen` | El proyecto. Incluye los `.weave`. |
+
+- **`larva run`** compila el programa nativo y lo sirve en `http://localhost:5000/`.
+- **`larva build --target wasm-llvm --entry Tienda.Browser.Start -o wwwroot/app.js`** compila para el navegador. `wwwroot/` se sirve con cualquier servidor web.
+
+Para esto, una plantilla con código puede traer, además del código:
+- **Vistas** (`src/*.weave`). Se compilan con el código, porque el código usa sus clases. Llegan al proyecto como están, con el `@namespace` del proyecto. Sus clases no se escriben como código.
+- **Archivos** (`files/`). Se copian con `{{Name}}` y `{{name}}` reemplazados, como en una plantilla de archivos.
+- **`next`** en `template.json`. Son las líneas que `larva new` muestra al terminar, con los nombres reemplazados.
+
+`larva new --pack` lleva las vistas y los archivos junto al `template.lva`.
+
+### 13.4 Lo que falta
 
 - **Cambios que no vienen de un evento.** En el modo servidor, un `Refresh()` desde un temporizador no le llega al navegador hasta el próximo evento. Hace falta un canal de vuelta (SSE o WebSocket).
 - **El estado del prerender.** El cliente que hidrata crea sus componentes con su propio estado. Si el servidor dibujó con otros datos, el cliente los corrige (no se rompe, pero se ve el cambio). Falta pasar el estado del servidor al cliente.

@@ -18,6 +18,8 @@ namespace Larva.Views
         public required string ClassName { get; init; }
         public string? Language { get; internal set; }
         public string? Namespace { get; internal set; }
+        /// <summary>Where the text of <see cref="Namespace"/> starts (null: the file has no <c>@namespace</c>).</summary>
+        public int? NamespaceStart { get; internal set; }
         public (string Name, int Start)? Inherits { get; internal set; }
         public List<(string Name, int Start)> Imports { get; } = [];
         /// <summary>The language's directives (<c>@import ...</c>, <c>@attribute ...</c>): name, text and where the text starts.</summary>
@@ -549,7 +551,7 @@ namespace Larva.Views
                     return null;
                 case "language" or "namespace" or "page":
                 {
-                    if (DirectiveValue() is not var (value, _))
+                    if (DirectiveValue() is not var (value, at))
                     {
                         Error("WV0008", $"`@{word}` names something: `@{word} {(word == "language" ? "antril" : word == "page" ? "\"/path\"" : "Name")}`", start);
                         return null;
@@ -557,7 +559,10 @@ namespace Larva.Views
                     if (word == "language")
                         document.Language = value;
                     else if (word == "namespace")
+                    {
                         document.Namespace = value;
+                        document.NamespaceStart = at;
+                    }
                     return null;
                 }
                 case "code" or "prelude":
