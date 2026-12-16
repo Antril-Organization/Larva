@@ -293,6 +293,12 @@ namespace Larva.Driver
                     if (!compiled.Success)
                         return (false, compiled.ToString());
                     using var llvm = compiled.Program!;
+                    // LARVA_DUMP=folder: the optimized LLVM IR, as an executable's build writes it.
+                    if (Environment.GetEnvironmentVariable("LARVA_DUMP") is { Length: > 0 } dump)
+                    {
+                        Directory.CreateDirectory(dump);
+                        File.WriteAllText(Path.Combine(dump, Path.GetFileNameWithoutExtension(output) + ".ll"), llvm.IrText);
+                    }
                     llvm.EmitObject(obj);
                 }
                 string runtimeLibrary = Path.Combine(work, "larva_rt.lib");

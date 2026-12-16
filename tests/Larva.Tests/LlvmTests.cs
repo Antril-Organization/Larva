@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 using Larva.IR;
 using Larva.IR.Analysis;
 using Larva.Llvm;
@@ -598,6 +598,35 @@ public sealed unsafe class LlvmTests : CheckedTest
         f.Assign(r, Rvalue.Binary(BinaryOp.Lt, Copy(a), Copy(b)))
          .Assign(FunctionBuilder.ReturnPlace, Rvalue.Cast(Copy(r), IrType.I32)).Return();
         return f.Build();
+    }
+
+    /// <summary>
+    /// Reference counting in a function full of counts (a type's description, a big switch over strings): the first
+    /// counts are written inline, the rest call the runtime, so the function's blocks stay bounded. Each inline count is
+    /// 3–5 blocks, and System.Core as a refcount plugin took 447 s at -O3 before (LLVM's passes are slower than linear
+    /// in blocks).
+    /// </summary>
+    [Fact]
+    public void A_function_full_of_reference_counts_calls_the_runtime_past_a_bound()
+    {
+        var point = IrType.Struct(0);
+        var gcPoint = IrType.Gc(point);
+        StructDef[] structs = [new("Point", IrType.I32, IrType.I32), new("Holder", gcPoint, IrType.I32)];
+        // fn many(h: gc Point, holder: &mut Holder) { holder.0 = h; ... 200 times }: each store retains h and releases the old.
+        var many = new FunctionBuilder("many", IrType.Unit);
+        int h = many.Argument(gcPoint, "h");
+        int holder = many.Argument(IrType.RefMut(IrType.Struct(1)), "holder");
+        for (int k = 0; k < 200; k++)
+            many.Assign(new Place(holder).Deref().Field(0), Copy(new Place(h)));
+        many.Return();
+        using var program = Compile(new IrModule(structs, [many.Build()]), GcConfig.RefCount, optimize: 0);
+        string body = Extract(program.IrText, "define", "@many(", maxLines: int.MaxValue);
+        // An inline retain is its block `retain`; an inline release ends in a block `dead` (the call that frees at 0).
+        int inline = System.Text.RegularExpressions.Regex.Matches(body, @"^(retain|dead)\d*:", System.Text.RegularExpressions.RegexOptions.Multiline).Count;
+        int calls = System.Text.RegularExpressions.Regex.Matches(body, @"call void @larva_gc_(retain|release)\(").Count;
+        Check($"at most {LlvmBackend.InlineCountsPerFunction} counts inline, the rest call the runtime",
+            inline > 0 && inline <= LlvmBackend.InlineCountsPerFunction && calls >= 400 - 2 * LlvmBackend.InlineCountsPerFunction,
+            $"{inline} inline, {calls} calls");
     }
 
     // ── Helpers ────────────────────────────────────────────────────
