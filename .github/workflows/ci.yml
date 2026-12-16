@@ -42,12 +42,38 @@ jobs:
           node-version: "24"
       - name: Antril's language pack, what larva compiles .ant with
         run: dotnet build Antril/src/Antril -c Debug
+      # In the repository's folder: its global.json picks the test platform.
+      - name: Build
+        working-directory: Larva
+        run: dotnet build Larva.slnx -c Debug
+      # How long each test took the last time, so the shards are balanced (each run saves its own).
+      - name: Durations of the last run
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/test-timings
+          key: test-timings-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: test-timings-${{ runner.os }}-
+      # Each test project runs one test at a time per process (process-global runtime and console): it runs as four
+      # processes side by side, one per core of the runner. A test that fails beside the others runs again alone.
       - name: Tests
         env:
           LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
-        # In the repository's folder: its global.json picks the test platform.
         working-directory: Larva
-        run: dotnet test --solution Larva.slnx -c Debug
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($project in Get-ChildItem tests -Directory -Filter '*.Tests') {
+            ./tools/test-sharded.ps1 $project.FullName -Shards 4 -NoBuild -Results "${{ runner.temp }}/test-reports/$($project.Name)" -Timings "${{ runner.temp }}/test-timings/$($project.Name).json"
+            if ($LASTEXITCODE -ne 0) { $failed += $project.Name }
+          }
+          if ($failed) { Write-Host "failed: $($failed -join ', ')"; exit 1 }
+      - name: Test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ runner.os }}
+          path: ${{ runner.temp }}/test-reports
+          if-no-files-found: ignore
 
   # The same tests on Linux: larva builds and runs Linux programs there (LLVM, linked by cc). Tests that run Windows code in
   # their own process (the JIT, the x64 back end, the in-process runtime) skip themselves.
@@ -81,8 +107,35 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential libz3-4 libxml2
       - name: Antril's language pack, what larva compiles .ant with
         run: dotnet build Antril/src/Antril -c Debug
+      # In the repository's folder: its global.json picks the test platform.
+      - name: Build
+        working-directory: Larva
+        run: dotnet build Larva.slnx -c Debug
+      # How long each test took the last time, so the shards are balanced (each run saves its own).
+      - name: Durations of the last run
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/test-timings
+          key: test-timings-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: test-timings-${{ runner.os }}-
+      # Each test project runs one test at a time per process (process-global runtime and console): it runs as four
+      # processes side by side, one per core of the runner. A test that fails beside the others runs again alone.
       - name: Tests
         env:
           LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
         working-directory: Larva
-        run: dotnet test --solution Larva.slnx -c Debug
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($project in Get-ChildItem tests -Directory -Filter '*.Tests') {
+            ./tools/test-sharded.ps1 $project.FullName -Shards 4 -NoBuild -Results "${{ runner.temp }}/test-reports/$($project.Name)" -Timings "${{ runner.temp }}/test-timings/$($project.Name).json"
+            if ($LASTEXITCODE -ne 0) { $failed += $project.Name }
+          }
+          if ($failed) { Write-Host "failed: $($failed -join ', ')"; exit 1 }
+      - name: Test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ runner.os }}
+          path: ${{ runner.temp }}/test-reports
+          if-no-files-found: ignore
