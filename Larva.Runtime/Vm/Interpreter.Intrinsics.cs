@@ -8,7 +8,7 @@ namespace Larva.Runtime.Vm
         /// <summary><c>sys.intrinsic N</c>: the runtime operation N of <see cref="Intrinsics"/>, on the operand stack.</summary>
         private void RunIntrinsic(Frame frame, int id)
         {
-            if ((id >= 19 && id < 43 || id >= 91 && id <= 96 || id >= 133 && id <= 143) && RunIoIntrinsic(frame, id))
+            if ((id >= 19 && id < 43 || id >= 91 && id <= 96 || id >= 137 && id <= 147) && RunIoIntrinsic(frame, id))
                 return;
             if (id >= 63 && id <= 87 && RunThreadIntrinsic(frame, id))
                 return;
@@ -226,7 +226,7 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt((ulong)address, IrType.U64));
                     break;
                 }
-                case >= 112 and <= 132:
+                case >= 112 and <= 136:
                     throw new VmException("JavaScript is reached only from WebAssembly (build with --target wasm-llvm)");
                 default:
                     throw new VmException($"unknown intrinsic {id}");
@@ -425,20 +425,20 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt(Blocking(() => Streams.Wait(handle)), IrType.I64));
                     return true;
                 }
-                case 133:
+                case 137:
                 {
                     long port = PopLong(stack);
                     string host = TextAt(Heap.AsAddress(Pop(stack)));
                     stack.Add(Value.FromInt(Streams.ListenAt(host, port), IrType.I64));
                     return true;
                 }
-                case 134:
+                case 138:
                 {
                     long value = PopLong(stack), option = PopLong(stack), handle = PopLong(stack);
                     stack.Add(Value.FromInt(Streams.Option(handle, option, value), IrType.I64));
                     return true;
                 }
-                case 135:
+                case 139:
                 {
                     var array = Heap.AsAddress(Pop(stack));
                     long handle = PopLong(stack);
@@ -457,7 +457,7 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt(written, IrType.I64));
                     return true;
                 }
-                case 136:
+                case 140:
                 {
                     long memory = PopLong(stack), flags = PopLong(stack);
                     string environment = TextAt(Heap.AsAddress(Pop(stack)));
@@ -467,27 +467,27 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt(Streams.Spawn(command, arguments, directory, environment, flags, memory), IrType.I64));
                     return true;
                 }
-                case 137:
+                case 141:
                 {
                     long which = PopLong(stack), handle = PopLong(stack);
                     stack.Add(Value.FromInt(Streams.Pipe(handle, which), IrType.I64));
                     return true;
                 }
-                case 138:
+                case 142:
                 {
                     long milliseconds = PopLong(stack), handle = PopLong(stack);
                     stack.Add(Value.FromInt(Blocking(() => Streams.Poll(handle, milliseconds)), IrType.I64));
                     return true;
                 }
-                case 139:
+                case 143:
                     stack.Add(Value.FromInt(Streams.Kill(PopLong(stack)), IrType.I64));
                     return true;
-                case 140:
-                case 142:
+                case 144:
+                case 146:
                     Pop(stack);
                     stack.Add(Value.FromInt(0, IrType.I64));
                     return true;
-                case 141:
+                case 145:
                 {
                     long milliseconds = PopLong(stack);
                     stack.Add(Value.FromInt(Blocking(() =>
@@ -497,7 +497,7 @@ namespace Larva.Runtime.Vm
                     }), IrType.I64));
                     return true;
                 }
-                case 143:
+                case 147:
                 {
                     string to = TextAt(Heap.AsAddress(Pop(stack)));
                     string path = TextAt(Heap.AsAddress(Pop(stack)));

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Larva.Hir;
 
 namespace Larva.Polyglot.Tests;
 
@@ -99,7 +100,28 @@ public sealed class JsEmitterTests
     }
 
     [Fact]
-    public void The_module_is_javascript_node_reads()
+    public void Static_prototype_is_renamed_but_instance_prototype_is_kept()
+    {
+        var library = new Library();
+        library.Class("Factory", (type, _) => type.Method("Prototype", Library.I32).Flags |= MethodFlags.Static);
+        library.Class("Settings", (type, _) => type.Property("Prototype", Library.I32, writable: true, isStatic: true));
+        library.Class("Instance", (type, _) => type.Method("Prototype", Library.I32));
+        var (module, declarations, _) = library.JavaScript();
+
+        Assert.Contains("static $prototype(...args)", module);
+        Assert.Contains("static get $prototype()", module);
+        Assert.Contains("static set $prototype(value)", module);
+        Assert.Contains("    prototype(...args)", module);
+        Assert.Contains("static $prototype(): number;", declarations);
+        Assert.Contains("static $prototype: number;", declarations);
+        Assert.Contains("    prototype(): number;", declarations);
+        CheckSyntax(module);
+    }
+
+    [Fact]
+    public void The_module_is_javascript_node_reads() => CheckSyntax(Module);
+
+    private static void CheckSyntax(string module)
     {
         string? node = Node();
         if (node is null)
@@ -109,7 +131,7 @@ public sealed class JsEmitterTests
         try
         {
             string file = Path.Combine(folder, "acme.mjs");
-            File.WriteAllText(file, Module);
+            File.WriteAllText(file, module);
             var start = new ProcessStartInfo(node, ["--check", file]) { RedirectStandardError = true, RedirectStandardOutput = true };
             using var process = Process.Start(start)!;
             string errors = process.StandardError.ReadToEnd();
