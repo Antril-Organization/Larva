@@ -1,0 +1,22 @@
+import System.Web.Components;
+
+into namespace WebApp
+{
+	/// On a server (`larva run`): each browser tab gets its own Page, and its events travel over HTTP.
+	Main()
+	{
+		Server server = new Server(() => new Page());
+		server.Listen(5000);
+	}
+
+	/// In the browser: built for WebAssembly with Start as its entry (`--entry`, as `larva new` says), into wwwroot/app.js,
+	/// draws Page inside the #app of wwwroot/index.html.
+	public static class Browser
+	{
+		public:
+			static Start()
+			{
+				App.Mount(new Page(), "#app");
+			}
+	}
+}
