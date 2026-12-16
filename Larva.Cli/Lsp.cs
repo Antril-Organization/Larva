@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 /// Larva. larva keeps the protocol, the documents, the `.queen` projects (and binding profiles, whose features it answers
 /// itself) and the decompiled files; each source file's features come from its language's pack (<c>lsp.*</c> requests):
 /// errors as you type, completion, hover, go to definition (into decompiled library types when their source is not at
-/// hand), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
+/// hand), references and rename (in the documents open), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
 /// (no reflection: the published <c>larva</c> is native code).
 /// </summary>
 internal sealed class LspServer
@@ -92,6 +92,12 @@ internal sealed class LspServer
             {
                 if (Handle(message) is false)
                     return shutdown ? 0 : 1;
+            }
+            catch (LspError e)
+            {
+                // A request the editor may not make here (a library's name to rename): said to the person, not a failure.
+                if (message["id"] is { } id)
+                    Send(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["error"] = new JsonObject { ["code"] = -32803, ["message"] = e.Message } });
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
@@ -361,6 +367,15 @@ internal sealed class LspServer
             case "textDocument/definition":
                 Reply(id!, Definition(At(parameters!, "lsp.definition")));
                 return true;
+            case "textDocument/references":
+                Reply(id!, References(At(parameters!, "lsp.references"), parameters!["context"]?["includeDeclaration"]?.GetValue<bool>() ?? true, parameters!));
+                return true;
+            case "textDocument/prepareRename":
+                Reply(id!, PrepareRename(At(parameters!, "lsp.references"), parameters!));
+                return true;
+            case "textDocument/rename":
+                Reply(id!, Rename(At(parameters!, "lsp.references"), parameters!["newName"]?.GetValue<string>() ?? ""));
+                return true;
             case "textDocument/signatureHelp":
                 Reply(id!, At(parameters!, "lsp.signatures"));
                 return true;
@@ -471,6 +486,8 @@ internal sealed class LspServer
                 ["completionProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray(".", ":", "/", "[", "@") },
                 ["hoverProvider"] = true,
                 ["definitionProvider"] = true,
+                ["referencesProvider"] = true,
+                ["renameProvider"] = new JsonObject { ["prepareProvider"] = true },
                 ["signatureHelpProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray("(", ",") },
                 ["documentSymbolProvider"] = true,
                 ["workspaceSymbolProvider"] = true,
@@ -1440,6 +1457,69 @@ internal sealed class LspServer
         return file;
     }
 
+    /// <summary>The places a language found for a name, as the editor's locations (each place's whole name).</summary>
+    private static IEnumerable<(string Uri, int Line, int Character, int Length)> Places(JsonNode? found) =>
+        found?["places"] is JsonArray places
+            ? places.Select(p => (p!["uri"]!.GetValue<string>(), p["line"]!.GetValue<int>(), p["character"]!.GetValue<int>(), p["length"]!.GetValue<int>()))
+            : [];
+
+    /// <summary>
+    /// <c>textDocument/references</c>: every place the name means the symbol, in the documents open with it. Without the
+    /// declaration when the editor asks so (the place the symbol's definition is).
+    /// </summary>
+    private JsonNode References(JsonNode? found, bool declaration, JsonObject parameters)
+    {
+        var result = new JsonArray();
+        JsonNode? definition = declaration ? null : Definition(At(parameters, "lsp.definition"));
+        foreach (var (uri, line, character, length) in Places(found))
+        {
+            if (definition?["uri"]?.GetValue<string>() is { } declaredIn && string.Equals(Path.GetFullPath(PathOf(declaredIn)), Path.GetFullPath(PathOf(uri)), StringComparison.OrdinalIgnoreCase)
+                && definition["range"]?["start"]?["line"]?.GetValue<int>() == line && definition["range"]?["start"]?["character"]?.GetValue<int>() == character)
+                continue;
+            result.Add(new JsonObject { ["uri"] = uri, ["range"] = Range(line, character, line, character + length) });
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// <c>textDocument/prepareRename</c>: the name under the cursor and its range, when it can be renamed (declared in the
+    /// program's own source); else an error the editor shows.
+    /// </summary>
+    private JsonNode? PrepareRename(JsonNode? found, JsonObject parameters)
+    {
+        if (found is null)
+            return null;
+        if (found["renamable"]?.GetValue<bool>() != true)
+            throw new LspError("this name is declared in a library: it cannot be renamed here");
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        int line = parameters["position"]!["line"]!.GetValue<int>(), character = parameters["position"]!["character"]!.GetValue<int>();
+        foreach (var place in Places(found))
+        {
+            if (place.Uri == uri && place.Line == line && place.Character <= character && character <= place.Character + place.Length)
+                return new JsonObject { ["range"] = Range(place.Line, place.Character, place.Line, place.Character + place.Length), ["placeholder"] = found["name"]?.GetValue<string>() ?? "" };
+        }
+        return null;
+    }
+
+    /// <summary><c>textDocument/rename</c>: every place of the name, in the documents open with it, written as the new name.</summary>
+    private JsonNode? Rename(JsonNode? found, string newName)
+    {
+        if (found is null)
+            return null;
+        if (found["renamable"]?.GetValue<bool>() != true)
+            throw new LspError("this name is declared in a library: it cannot be renamed here");
+        if (newName.Length == 0 || !(char.IsLetter(newName[0]) || newName[0] == '_') || !newName.All(c => char.IsLetterOrDigit(c) || c == '_'))
+            throw new LspError($"`{newName}` is not a name: letters, digits and `_`, not starting with a digit");
+        var changes = new JsonObject();
+        foreach (var (uri, line, character, length) in Places(found))
+        {
+            if (changes[uri] is not JsonArray edits)
+                changes[uri] = edits = [];
+            edits.Add(new JsonObject { ["range"] = Range(line, character, line, character + length), ["newText"] = newName });
+        }
+        return new JsonObject { ["changes"] = changes };
+    }
+
     private static JsonObject Location(string uri, int line, int character) =>
         new() { ["uri"] = uri, ["range"] = Range(line, character, line, character) };
 
@@ -1474,3 +1554,6 @@ internal sealed class LspServer
         return result;
     }
 }
+
+/// <summary>A request refused with a reason for the person (the editor shows its message): <c>RequestFailed</c>.</summary>
+internal sealed class LspError(string message) : Exception(message);
