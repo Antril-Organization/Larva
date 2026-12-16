@@ -1,5 +1,6 @@
-// SQLite through its C library (sqlite3.dll; a project names it in DEPS: `lib: native/sqlite3.dll`). Handles are kept as
-// numbers; text crosses as UTF-8 (SQLite's own), copied once each way.
+// SQLite through its C library: the sqlite3.dll next to the program (a project names it in DEPS: `lib: native/sqlite3.dll`),
+// or else the one Windows has. Handles are kept as numbers;
+// text crosses as UTF-8 (SQLite's own), copied once each way.
 
 import System;
 import System.Runtime.InteropServices;
@@ -23,11 +24,18 @@ into namespace System.Data.Sqlite
 			const i32 OpenUri = 64;
 
 			[Import("sqlite3.dll")] unsafe static sqlite3_open_v2(str filename, i64* db, i32 flags, str? vfs) : i32;
+			[Import("sqlite3.dll")] static sqlite3_initialize() : i32;
 			[Import("sqlite3.dll")] static sqlite3_close_v2(i64 db) : i32;
 			[Import("sqlite3.dll")] unsafe static sqlite3_errmsg(i64 db) : u8*;
 			[Import("sqlite3.dll")] unsafe static sqlite3_errstr(i32 code) : u8*;
 			[Import("sqlite3.dll")] static sqlite3_extended_errcode(i64 db) : i32;
 			[Import("sqlite3.dll")] static sqlite3_exec(i64 db, str sql, i64 callback, i64 argument, i64 errors) : i32;
+			[Import("sqlite3.dll")] static sqlite3_get_autocommit(i64 db) : i32;
+			[Import("sqlite3.dll")] static sqlite3_next_stmt(i64 db, i64 statement) : i64;
+			[Import("sqlite3.dll")] static sqlite3_stmt_busy(i64 statement) : i32;
+			[Import("sqlite3.dll")] static sqlite3_db_mutex(i64 db) : i64;
+			[Import("sqlite3.dll")] static sqlite3_mutex_enter(i64 mutex);
+			[Import("sqlite3.dll")] static sqlite3_mutex_leave(i64 mutex);
 			[Import("sqlite3.dll")] static sqlite3_changes64(i64 db) : i64;
 			[Import("sqlite3.dll")] static sqlite3_last_insert_rowid(i64 db) : i64;
 			[Import("sqlite3.dll")] static sqlite3_busy_timeout(i64 db, i32 milliseconds) : i32;
@@ -102,7 +110,10 @@ into namespace System.Data.Sqlite
 			{
 				i64 handle = 0;
 				i32 flags = readOnly ? Native.OpenReadOnly : Native.OpenReadWrite | Native.OpenCreate;
-				i32 code;
+				// A library built to not start by itself crashes without this; on any other it does nothing.
+				i32 code = Native.sqlite3_initialize();
+				if (code != Native.Ok)
+					throw new DataError("SQLite does not start", code);
 				unsafe
 				{
 					code = Native.sqlite3_open_v2(path, &handle, flags | Native.OpenUri, null);
@@ -170,10 +181,43 @@ into namespace System.Data.Sqlite
 
 			override IsOpen() : bool => db != 0;
 
+			/// Resets the statements left halfway: whether every one ended well.
+			internal ResetAll() : bool
+			{
+				// The mutex keeps a command the collector is closing from leaving the list meanwhile.
+				i64 mutex = Native.sqlite3_db_mutex(db);
+				Native.sqlite3_mutex_enter(mutex);
+				bool clean = true;
+				loop (i64 statement = Native.sqlite3_next_stmt(db, 0); statement != 0; statement = Native.sqlite3_next_stmt(db, statement))
+					if (Native.sqlite3_stmt_busy(statement) != 0 && Native.sqlite3_reset(statement) != Native.Ok)
+						clean = false;
+				Native.sqlite3_mutex_leave(mutex);
+				return clean;
+			}
+
+			/// A statement left halfway (a Step without its Reset or Close) is reset first: what it wrote would otherwise wait,
+			/// with the database locked, for who comes next.
+			override IsClean() : bool
+			{
+				if (db == 0)
+					return false;
+				if (Native.sqlite3_get_autocommit(db) == 0)
+					return false;
+				return ResetAll() && Native.sqlite3_get_autocommit(db) != 0;
+			}
+
 			override Close()
 			{
 				if (db != 0)
+				{
+					// SQLite waits for the statements left open before it undoes a transaction: its locks would stay meanwhile.
+					if (Native.sqlite3_get_autocommit(db) == 0)
+					{
+						ResetAll();
+						Native.sqlite3_exec(db, "ROLLBACK", 0, 0, 0);
+					}
 					Native.sqlite3_close_v2(db);
+				}
 				db = 0;
 			}
 
@@ -222,7 +266,8 @@ into namespace System.Data.Sqlite
 				}
 				unsafe
 				{
-					Check(Native.sqlite3_bind_blob(Live(), index, &value[0], value.Length, Native.Transient));
+					i32 valueLength = value.Length;
+					Check(Native.sqlite3_bind_blob(Live(), index, &value[0], valueLength, Native.Transient));
 				}
 			}
 

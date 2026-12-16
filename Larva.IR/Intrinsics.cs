@@ -231,6 +231,34 @@ namespace Larva.IR
             new(134, "js.error.text", [IrType.I64], IrType.I64, "larva_js_error_text"),
             new(135, "js.callback.dispose", [IrType.I64], IrType.Unit, "larva_js_callback_dispose"),
             new(136, "js.text.length", [IrType.I64], IrType.I64, "larva_js_text_length"),
+            // TCP, more: net.listen.at(host, port) listens on one address (numeric: "" or "0.0.0.0" every IPv4 one, "::"
+            // every one, "127.0.0.1" this machine only); net.option(handle, option, value) sets 1 the receive timeout, 2 the
+            // send timeout (ms; 0 none: a read that times out gives -1), 3 shuts down reading (0), writing (1) or both (2);
+            // net.peer(handle, bytes) writes the other end's address as text into bytes: its length, or -1.
+            new(137, "net.listen.at", [Str, IrType.I64], IrType.I64, "larva_net_listen_at"),
+            new(138, "net.option", [IrType.I64, IrType.I64, IrType.I64], IrType.I64, "larva_net_option"),
+            new(139, "net.peer", [IrType.I64, MutableBytes], IrType.I64, "larva_net_peer"),
+            // Processes, more: proc.spawn(command, arguments, directory, environment, flags, memory) starts a program in a
+            // folder ("" this one's) with its environment changed by lines `NAME=value` (`NAME=` removes it); flags 1 a pipe to
+            // its standard input, 2 one from its standard error, 4 its error into its output's pipe, 8 it and what it starts
+            // end when its handle is closed; memory > 0 the most it may commit (native runtime). proc.pipe(handle, which) the
+            // handle of its input (0) or error (2) pipe, or -1; proc.poll(handle, ms) waits up to ms (< 0 forever): the exit
+            // code, or -2 while it runs (the handle stays open); proc.kill(handle) ends it.
+            new(140, "proc.spawn", [Str, Str, Str, Str, IrType.I64, IrType.I64], IrType.I64, "larva_proc_spawn"),
+            new(141, "proc.pipe", [IrType.I64, IrType.I64], IrType.I64, "larva_proc_pipe"),
+            new(142, "proc.poll", [IrType.I64, IrType.I64], IrType.I64, "larva_proc_poll"),
+            new(143, "proc.kill", [IrType.I64], IrType.I64, "larva_proc_kill"),
+            // A program that runs until it is told to end: host.start(name) starts to listen for that (Ctrl+C, SIGTERM and, when
+            // the system's service manager started it, the service `name` being stopped): 1 when it runs as a service, else 0;
+            // host.wait(ms) waits up to ms (< 0 forever): 1 when it was told, else 0; host.end(code) says it ended.
+            new(144, "host.start", [Str], IrType.I64, "larva_host_start"),
+            new(145, "host.wait", [IrType.I64], IrType.I64, "larva_host_wait"),
+            new(146, "host.end", [IrType.I64], IrType.I64, "larva_host_end"),
+            // Files, more: file.more(what, path, to): 1 moves path to `to` (2: replacing what is there), 3 copies a file (4:
+            // replacing), 0 or -1; 5 whether path is a link (1, 0, or -1 when there is none); 6 a file's size, or -1; 7 makes
+            // path the current folder; 8 path in full, 9 the current folder, 10 the program's own file: the text's length, or
+            // -1, and env.unit its units.
+            new(147, "file.more", [IrType.I64, Str, Str], IrType.I64, "larva_file_more"),
         ];
 
         private static readonly Dictionary<string, Info> byName = All.ToDictionary(i => i.Name);

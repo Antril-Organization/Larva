@@ -157,8 +157,8 @@ internal static class NewCommand
         public string Type => Text("type") ?? "exe";
         public string Namespace => Text("namespace") ?? "App";
 
-        /// <summary>A template of files only (<c>type: profile</c>): its <c>files/</c>, copied with the names filled in; no code, no language.</summary>
-        public bool IsFiles => Type == "profile";
+        /// <summary>A template of files only (<c>type: files</c>, or <c>profile</c>): its <c>files/</c>, copied with the names filled in; no code, no language.</summary>
+        public bool IsFiles => Type is "files" or "profile";
 
         private string? Text(string key) => Manifest[key] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
     }

@@ -1,0 +1,14 @@
+@namespace {{Name}}.Views
+@import System.Web.Server
+@code {
+	public:
+		WebUser? User;
+		str Token = "";
+		str Title = "";
+		str Text = "";
+}
+<Layout Title={Title} User={User} Token={Token}>
+  <h1>{Title}</h1>
+  <p>{Text}</p>
+  <p><a href="/">Home</a></p>
+</Layout>

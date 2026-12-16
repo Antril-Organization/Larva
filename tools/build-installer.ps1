@@ -37,8 +37,13 @@ $sources = (Get-ChildItem "$root/Library/System.Bindings/*.ant").FullName
 & "$stage/larva.exe" lib -o "$stage/System.Bindings.dll" @sources  # what binding profiles derive from (larva bind --profile)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $sources = (Get-ChildItem "$root/Library/System.Data/*.ant").FullName
-& "$stage/larva.exe" lib -o "$stage/System.Data.dll" @sources  # databases: connections, commands, rows (SQLite)
+& "$stage/larva.exe" lib -o "$stage/System.Data.dll" @sources  # databases: connections, commands, rows (SQLite, PostgreSQL)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+foreach ($library in @("System.Net.Mail", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server")) {  # what a web site uses
+    $sources = @((Get-ChildItem "$root/Library/$library/*.ant").FullName)  # a list, even of one file
+    & "$stage/larva.exe" lib -o "$stage/$library.dll" @sources
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 foreach ($template in Get-ChildItem -Directory "$root/Templates") {
     & "$stage/larva.exe" new --pack $template.FullName -o "$stage/templates"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -52,7 +57,11 @@ larva.exe          the toolchain: larva new, larva build, larva lsp (the editor'
                    (packages), larva tool (tools installed from Hive, run as larva <command>), larva types
 System.Core.dll    the standard library programs are built with (compiled)
 System.Bindings.dll  what binding profiles are written against (larva bind --profile Profile.<ext> [library] [headers])
-System.Data.dll    databases: connections, commands and rows (SQLite through sqlite3.dll)
+System.Data.dll    databases: connections, commands and rows (SQLite through sqlite3.dll, PostgreSQL)
+System.Web.Server.dll     an HTTP and HTTPS server: routes, forms, cookies, sign in, static files, a proxy
+System.Text.Highlighting.dll  code in colors, by the grammars editors use
+System.Text.Markdown.dll  Markdown to HTML, the program's own or a visitor's
+System.Net.Mail.dll       mail through an SMTP server
 languages\         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
 icons\             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .hive, .weave)

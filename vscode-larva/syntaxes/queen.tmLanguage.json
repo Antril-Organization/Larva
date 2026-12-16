@@ -4,7 +4,7 @@
   "scopeName": "source.queen",
   "patterns": [
     { "name": "comment.line.double-slash.queen", "match": "(?<![:\\w])//.*$" },
-    { "name": "comment.block.queen", "begin": "/\\*", "end": "\\*/" },
+    { "name": "comment.block.queen", "begin": "(?<!\\S)/\\*", "end": "\\*/" },
     {
       "match": "^\\s*(queen)\\s+([\\d.]+)\\s*(;)",
       "captures": {

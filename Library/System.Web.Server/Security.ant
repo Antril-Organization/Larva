@@ -1,0 +1,560 @@
+// Who the visitor is and what is kept from them: values protected with the site's own keys (DataProtector), passwords
+// (PasswordHasher), the session in a cookie (SignIn, WebUser), forms only this site can send (Antiforgery) and how many
+// times something may be tried (RateLimiter).
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Net;
+import System.Security.Cryptography;
+import System.Text;
+import System.Threading;
+
+into namespace System.Web.Server
+{
+	/// One of the keys of a site.
+	public final class ProtectionKey
+	{
+		public:
+			u8[] Id; // 8 bytes
+			u8[] Secret; // 32 bytes
+			i64 Made; // seconds since 1970
+
+			new(u8[] id, u8[] secret, i64 made)
+			{
+				Id = id;
+				Secret = secret;
+				Made = made;
+			}
+	}
+
+	/// Values the visitor holds and can neither read nor change (cookies, links by mail): encrypted and signed (AES-256-GCM)
+	/// with the site's keys, for a purpose: what was protected for one is refused for another. Keys live in a folder, are
+	/// renewed every 90 days, and the old ones still read what they wrote.
+	public final class DataProtector
+	{
+		List<ProtectionKey> keys;
+		str folder;
+		str purpose;
+		Mutex guard;
+		/// When the folder was last read (TickCount64).
+		AtomicI64 looked;
+
+		static Seconds() : i64 => DateTime.UtcNow.ToUnixTimeSeconds();
+
+		new(List<ProtectionKey> keys, str folder, str purpose, Mutex guard, AtomicI64 looked)
+		{
+			this.looked = looked;
+			this.keys = keys;
+			this.folder = folder;
+			this.purpose = purpose;
+			this.guard = guard;
+		}
+
+		/// The newest key, a new one when it is old.
+		Current() : ProtectionKey
+		{
+			guard.Lock();
+			try
+			{
+				ProtectionKey newest = keys[0];
+				loop (ProtectionKey key in keys)
+					if (key.Made > newest.Made)
+						newest = key;
+				if (folder.Length == 0 || Seconds() - newest.Made < 7776000)
+					return newest;
+				ProtectionKey made = Make(folder);
+				keys.Add(made);
+				return made;
+			}
+			finally
+			{
+				guard.Unlock();
+			}
+		}
+
+		Among(u8[] data) : ProtectionKey?
+		{
+			loop (ProtectionKey key in keys)
+			{
+				bool same = true;
+				loop (i32 i = 0..8)
+					same = same && key.Id[i] == data[1 + i];
+				if (same)
+					return key;
+			}
+			return null;
+		}
+
+		/// The key a value was protected with. One not known may be of another program of the same site, which renewed it: the
+		/// folder is read again, at most once a second (anybody can send a key that does not exist).
+		Known(u8[] data) : ProtectionKey?
+		{
+			guard.Lock();
+			try
+			{
+				if (Among(data) is ProtectionKey known)
+					return known;
+				i64 now = Environment.TickCount64;
+				if (folder.Length == 0 || now - looked.Load() < 1000)
+					return null;
+				looked.Store(now);
+				try
+				{
+					loop (ProtectionKey read in ReadKeys(folder))
+					{
+						u8[] id = new u8[9];
+						Array.Copy(read.Id, 0, id, 1, 8);
+						if (Among(id) == null)
+							keys.Add(read);
+					}
+				}
+				catch (Exception e)
+				{
+					// A folder that does not read now is the one there was before.
+					return null;
+				}
+				return Among(data);
+			}
+			finally
+			{
+				guard.Unlock();
+			}
+		}
+
+		/// The keys in the files of the folder.
+		static ReadKeys(str folder) : List<ProtectionKey>
+		{
+			List<ProtectionKey> keys = new List<ProtectionKey>();
+			if (!Directory.Exists(folder))
+				return keys;
+			loop (str path in Directory.GetFiles(folder))
+			{
+				str name = Path.GetFileName(path);
+				if (!name.StartsWith("key-") || !name.EndsWith(".txt"))
+					continue;
+				List<str> lines = File.ReadAllLines(path);
+				if (lines.Count < 2)
+					throw new FormatError("not a key file: " + path);
+				u8[] secret = Convert.FromBase64String(lines[1].Trim());
+				u8[] id = Convert.FromHexString(name.Substring(4, name.Length - 8));
+				if (secret.Length != 32 || id.Length != 8)
+					throw new FormatError("not a key file: " + path);
+				keys.Add(new ProtectionKey(id, secret, Int64.Parse(lines[0].Trim())));
+			}
+			return keys;
+		}
+
+		static Make(str folder) : ProtectionKey
+		{
+			ProtectionKey key = new ProtectionKey(RandomNumberGenerator.GetBytes(8), RandomNumberGenerator.GetBytes(32), Seconds());
+			if (folder.Length > 0)
+			{
+				Directory.CreateDirectory(folder);
+				// Under another name until it is whole: half a key file would keep the site from starting.
+				str path = Path.Combine(folder, "key-" + Convert.ToHexStringLower(key.Id) + ".txt");
+				File.WriteAllText(path + ".new", key.Made.ToString() + "\n" + Convert.ToBase64String(key.Secret) + "\n");
+				File.Move(path + ".new", path);
+			}
+			return key;
+		}
+
+		/// The key of this purpose, from one of the site's.
+		Derived(ProtectionKey key) : u8[] => HMAC.HashSHA256(key.Secret, ("larva-protect:" + purpose).Units());
+
+		public:
+			/// The site's keys, from the files of `folder` (a first one made when there is none). Who reads the folder can read and
+			/// forge what the site protects: only the site's account should.
+			static FromFolder(str folder) : DataProtector
+			{
+				List<ProtectionKey> keys = ReadKeys(folder);
+				if (keys.Count == 0)
+					keys.Add(Make(folder));
+				return new DataProtector(keys, folder, "", new Mutex(), new AtomicI64(Environment.TickCount64));
+			}
+
+			/// One key, kept nowhere: what it protects is lost when the program ends (tests).
+			static Ephemeral() : DataProtector
+			{
+				List<ProtectionKey> keys = new List<ProtectionKey>();
+				keys.Add(Make(""));
+				return new DataProtector(keys, "", "", new Mutex(), new AtomicI64());
+			}
+
+			/// The same keys for one purpose (`"confirm-email"`).
+			For(str purpose) : DataProtector =>
+				// With its length: `a/b` is one purpose, and `a` then `b` another.
+				new DataProtector(keys, folder, this.purpose + "/" + purpose.Length + ":" + purpose, guard, looked);
+
+			/// The value protected, as text that fits in a cookie or an address; good for `seconds` (0: for ever).
+			Protect(str value, i64 seconds) : str
+			{
+				ProtectionKey key = Current();
+				u8[] text = value.Units();
+				u8[] plain = new u8[8 + text.Length];
+				i64 until = seconds > 0 ? Seconds() + seconds : 0;
+				loop (i32 i = 0..8)
+					plain[i] = (u8)(until >> (56 - 8 * i));
+				Array.Copy(text, 0, plain, 8, text.Length);
+				u8[] nonce = RandomNumberGenerator.GetBytes(12);
+				u8[] tag = new u8[16];
+				u8[] cipher = new u8[plain.Length];
+				u8[] head = new u8[9];
+				head[0] = 1;
+				Array.Copy(key.Id, 0, head, 1, 8);
+				AesGcm aes = new AesGcm(Derived(key));
+				aes.Encrypt(nonce, plain, cipher, tag, head);
+				aes.Dispose();
+				u8[] whole = new u8[37 + cipher.Length];
+				Array.Copy(head, 0, whole, 0, 9);
+				Array.Copy(nonce, 0, whole, 9, 12);
+				Array.Copy(tag, 0, whole, 21, 16);
+				Array.Copy(cipher, 0, whole, 37, cipher.Length);
+				return Convert.ToBase64Url(whole);
+			}
+
+			Protect(str value) : str => Protect(value, 0);
+
+			/// What was protected, or null when it is not this site's, was changed, was for another purpose, or is past its time.
+			Unprotect(str text) : str?
+			{
+				try
+				{
+					u8[] whole = Convert.FromBase64Url(text);
+					if (whole.Length < 45 || whole[0] != 1 || Known(whole) is not ProtectionKey key)
+						return null;
+					u8[] head = new u8[9];
+					u8[] nonce = new u8[12];
+					u8[] tag = new u8[16];
+					u8[] cipher = new u8[whole.Length - 37];
+					Array.Copy(whole, 0, head, 0, 9);
+					Array.Copy(whole, 9, nonce, 0, 12);
+					Array.Copy(whole, 21, tag, 0, 16);
+					Array.Copy(whole, 37, cipher, 0, cipher.Length);
+					u8[] plain = new u8[cipher.Length];
+					AesGcm aes = new AesGcm(Derived(key));
+					try
+					{
+						aes.Decrypt(nonce, cipher, tag, plain, head);
+					}
+					finally
+					{
+						aes.Dispose();
+					}
+					i64 until = 0;
+					loop (i32 i = 0..8)
+						until = until << 8 | plain[i];
+					if (until != 0 && Seconds() > until)
+						return null;
+					return new String<u8>(plain, 8, plain.Length - 8);
+				}
+				catch (FormatError e)
+				{
+					return null;
+				}
+				catch (CryptographicError e)
+				{
+					return null;
+				}
+			}
+	}
+
+	/// Passwords as they are kept: never the password, but PBKDF2 of it with a salt, in the format antril.org already
+	/// keeps them (version 3), so its users come with their passwords.
+	public static class PasswordHasher
+	{
+		static Four(u8[] data, i32 at) : i32 => (i32)data[at] << 24 | (i32)data[at + 1] << 16 | (i32)data[at + 2] << 8 | (i32)data[at + 3];
+
+		static Put(u8[] data, i32 at, i32 value)
+		{
+			loop (i32 i = 0..4)
+				data[at + i] = (u8)(value >> (24 - 8 * i));
+		}
+
+		public:
+			/// How many rounds a new password takes (an old one keeps its own).
+			const i32 Iterations = 100000;
+
+			/// A new password's text to keep.
+			static Hash(str password) : str
+			{
+				u8[] salt = RandomNumberGenerator.GetBytes(16);
+				u8[] key = CryptographicOperations.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA512, 32);
+				u8[] whole = new u8[61];
+				whole[0] = 1;
+				Put(whole, 1, 2); // HMAC-SHA512
+				Put(whole, 5, Iterations);
+				Put(whole, 9, 16);
+				Array.Copy(salt, 0, whole, 13, 16);
+				Array.Copy(key, 0, whole, 29, 32);
+				return Convert.ToBase64String(whole);
+			}
+
+			/// Whether `password` is the one that was kept as `hashed`.
+			static Verify(str hashed, str password) : bool
+			{
+				u8[] whole = [];
+				try
+				{
+					whole = Convert.FromBase64String(hashed);
+				}
+				catch (FormatError e)
+				{
+					return false;
+				}
+				if (whole.Length < 45 || whole[0] != 1)
+					return false;
+				i32 algorithm = Four(whole, 1);
+				i32 iterations = Four(whole, 5);
+				i32 saltLength = Four(whole, 9);
+				if (algorithm != 1 && algorithm != 2 || iterations < 1 || iterations > 10000000 || saltLength < 8 || saltLength > whole.Length - 13 - 16)
+					return false;
+				u8[] salt = new u8[saltLength];
+				Array.Copy(whole, 13, salt, 0, saltLength);
+				u8[] expected = new u8[whole.Length - 13 - saltLength];
+				Array.Copy(whole, 13 + saltLength, expected, 0, expected.Length);
+				u8[] key = CryptographicOperations.Pbkdf2(password, salt, iterations, algorithm == 2 ? HashAlgorithmName.SHA512 : HashAlgorithmName.SHA256, expected.Length);
+				return CryptographicOperations.FixedTimeEquals(key, expected);
+			}
+
+			/// Whether it was kept with fewer rounds, or another way, than a new one is: hash it again when it is next typed.
+			static NeedsRehash(str hashed) : bool
+			{
+				try
+				{
+					u8[] whole = Convert.FromBase64String(hashed);
+					return whole.Length < 61 || whole[0] != 1 || Four(whole, 1) != 2 || Four(whole, 5) < Iterations;
+				}
+				catch (FormatError e)
+				{
+					return true;
+				}
+			}
+	}
+
+	/// Who is signed in.
+	public final class WebUser
+	{
+		public:
+			str Id;
+			str Name;
+			List<str> Roles;
+			/// Changes when the password does: a session with another one is over (see SignIn.Check).
+			str Stamp;
+
+			new(str id, str name)
+			{
+				Id = id;
+				Name = name;
+				Roles = new List<str>();
+				Stamp = "";
+			}
+
+			IsInRole(str role) : bool => Roles.Any(r => r == role);
+	}
+
+	/// The session, in a protected cookie: nothing is kept on the server.
+	public final class SignIn
+	{
+		DataProtector protector;
+
+		static Text(JsonValue o, str key) : str => o.Get(key) is JsonValue v && v.Kind == JsonKind.String ? v.AsString : "";
+
+		Write(WebContext context, WebUser user, bool remember)
+		{
+			JsonValue o = JsonValue.Parse("{}");
+			o.Set("id", JsonValue.Of(user.Id));
+			o.Set("name", JsonValue.Of(user.Name));
+			o.Set("stamp", JsonValue.Of(user.Stamp));
+			JsonValue roles = JsonValue.NewArray();
+			loop (str role in user.Roles)
+				roles.Add(JsonValue.Of(role));
+			o.Set("roles", roles);
+			o.Set("at", JsonValue.Of(DateTime.UtcNow.ToUnixTimeSeconds().ToString()));
+			o.Set("keep", JsonValue.Of(remember));
+			WebCookie cookie = new WebCookie(CookieName, protector.Protect(o.ToString(), Lifetime));
+			if (remember)
+				cookie.MaxAge = Lifetime;
+			context.Response.SetCookie(cookie);
+		}
+
+		public:
+			str CookieName;
+			/// How long a session lasts without a visit, in seconds (14 days).
+			i64 Lifetime;
+			/// Whether the user is still who they were (null: taken as it is): looked up now and then, so a changed password or a
+			/// role taken away ends the session or changes it. Gives the user as they are now, or null.
+			func<WebUser> : WebUser? Check;
+			/// How long the user is taken as they are without Check, in seconds.
+			i64 CheckEvery;
+
+			new(DataProtector protector)
+			{
+				this.protector = protector.For("session");
+				CookieName = "session";
+				Lifetime = 1209600;
+				CheckEvery = 300;
+				Check = user => user;
+			}
+
+			/// Signs the visitor in. `remember`: also after the browser closes.
+			In(WebContext context, WebUser user, bool remember)
+			{
+				Write(context, user, remember);
+				context.User = user;
+			}
+
+			Out(WebContext context)
+			{
+				context.Response.DeleteCookie(CookieName);
+				context.User = null;
+			}
+
+			/// Reads the session of a request into context.User: a middleware (`app.Use((context, next) => { signIn.Read(context); next(); })`).
+			Read(WebContext context)
+			{
+				if (context.Request.Cookie(CookieName) is not str cookie)
+					return;
+				if (protector.Unprotect(cookie) is not str text)
+					return;
+				JsonValue o = JsonValue.Parse(text);
+				WebUser user = new WebUser(Text(o, "id"), Text(o, "name"));
+				user.Stamp = Text(o, "stamp");
+				if (o.Get("roles") is JsonValue roles && roles.Kind == JsonKind.Array)
+					loop (i32 i = 0..roles.Count)
+						if (roles.At(i).Kind == JsonKind.String)
+							user.Roles.Add(roles.At(i).AsString);
+				i64 age = DateTime.UtcNow.ToUnixTimeSeconds() - (Int64.TryParse(Text(o, "at")) ?? 0);
+				// A short session is renewed halfway, before it ends under somebody who is using it.
+				if (age >= (CheckEvery < Lifetime / 2 ? CheckEvery : Lifetime / 2))
+				{
+					// Kept apart: Check may change the very user it is given.
+					str stamp = user.Stamp;
+					if (Check(user) is not WebUser now || now.Stamp != stamp)
+					{
+						Out(context);
+						return;
+					}
+					user = now;
+					// A visit makes the session last again.
+					Write(context, user, o.Get("keep") is JsonValue k && k.Kind == JsonKind.Bool && k.AsBool);
+				}
+				context.User = user;
+			}
+	}
+
+	/// Forms that only this site's pages can send: each has a value that goes with the visitor's cookie.
+	public final class Antiforgery
+	{
+		DataProtector protector;
+
+		public:
+			str CookieName;
+			str FieldName;
+
+			new(DataProtector protector)
+			{
+				this.protector = protector.For("antiforgery");
+				CookieName = "af";
+				FieldName = "_token";
+			}
+
+			/// The value of this visitor's forms (the cookie is set when there is none).
+			Token(WebContext context) : str
+			{
+				str secret = "";
+				if (context.Items.TryGet("antiforgery", null) is str made)
+					secret = made;
+				else if (context.Request.Cookie(CookieName) is str held && held.Length >= 22)
+					secret = held;
+				else
+				{
+					secret = Convert.ToBase64Url(RandomNumberGenerator.GetBytes(16));
+					WebCookie cookie = new WebCookie(CookieName, secret);
+					cookie.SameSite = "Strict";
+					context.Response.SetCookie(cookie);
+				}
+				context.Items.Set("antiforgery", secret);
+				return protector.Protect(secret + "|" + (context.User is WebUser user ? user.Id : ""));
+			}
+
+			/// The hidden field to put in a form.
+			Field(WebContext context) : str => "<input type=\"hidden\" name=\"" + FieldName + "\" value=\"" + Token(context) + "\">";
+
+			/// Whether the request comes from one of this site's forms (its field, or a script's `X-Token` header).
+			Good(WebContext context) : bool
+			{
+				if (context.Request.Cookie(CookieName) is not str secret)
+					return false;
+				str token = context.Request.Headers.Get("X-Token", "");
+				if (token.Length == 0)
+					token = context.Request.Form.Get(FieldName, "");
+				str expected = secret + "|" + (context.User is WebUser user ? user.Id : "");
+				return protector.Unprotect(token) is str said && CryptographicOperations.FixedTimeEquals(said.Units(), expected.Units());
+			}
+
+			/// An HttpError 400 when it does not.
+			Require(WebContext context)
+			{
+				if (!Good(context))
+					throw new HttpError(400, "The form is no longer good: go back, reload the page and send it again.");
+			}
+	}
+
+	/// How many times something may be done in a while, for each key (an address, an account).
+	public final class RateLimiter
+	{
+		Dictionary<str, i64> windows;
+		Dictionary<str, i32> counts;
+		Mutex guard;
+		i32 most;
+		i64 length;
+		/// When the windows that ended were last taken out.
+		i64 swept;
+
+		public:
+			/// `most` times in each `seconds`.
+			new(i32 most, i32 seconds)
+			{
+				this.most = most;
+				length = (i64)seconds * 1000;
+				windows = new Dictionary<str, i64>();
+				counts = new Dictionary<str, i32>();
+				guard = new Mutex();
+			}
+
+			/// Counts one more: whether it may be done.
+			Take(str key) : bool
+			{
+				i64 now = Environment.TickCount64;
+				guard.Lock();
+				try
+				{
+					// The windows that ended, out (when there are many).
+					if (windows.Count >= 10000 && now - swept >= 1000)
+					{
+						swept = now;
+						loop (str old in windows.Keys())
+							if (now - windows.Get(old) >= length)
+							{
+								windows.Remove(old);
+								counts.Remove(old);
+							}
+					}
+					if (!windows.ContainsKey(key) || now - windows.Get(key) >= length)
+					{
+						windows.Set(key, now);
+						counts.Set(key, 1);
+						return most >= 1;
+					}
+					i32 count = counts.Get(key) + 1;
+					counts.Set(key, count);
+					return count <= most;
+				}
+				finally
+				{
+					guard.Unlock();
+				}
+			}
+	}
+}

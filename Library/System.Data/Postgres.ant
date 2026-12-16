@@ -1,0 +1,1021 @@
+// PostgreSQL through its own protocol (version 3, servers from 9.6 on), with no library of it: the connection, TLS,
+// the password (SCRAM-SHA-256), and statements prepared in the server. Values cross as text.
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Net;
+import System.Net.Security;
+import System.Security.Cryptography;
+import System.Text;
+
+into namespace System.Data.Postgres
+{
+	/// What the server refused. Code is 19 for a constraint (as SQLite's: code that asks works with both) and 1 for the rest.
+	public final class PostgresError : DataError
+	{
+		public:
+			/// The server's own code: five characters (`23505` a repeated key, `42P01` no such table).
+			str State;
+			/// What the server adds (`Key (email)=(a@b.c) already exists.`), often empty.
+			str Detail;
+
+			new(str message, str state, str detail) : base(message, state.StartsWith("23") ? 19 : 1)
+			{
+				State = state;
+				Detail = detail;
+			}
+	}
+
+	/// Where a database is and who enters it.
+	public final class PostgresOptions
+	{
+		public:
+			str Host;
+			i32 Port;
+			str Database;
+			str User;
+			str Password;
+			/// Whether the connection goes over TLS (the server's certificate is always checked). Unset (null): unless the server
+			/// is this machine.
+			bool? Tls;
+			/// The server's certificate, when no authority this machine trusts signed it.
+			TlsCertificate? Trusted;
+			/// The longest wait for an answer, in milliseconds (0: no limit).
+			i32 Timeout;
+
+			new()
+			{
+				Host = "127.0.0.1";
+				Port = 5432;
+				Database = "";
+				User = "postgres";
+				Password = "";
+				Timeout = 60000;
+			}
+
+			/// Whether a host is this machine: by its numbers, since a name that starts with `127.` may be any other.
+			static Local(str host) : bool
+			{
+				if (host == "localhost" || host == "::1")
+					return true;
+				if (!host.StartsWith("127."))
+					return false;
+				loop (u8 c in host.Units())
+					if (!Char.IsDigit(c) && c != '.')
+						return false;
+				return true;
+			}
+
+			/// From `postgresql://user:password@host:5432/database?sslmode=disable`, or `Host=…;Port=…;Database=…;Username=…;
+			/// Password=…;SSL Mode=…` (`disable`: without TLS; any other: with it; `sslrootcert=`, `Root Certificate=`: the file of the server's own certificate, see Trusted).
+			static Parse(str text) : PostgresOptions
+			{
+				PostgresOptions o = new PostgresOptions();
+				str tls = "";
+				if (text.StartsWith("postgresql://") || text.StartsWith("postgres://"))
+				{
+					Uri uri = Uri.Parse(text);
+					o.Host = uri.Host;
+					if (uri.Port > 0)
+						o.Port = uri.Port;
+					if (uri.Path.Length > 1)
+						o.Database = WebUtility.UrlDecode(uri.Path.Substring(1));
+					i32 colon = uri.UserInfo.IndexOf(":");
+					o.User = WebUtility.UrlDecode(colon < 0 ? uri.UserInfo : uri.UserInfo.Substring(0, colon));
+					if (colon >= 0)
+						o.Password = WebUtility.UrlDecode(uri.UserInfo.Substring(colon + 1));
+					if (uri.Query.Length > 1)
+						loop (str pair in uri.Query.Substring(1).Split('&'))
+						{
+							if (pair.StartsWith("sslmode="))
+								tls = pair.Substring(8);
+							else if (pair.StartsWith("sslrootcert="))
+								o.Trusted = TlsCertificate.Public(File.ReadAllText(WebUtility.UrlDecode(pair.Substring(12))));
+						}
+				}
+				else
+				{
+					loop (str pair in text.Split(';'))
+					{
+						i32 equals = pair.IndexOf("=");
+						if (equals < 0)
+						{
+							if (pair.Trim().Length > 0)
+								throw new FormatError("not `Name=value`: " + pair.Trim());
+							continue;
+						}
+						str name = pair.Substring(0, equals).Trim().ToLower().Replace(" ", "");
+						str value = pair.Substring(equals + 1).Trim();
+						if (name == "host" || name == "server")
+							o.Host = value;
+						else if (name == "port")
+							o.Port = Int32.Parse(value);
+						else if (name == "database")
+							o.Database = value;
+						else if (name == "username" || name == "userid" || name == "user")
+							o.User = value;
+						else if (name == "password")
+							o.Password = value;
+						else if (name == "sslmode")
+							tls = value;
+						else if (name == "rootcertificate")
+							o.Trusted = TlsCertificate.Public(File.ReadAllText(value));
+						else
+							throw new FormatError("not a setting of a PostgreSQL connection: " + name);
+					}
+				}
+				if (tls.Length > 0)
+					o.Tls = tls.ToLower() != "disable";
+				if (o.Database.Length == 0)
+					o.Database = o.User;
+				return o;
+			}
+	}
+
+	/// A message to the server: its kind, its length, what it says.
+	public final class PostgresMessage
+	{
+		MemoryStream body;
+
+		public:
+			new() { body = new MemoryStream(); }
+
+			Number(i32 value) : PostgresMessage
+			{
+				loop (i32 i = 0..4)
+					body.WriteByte((u8)(value >> (24 - 8 * i)));
+				return this;
+			}
+
+			Short(i32 value) : PostgresMessage
+			{
+				body.WriteByte((u8)(value >> 8));
+				body.WriteByte((u8)value);
+				return this;
+			}
+
+			Raw(u8[] bytes) : PostgresMessage
+			{
+				body.Write(bytes, 0, bytes.Length);
+				return this;
+			}
+
+			/// Text, ended by a zero.
+			Text(str value) : PostgresMessage
+			{
+				u8[] bytes = value.Units();
+				loop (u8 c in bytes)
+					if (c == 0)
+						throw new ArgumentError("PostgreSQL's text cannot hold a zero character");
+				Raw(bytes);
+				body.WriteByte(0);
+				return this;
+			}
+
+			/// Writes it (kind 0: the first message, which has none).
+			WriteTo(Stream to, u8 kind)
+			{
+				u8[] bytes = body.ToArray();
+				i32 length = bytes.Length + 4;
+				u8[] head = [kind, (u8)(length >> 24), (u8)(length >> 16), (u8)(length >> 8), (u8)length];
+				to.Write(head, kind == 0 ? 1 : 0, kind == 0 ? 4 : 5);
+				to.Write(bytes, 0, bytes.Length);
+			}
+	}
+
+	/// A message from the server, read in order.
+	public final class PostgresReply
+	{
+		u8[] data;
+		i32 at;
+
+		Need(i32 n)
+		{
+			if (n < 0 || n > data.Length - at)
+				throw new IOError("PostgreSQL: a message is cut short");
+		}
+
+		public:
+			u8 Kind;
+
+			new(u8 kind, u8[] data)
+			{
+				Kind = kind;
+				this.data = data;
+			}
+
+			i32 Left { get => data.Length - at; }
+
+			Byte() : u8
+			{
+				Need(1);
+				at++;
+				return data[at - 1];
+			}
+
+			Short() : i32
+			{
+				Need(2);
+				at += 2;
+				return (i32)data[at - 2] << 8 | (i32)data[at - 1];
+			}
+
+			Number() : i32
+			{
+				Need(4);
+				at += 4;
+				return (i32)data[at - 4] << 24 | (i32)data[at - 3] << 16 | (i32)data[at - 2] << 8 | (i32)data[at - 1];
+			}
+
+			Text() : str
+			{
+				i32 start = at;
+				loop (at < data.Length && data[at] != 0)
+					at++;
+				Need(1);
+				at++;
+				return new String<u8>(data, start, at - 1 - start);
+			}
+
+			Raw(i32 length) : str
+			{
+				Need(length);
+				at += length;
+				return new String<u8>(data, at - length, length);
+			}
+	}
+
+	/// A connection to a PostgreSQL server. One thread at a time (see ConnectionPool for a server's).
+	public final class PostgresConnection : Connection
+	{
+		Stream stream;
+		TcpClient client;
+		bool open;
+		u8 state; // I: idle, T: in a transaction, E: in one that failed
+		i64 changed;
+		i32 statements;
+		u8[] head;
+
+		new(TcpClient client, Stream stream)
+		{
+			this.client = client;
+			this.stream = stream;
+			head = new u8[5];
+			open = true;
+			state = 'I';
+		}
+
+		/// The error of an ErrorResponse.
+		static ErrorOf(PostgresReply reply) : PostgresError
+		{
+			str message = "";
+			str code = "";
+			str detail = "";
+			loop (reply.Left > 0)
+			{
+				u8 field = reply.Byte();
+				if (field == 0)
+					break;
+				str value = reply.Text();
+				if (field == 'M')
+					message = value;
+				else if (field == 'C')
+					code = value;
+				else if (field == 'D')
+					detail = value;
+			}
+			return new PostgresError(message, code, detail);
+		}
+
+		/// SCRAM-SHA-256 (RFC 5802, 7677): the password is proved both ways and never sent.
+		Scram(PostgresReply offer, PostgresOptions options)
+		{
+			bool offered = false;
+			loop (offer.Left > 1)
+				if (offer.Text() == "SCRAM-SHA-256")
+					offered = true;
+			if (!offered)
+				throw new DataError("the server asks for a way to enter this does not know", 1);
+			str nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(18));
+			str first = "n=,r=" + nonce;
+			u8[] hello = ("n,," + first).Units();
+			new PostgresMessage().Text("SCRAM-SHA-256").Number(hello.Length).Raw(hello).WriteTo(stream, 'p');
+			stream.Flush();
+
+			PostgresReply reply = Authentication(11);
+			str challenge = reply.Raw(reply.Left);
+			str whole = "";
+			u8[] salt = [];
+			i32 rounds = 0;
+			loop (str part in challenge.Split(','))
+			{
+				if (part.StartsWith("r="))
+					whole = part.Substring(2);
+				else if (part.StartsWith("s="))
+					salt = Convert.FromBase64String(part.Substring(2));
+				else if (part.StartsWith("i="))
+					rounds = Int32.Parse(part.Substring(2));
+			}
+			if (!whole.StartsWith(nonce) || whole.Length == nonce.Length || salt.Length == 0 || rounds < 1 || rounds > 10000000)
+				throw new DataError("the server's answer to SCRAM is not a good one", 1);
+			u8[] salted = CryptographicOperations.Pbkdf2(options.Password, salt, rounds, HashAlgorithmName.SHA256, 32);
+			u8[] clientKey = HMAC.HashSHA256(salted, "Client Key".Units());
+			u8[] stored = SHA256.HashData(clientKey);
+			str last = "c=biws,r=" + whole;
+			u8[] said = (first + "," + challenge + "," + last).Units();
+			u8[] signature = HMAC.HashSHA256(stored, said);
+			u8[] proof = new u8[32];
+			loop (i32 i = 0..32)
+				proof[i] = (u8)(clientKey[i] ^ signature[i]);
+			new PostgresMessage().Raw((last + ",p=" + Convert.ToBase64String(proof)).Units()).WriteTo(stream, 'p');
+			stream.Flush();
+
+			reply = Authentication(12);
+			str verdict = reply.Raw(reply.Left);
+			u8[] expected = HMAC.HashSHA256(HMAC.HashSHA256(salted, "Server Key".Units()), said);
+			if (!verdict.StartsWith("v=") || !CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(verdict.Substring(2)), expected))
+				throw new DataError("the server does not know the password: it is not the one it says", 1);
+		}
+
+		/// The next authentication message, which must be of that kind.
+		Authentication(i32 kind) : PostgresReply
+		{
+			PostgresReply reply = Next();
+			if (reply.Kind != 'R' || reply.Number() != kind)
+				throw new DataError("the server's answer to SCRAM is not the one expected", 1);
+			return reply;
+		}
+
+		Enter(PostgresOptions options, bool secret)
+		{
+			new PostgresMessage().Number(196608).Text("user").Text(options.User).Text("database").Text(options.Database)
+				.Text("client_encoding").Text("UTF8").Text("DateStyle").Text("ISO").Raw([0]).WriteTo(stream, 0);
+			stream.Flush();
+			bool proved = false;
+			loop (true)
+			{
+				PostgresReply reply = Next();
+				if (reply.Kind == 'Z')
+					return;
+				if (reply.Kind != 'R')
+					continue; // the server's settings, its key to cancel
+				i32 kind = reply.Number();
+				if (kind == 0)
+				{
+					// A server that asks for nothing is let pass: it is how a local one is often set.
+					continue;
+				}
+				if (kind == 10 && !proved)
+				{
+					Scram(reply, options);
+					proved = true;
+				}
+				else if (kind == 3)
+				{
+					if (!secret)
+						throw new DataError("the server asks for the password in the clear, over a connection without TLS", 1);
+					new PostgresMessage().Text(options.Password).WriteTo(stream, 'p');
+					stream.Flush();
+				}
+				else if (kind == 5)
+					throw new DataError("the server asks for the password with MD5: set password_encryption to scram-sha-256 there and the password again", 1);
+				else
+					throw new DataError("the server asks for a way to enter this does not know (" + kind + ")", 1);
+			}
+		}
+
+		Broken()
+		{
+			if (!open)
+				return;
+			open = false;
+			try
+			{
+				stream.Close();
+			}
+			catch (IOError e)
+			{
+				// It is closed either way.
+			}
+		}
+
+		public:
+			/// Opens a connection from an address (PostgresOptions.Parse).
+			static Open(str address) : PostgresConnection => Open(PostgresOptions.Parse(address));
+
+			static Open(PostgresOptions options) : PostgresConnection
+			{
+				TcpClient client = TcpClient.Connect(options.Host, options.Port);
+				Stream stream = client.Stream;
+				bool ready = false;
+				try
+				{
+					client.ReceiveTimeout = options.Timeout;
+					client.SendTimeout = options.Timeout;
+					bool tls = options.Tls ?? !PostgresOptions.Local(options.Host);
+					if (tls)
+					{
+						new PostgresMessage().Number(80877103).WriteTo(stream, 0);
+						stream.Flush();
+						u8[] answer = new u8[1];
+						stream.ReadExactly(answer, 0, 1);
+						if (answer[0] != 'S')
+							throw new DataError("the server has no TLS (sslmode=disable connects without it)", 1);
+						stream = TlsStream.Client(client.Stream, options.Host, options.Trusted);
+					}
+					PostgresConnection connection = new PostgresConnection(client, stream);
+					connection.Enter(options, tls || PostgresOptions.Local(options.Host));
+					ready = true;
+					return connection;
+				}
+				finally
+				{
+					if (!ready)
+						stream.Close();
+				}
+			}
+
+			/// The next message; an error of the server is thrown after the messages that follow it are read.
+			Next() : PostgresReply
+			{
+				loop (true)
+				{
+					stream.ReadExactly(head, 0, 5);
+					i32 length = ((i32)head[1] << 24 | (i32)head[2] << 16 | (i32)head[3] << 8 | (i32)head[4]) - 4;
+					if (length < 0 || length > 1073741824)
+						throw new IOError("PostgreSQL: not a message of its protocol");
+					u8 kind = head[0];
+					// The room grows with what arrives: a length alone, from who may not be a server, takes no memory.
+					u8[] data = new u8[length < 1048576 ? length : 1048576];
+					i32 had = 0;
+					loop (true)
+					{
+						stream.ReadExactly(data, had, data.Length - had);
+						had = data.Length;
+						if (had == length)
+							break;
+						u8[] larger = new u8[length - had < had ? length : had * 2];
+						Array.Copy(data, 0, larger, 0, had);
+						data = larger;
+					}
+					PostgresReply reply = new PostgresReply(kind, data);
+					if (kind == 'N' || kind == 'S' || kind == 'A')
+						continue; // notices, settings that change, notifications
+					if (kind == 'Z')
+						state = data.Length > 0 ? data[0] : 'I';
+					if (kind == 'E')
+						throw ErrorOf(reply);
+					return reply;
+				}
+			}
+
+			/// Sends what `write` writes and gives each answer to `read`, up to the server being ready again.
+			Talk(func<Stream> write, func<PostgresReply> read)
+			{
+				if (!open)
+					throw new InvalidOperationError("the connection is closed");
+				PostgresError? error = null;
+				bool whole = false;
+				bool sent = false;
+				try
+				{
+					MemoryStream messages = new MemoryStream();
+					write(messages);
+					u8[] bytes = messages.ToArray();
+					sent = true;
+					stream.Write(bytes, 0, bytes.Length);
+					stream.Flush();
+					loop (true)
+					{
+						try
+						{
+							PostgresReply reply = Next();
+							if (reply.Kind == 'Z')
+								break;
+							if (error == null)
+								read(reply);
+						}
+						catch (PostgresError e)
+						{
+							// The first is the one that matters; a fatal one ends the connection by itself.
+							if (error == null)
+								error = e;
+						}
+					}
+					whole = true;
+				}
+				catch (ArgumentError e)
+				{
+					// A value that cannot be sent: nothing went. Thrown later, it leaves answers unread.
+					whole = !sent;
+					throw e;
+				}
+				catch (IOError e)
+				{
+					if (error is PostgresError said)
+					{
+						Broken();
+						throw said;
+					}
+					throw e;
+				}
+				finally
+				{
+					// Half a conversation is no use to the next one.
+					if (!whole)
+						Broken();
+				}
+				if (error is PostgresError thrown)
+					throw thrown;
+			}
+
+			/// How many rows a command's tag says (`UPDATE 3`, `INSERT 0 1`).
+			Count(str tag)
+			{
+				i32 space = tag.LastIndexOf(' ');
+				changed = space < 0 ? 0 : Int64.TryParse(tag.Substring(space + 1)) ?? 0;
+			}
+
+			i64 Changed { get => changed; }
+
+			/// The answer to a COPY … FROM STDIN, whose rows nobody here sends: the server ends it with an error, instead of
+			/// waiting for them for ever.
+			RefuseCopy(bool prepared)
+			{
+				new PostgresMessage().Text("COPY FROM STDIN is not supported here").WriteTo(stream, 'f');
+				// The Sync sent with the statement was taken as part of the rows.
+				if (prepared)
+					new PostgresMessage().WriteTo(stream, 'S');
+				stream.Flush();
+			}
+
+			override Execute(str sql) : i64
+			{
+				changed = 0;
+				str last = "";
+				Talk(to => new PostgresMessage().Text(sql).WriteTo(to, 'Q'), reply =>
+				{
+					if (reply.Kind == 'C')
+					{
+						last = reply.Text();
+						Count(last);
+					}
+					else if (reply.Kind == 'G')
+						RefuseCopy(false);
+				});
+				// A COMMIT after a statement that failed undoes everything, and the server says so only in its tag.
+				if (last == "ROLLBACK")
+				{
+					str asked = sql.Trim().ToUpper();
+					if (asked.StartsWith("COMMIT") || asked.StartsWith("END"))
+						throw new DataError("the transaction was undone, not kept: a statement in it had failed", 1);
+				}
+				return changed;
+			}
+
+			/// `sql` prepared. Its parameters are written as for any other database (`?`, `?2`, `:name`, `@name`), or `$1`.
+			override Prepare(str sql) : Command
+			{
+				statements++;
+				return new PostgresCommand(this, "s" + statements, sql);
+			}
+
+			/// The last value a sequence gave on this connection (the key of the row just added). `INSERT … RETURNING id` says
+			/// it in one step.
+			override LastInsertId() : i64 => QueryI64("SELECT lastval()", 0);
+
+			override IsOpen() : bool => open;
+			override IsClean() : bool => open && state == 'I';
+
+			override Close()
+			{
+				if (!open)
+					return;
+				try
+				{
+					new PostgresMessage().WriteTo(stream, 'X');
+					stream.Flush();
+				}
+				catch (IOError e)
+				{
+					// It left first.
+				}
+				Broken();
+			}
+	}
+
+	/// A statement of a PostgreSQL connection. Its rows are read whole when it runs.
+	public final class PostgresCommand : Command
+	{
+		PostgresConnection connection;
+		str statement;
+		bool open;
+		List<str> names; // of the parameters, in order ("" for one by position)
+		List<str?> values;
+		List<str> columns;
+		List<i32> types;
+		List<str?[]> rows;
+		i32 row; // -1: not run
+		i64 changed;
+		i32 count;
+
+		static NameUnit(u8 c) : bool => Char.IsAsciiLetter(c) || Char.IsDigit(c) || c == '_';
+
+		/// The number of a parameter by its name, a new one the first time.
+		Numbered(str name) : i32
+		{
+			loop (i32 i = 0..names.Count)
+				if (names[i] == name)
+					return i + 1;
+			names.Add(name);
+			return names.Count;
+		}
+
+		/// The SQL with its parameters as the server writes them (`$1`), texts, quoted names and comments left alone.
+		Translate(str sql) : str
+		{
+			StringBuilder result = new StringBuilder();
+			i32 i = 0;
+			loop (i < sql.Length)
+			{
+				u8 c = sql[i];
+				i32 start = i;
+				if (c == '\'' || c == '"')
+				{
+					// E'…' has escapes with a backslash; a doubled quote goes on as another text.
+					bool escapes = c == '\'' && i > 0 && (sql[i - 1] == 'E' || sql[i - 1] == 'e') && (i < 2 || !NameUnit(sql[i - 2]));
+					i++;
+					loop (i < sql.Length && sql[i] != c)
+						i += escapes && sql[i] == '\\' ? 2 : 1;
+					i++;
+				}
+				else if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+				{
+					loop (i < sql.Length && sql[i] != '\n')
+						i++;
+				}
+				else if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+				{
+					i32 depth = 0;
+					loop (i < sql.Length)
+					{
+						if (sql[i] == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+						{
+							depth++;
+							i += 2;
+						}
+						else if (sql[i] == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
+						{
+							depth--;
+							i += 2;
+							if (depth == 0)
+								break;
+						}
+						else
+							i++;
+					}
+				}
+				else if (NameUnit(c) || c >= 128)
+				{
+					loop (i < sql.Length && (NameUnit(sql[i]) || sql[i] >= 128 || sql[i] == '$'))
+						i++;
+				}
+				else if (c == ':' && i + 1 < sql.Length && (sql[i + 1] == ':' || sql[i + 1] == '='))
+					i += 2;
+				else if ((c == ':' || c == '@' || c == '$') && i + 1 < sql.Length && NameUnit(sql[i + 1]))
+				{
+					i++;
+					loop (i < sql.Length && NameUnit(sql[i]))
+						i++;
+					str name = sql.Substring(start, i - start);
+					if (c == '$' && i < sql.Length && sql[i] == '$')
+					{
+						// $tag$ … $tag$: a text.
+						i32 end = sql.IndexOf(name + "$", i + 1);
+						i = end < 0 ? sql.Length : end + name.Length + 1;
+					}
+					else if (c == '$' && Char.IsDigit(name[1]))
+					{
+						i32 position = Int32.TryParse(name.Substring(1)) ?? 0;
+						if (position < 1 || position > 65535)
+							throw new ArgumentError("a parameter's number is from 1 to 65535");
+						loop (names.Count < position)
+							names.Add("");
+					}
+					else if (c == ':' && Char.IsDigit(sql[start + 1]))
+					{
+						// a[1:2]: a part of an array.
+					}
+					else
+					{
+						result.Append("$").Append((i64)Numbered(name));
+						continue;
+					}
+				}
+				else if (c == '$' && i + 1 < sql.Length && sql[i + 1] == '$')
+				{
+					i32 end = sql.IndexOf("$$", i + 2);
+					i = end < 0 ? sql.Length : end + 2;
+				}
+				else if (c == '?')
+				{
+					i++;
+					if (i < sql.Length && sql[i] == '?')
+					{
+						// `??`: the server's own `?` operator.
+						result.Append("?");
+						i++;
+						continue;
+					}
+					i32 digits = i;
+					loop (i < sql.Length && Char.IsDigit(sql[i]))
+						i++;
+					i32 position = i > digits ? Int32.Parse(sql.Substring(digits, i - digits)) : names.Count + 1; // after every one so far, named or not
+					if (position < 1 || position > 65535)
+						throw new ArgumentError("a parameter's number is from 1 to 65535");
+					loop (names.Count < position)
+						names.Add("");
+					result.Append("$").Append((i64)position);
+					continue;
+				}
+				else
+					i++;
+				result.Append(sql.Substring(start, (i < sql.Length ? i : sql.Length) - start));
+			}
+			return result.ToString();
+		}
+
+		Live()
+		{
+			if (!open)
+				throw new InvalidOperationError("the command is closed");
+		}
+
+		Set(i32 index, str? value)
+		{
+			Live();
+			if (index < 1 || index > values.Count)
+				throw new ArgumentOutOfRangeError("the statement has no parameter " + index);
+			values[index - 1] = value;
+		}
+
+		Execute()
+		{
+			Live();
+			rows.Clear();
+			row = -1;
+			count = 0;
+			connection.Talk(to =>
+			{
+				PostgresMessage bind = new PostgresMessage().Text("").Text(statement).Short(0).Short(values.Count);
+				loop (str? value in values)
+				{
+					if (value is str text)
+					{
+						u8[] bytes = text.Units();
+						loop (u8 c in bytes)
+							if (c == 0)
+								throw new ArgumentError("PostgreSQL's text cannot hold a zero character");
+						bind.Number(bytes.Length).Raw(bytes);
+					}
+					else
+						bind.Number(-1);
+				}
+				bind.Short(0).WriteTo(to, 'B');
+				new PostgresMessage().Text("").Number(0).WriteTo(to, 'E');
+				new PostgresMessage().WriteTo(to, 'S');
+			}, reply =>
+			{
+				if (reply.Kind == 'D')
+				{
+					i32 n = reply.Short();
+					str?[] read = new str?[n];
+					loop (i32 i = 0..n)
+					{
+						i32 length = reply.Number();
+						if (length >= 0)
+							read[i] = reply.Raw(length);
+					}
+					rows.Add(read);
+				}
+				else if (reply.Kind == 'C')
+					connection.Count(reply.Text());
+				else if (reply.Kind == 'G')
+					connection.RefuseCopy(true);
+			});
+			count = rows.Count;
+			changed = connection.Changed;
+		}
+
+		Value(i32 column) : str?
+		{
+			Live();
+			if (row < 0 || row >= count)
+				throw new InvalidOperationError("there is no current row (Step)");
+			if (column < 0 || column >= columns.Count)
+				throw new ArgumentOutOfRangeError("the row has no column " + column);
+			return rows[row][column];
+		}
+
+		/// Bytes as a server with `bytea_output = escape` writes them: `\\` a backslash, `\ooo` a byte in octal, the rest itself.
+		static Unescaped(str text) : u8[]
+		{
+			u8[] bytes = new u8[text.Length];
+			i32 n = 0;
+			i32 i = 0;
+			loop (i < text.Length)
+			{
+				u8 c = text[i];
+				if (c != '\\')
+					i++;
+				else if (i + 1 < text.Length && text[i + 1] == '\\')
+					i += 2;
+				else if (i + 3 < text.Length)
+				{
+					c = (u8)((text[i + 1] - '0') << 6 | (text[i + 2] - '0') << 3 | (text[i + 3] - '0'));
+					i += 4;
+				}
+				else
+					throw new FormatError("not bytes as PostgreSQL writes them");
+				bytes[n] = c;
+				n++;
+			}
+			u8[] whole = new u8[n];
+			Array.Copy(bytes, 0, whole, 0, n);
+			return whole;
+		}
+
+		static HexDigit(u8 c) : i32 => c <= '9' ? c - '0' : (c | 32) - 'a' + 10;
+
+		public:
+			new(PostgresConnection connection, str statement, str sql)
+			{
+				this.connection = connection;
+				this.statement = statement;
+				names = new List<str>();
+				values = new List<str?>();
+				columns = new List<str>();
+				types = new List<i32>();
+				rows = new List<str?[]>();
+				row = -1;
+				str translated = Translate(sql);
+				connection.Talk(to =>
+				{
+					new PostgresMessage().Text(statement).Text(translated).Short(0).WriteTo(to, 'P');
+					new PostgresMessage().Raw(['S']).Text(statement).WriteTo(to, 'D');
+					new PostgresMessage().WriteTo(to, 'S');
+				}, reply =>
+				{
+					if (reply.Kind == 't')
+					{
+						i32 n = reply.Short();
+						loop (i32 i = 0..n)
+							values.Add(null);
+					}
+					else if (reply.Kind == 'T')
+					{
+						i32 n = reply.Short();
+						loop (i32 i = 0..n)
+						{
+							columns.Add(reply.Text());
+							reply.Number();
+							reply.Short();
+							types.Add(reply.Number());
+							reply.Short();
+							reply.Number();
+							reply.Short();
+						}
+					}
+				});
+				open = true;
+			}
+
+			override Bind(i32 index, i64 value) { Set(index, value.ToString()); }
+			override Bind(i32 index, f64 value) { Set(index, Float64.IsNaN(value) ? "NaN" : value > 1.7976931348623157e308 ? "Infinity" : value < -1.7976931348623157e308 ? "-Infinity" : value.ToString()); }
+			override Bind(i32 index, str value) { Set(index, value); }
+			override Bind(i32 index, u8[] value) { Set(index, "\\x" + Convert.ToHexStringLower(value)); }
+			override BindNull(i32 index) { Set(index, null); }
+
+			override ParameterIndex(str name) : i32
+			{
+				loop (i32 i = 0..names.Count)
+					if (names[i] == name)
+						return i + 1;
+				return 0;
+			}
+
+			override ParameterCount() : i32 => values.Count;
+
+			override ClearBindings()
+			{
+				loop (i32 i = 0..values.Count)
+					values[i] = null;
+			}
+
+			override Step() : bool
+			{
+				if (row < 0)
+					Execute();
+				if (row < count)
+					row++;
+				return row < count;
+			}
+
+			override Reset()
+			{
+				Live();
+				rows.Clear();
+				row = -1;
+				count = 0;
+			}
+
+			/// After a Step, what is left of that same run: the statement is not run again.
+			override Run() : i64
+			{
+				if (row < 0)
+					Execute();
+				Reset();
+				return changed;
+			}
+
+			override ColumnCount() : i32 => columns.Count;
+			override ColumnName(i32 column) : str => columns[column];
+
+			override ColumnType(i32 column) : ColumnType
+			{
+				if (Value(column) == null)
+					return ColumnType.Null;
+				i32 type = types[column];
+				if (type == 16 || type == 20 || type == 21 || type == 23 || type == 26)
+					return ColumnType.Integer;
+				if (type == 700 || type == 701 || type == 1700)
+					return ColumnType.Real;
+				return type == 17 ? ColumnType.Blob : ColumnType.Text;
+			}
+
+			/// A whole number; true is 1 and false 0; a fraction loses its decimals.
+			override GetI64(i32 column) : i64
+			{
+				if (Value(column) is not str text)
+					return 0;
+				if (types[column] == 16)
+					return text == "t" ? 1 : 0;
+				if (Int64.TryParse(text) is i64 number)
+					return number;
+				return Float64.TryParse(text) is f64 real ? (i64)real : 0;
+			}
+
+			override GetF64(i32 column) : f64
+			{
+				if (Value(column) is not str text)
+					return 0.0;
+				if (types[column] == 16)
+					return text == "t" ? 1.0 : 0.0;
+				if (text == "Infinity" || text == "-Infinity")
+				{
+					f64 zero = 0.0;
+					return (text[0] == '-' ? -1.0 : 1.0) / zero;
+				}
+				if (text == "NaN")
+				{
+					f64 zero = 0.0;
+					return zero / zero;
+				}
+				return Float64.TryParse(text) ?? 0.0;
+			}
+
+			/// As the server writes it (true is `t`, a date `2026-12-15 10:30:00+00`).
+			override GetText(i32 column) : str => Value(column) ?? "";
+
+			override GetBytes(i32 column) : u8[]
+			{
+				if (Value(column) is not str text)
+					return new u8[0];
+				if (types[column] != 17)
+					return text.Units();
+				if (!text.StartsWith("\\x"))
+					return Unescaped(text);
+				u8[] bytes = new u8[(text.Length - 2) / 2];
+				loop (i32 i = 0..bytes.Length)
+					bytes[i] = (u8)(HexDigit(text[2 + i * 2]) << 4 | HexDigit(text[3 + i * 2]));
+				return bytes;
+			}
+
+			/// Frees the statement in the server too: a connection that lives long has to close its commands.
+			override Close()
+			{
+				if (!open)
+					return;
+				open = false;
+				rows.Clear();
+				if (!connection.IsOpen())
+					return;
+				connection.Talk(to =>
+				{
+					new PostgresMessage().Raw(['S']).Text(statement).WriteTo(to, 'C');
+					new PostgresMessage().WriteTo(to, 'S');
+				}, reply => { });
+			}
+	}
+}

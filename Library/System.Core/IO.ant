@@ -22,6 +22,7 @@ into namespace System.IO
 		extern("file.kind") KindOf(u16[] path) : i64;
 		extern("file.delete") DeleteAt(u16[] path) : i64;
 		extern("file.time") TimeOf(u16[] path) : i64;
+		extern("file.more") More(i64 what, u16[] path, u16[] to) : i64;
 
 		public:
 			Exists(str path) : bool => KindOf(Unicode.ToUtf16(path)) == 1;
@@ -68,6 +69,37 @@ into namespace System.IO
 					throw new IOError("cannot delete " + path);
 			}
 
+			/// Gives the file (or folder) another name, in this folder or another. When `to` is there already: an IOError,
+			/// or with `overwrite` the file takes its place at once (whoever opens `to` finds the old one or the new one).
+			Move(str path, str to) { Move(path, to, false); }
+
+			Move(str path, str to, bool overwrite)
+			{
+				if (More(overwrite ? 2 : 1, Unicode.ToUtf16(path), Unicode.ToUtf16(to)) != 0)
+					throw new IOError("cannot move " + path + " to " + to);
+			}
+
+			/// Copies the file to `to` (an IOError when that is there, unless `overwrite`).
+			Copy(str path, str to) { Copy(path, to, false); }
+
+			Copy(str path, str to, bool overwrite)
+			{
+				if (More(overwrite ? 4 : 3, Unicode.ToUtf16(path), Unicode.ToUtf16(to)) != 0)
+					throw new IOError("cannot copy " + path + " to " + to);
+			}
+
+			/// How many bytes the file has.
+			GetLength(str path) : i64
+			{
+				i64 size = More(6, Unicode.ToUtf16(path), Unicode.ToUtf16(""));
+				if (size < 0)
+					throw new IOError("no file " + path);
+				return size;
+			}
+
+			/// Whether the file or folder is a link to another place.
+			IsLink(str path) : bool => More(5, Unicode.ToUtf16(path), Unicode.ToUtf16("")) == 1;
+
 			/// When the file was last written, in milliseconds since 1970 (UTC).
 			GetLastWriteTime(str path) : i64
 			{
@@ -86,6 +118,21 @@ into namespace System.IO
 		extern("dir.unit") EntryUnit(i64 index, i64 at) : i64;
 		extern("file.kind") KindOf(u16[] path) : i64;
 		extern("file.delete") DeleteAt(u16[] path) : i64;
+
+		/// An entry of a folder. Its name is taken as it is: on a system where `c:x` names a file, it is in the folder all the same.
+		static Under(str folder, str name) : str => folder.Length == 0 || Separates(folder[folder.Length - 1]) ? folder + name : folder + "/" + name;
+
+		/// Whether the system takes it as the end of a folder's name (`\` is a letter like any other outside Windows).
+		static Separates(u8 c) : bool => c == '/' || c == '\\' && OperatingSystem.IsWindows();
+
+		/// The folder without what separates it from its entries: `link/` is what the link leads to, `link` the link.
+		static Itself(str path) : str
+		{
+			i32 end = path.Length;
+			loop (end > 1 && Separates(path[end - 1]) && !(path[end - 2] == ':' && OperatingSystem.IsWindows()))
+				end--;
+			return end == path.Length ? path : path.Substring(0, end);
+		}
 
 		public:
 			Exists(str path) : bool => KindOf(Unicode.ToUtf16(path)) == 2;
@@ -120,11 +167,66 @@ into namespace System.IO
 				List<str> files = new List<str>();
 				loop (str name in GetEntries(path))
 				{
-					str full = Path.Combine(path, name);
+					str full = Under(path, name);
 					if (KindOf(Unicode.ToUtf16(full)) == 1)
 						files.Add(full);
 				}
 				return files;
+			}
+
+			/// The full paths of the folders in the folder.
+			GetDirectories(str path) : List<str>
+			{
+				List<str> folders = new List<str>();
+				loop (str name in GetEntries(path))
+				{
+					str full = Under(path, name);
+					if (KindOf(Unicode.ToUtf16(full)) == 2)
+						folders.Add(full);
+				}
+				return folders;
+			}
+
+			/// The full paths of the files in the folder and in those under it (links to folders are not followed).
+			GetAllFiles(str path) : List<str>
+			{
+				List<str> files = new List<str>();
+				List<str> pending = new List<str>();
+				pending.Add(path);
+				loop (i32 next = 0; next < pending.Count; next++)
+				{
+					loop (str name in GetEntries(pending[next]))
+					{
+						str full = Under(pending[next], name);
+						i64 kind = KindOf(Unicode.ToUtf16(full));
+						if (kind == 1)
+							files.Add(full);
+						else if (kind == 2 && !File.IsLink(full))
+							pending.Add(full);
+					}
+				}
+				return files;
+			}
+
+			/// Gives the folder another name or place.
+			Move(str path, str to) { File.Move(path, to); }
+
+			/// Takes out the folder, and with `recursive` all it holds first. A link is taken out, not what it leads to.
+			Delete(str folder, bool recursive)
+			{
+				str path = Itself(folder);
+				if (recursive && !File.IsLink(path))
+				{
+					loop (str name in GetEntries(path))
+					{
+						str full = Under(path, name);
+						if (KindOf(Unicode.ToUtf16(full)) == 2 && !File.IsLink(full))
+							Delete(full, true);
+						else if (DeleteAt(Unicode.ToUtf16(full)) != 0)
+							throw new IOError("cannot delete " + full);
+					}
+				}
+				Delete(path);
 			}
 
 			/// Takes out an empty folder.
@@ -138,7 +240,7 @@ into namespace System.IO
 	/// Paths as text: '/' and '\' both separate folders.
 	public static class Path
 	{
-		static IsSeparator(u8 c) : bool => c == '/' || c == '\\';
+		internal static IsSeparator(u8 c) : bool => c == '/' || c == '\\';
 
 		/// Where the file name starts.
 		static NameStart(str path) : i32
@@ -195,6 +297,27 @@ into namespace System.IO
 				if (extension.Length == 0)
 					return stem;
 				return extension[0] == '.' ? stem + extension : stem + "." + extension;
+			}
+
+			/// The path from the root: a relative one starts at Environment.CurrentDirectory; `.` and `..` are gone.
+			GetFullPath(str path) : str
+			{
+				if (path.Length == 0)
+					throw new ArgumentError("an empty path");
+				if (Environment.Place(8, path) is not str full)
+					throw new IOError("not a path: " + path);
+				return full;
+			}
+
+			/// Where temporary files go.
+			GetTempPath() : str
+			{
+				loop (str name in ["TMPDIR", "TEMP", "TMP"])
+				{
+					if (Environment.GetEnvironmentVariable(name) is str folder && folder.Length > 0)
+						return folder;
+				}
+				return "/tmp";
 			}
 
 			HasExtension(str path) : bool => GetExtension(path).Length > 0;

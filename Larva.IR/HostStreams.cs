@@ -39,11 +39,268 @@ namespace Larva.IR
 
         private readonly Dictionary<long, System.Diagnostics.Process> processes = [];
 
+        /// <summary>A started program's other pipes (their handles, -1 when it has none) and whether closing it kills its tree.</summary>
+        private readonly Dictionary<long, (long Input, long Error, bool Tree)> processPipes = [];
+
+        /// <summary>The jobs that hold programs with a memory limit or killed with their tree (Windows), by handle.</summary>
+        private readonly Dictionary<long, HostJob> jobs = [];
+
+        /// <summary>The handles of programs' pipes other than their standard output (reads and writes wait on the program).</summary>
+        private readonly HashSet<long> pipes = [];
+
         /// <summary>Whether a handle's reads wait on something outside (a connection, a listener, a program's output).</summary>
         public bool IsSocket(long handle)
         {
             lock (sync)
-                return Lookup(handle, out var stream) ? stream is System.Net.Sockets.NetworkStream || processes.ContainsKey(handle) : listeners.ContainsKey(handle);
+                return Lookup(handle, out var stream) ? stream is System.Net.Sockets.NetworkStream || processes.ContainsKey(handle) || pipes.Contains(handle) : listeners.ContainsKey(handle);
+        }
+
+        /// <summary>
+        /// Starts a program (see <c>proc.spawn</c>): in <paramref name="directory"/> ("" this one's), with
+        /// <paramref name="environment"/> changed by lines <c>NAME=value</c> (<c>NAME=</c> removes it); flags 1 a pipe to its
+        /// standard input, 2 one from its standard error, 4 its standard error into its standard output, 8 its whole tree is
+        /// killed when it is closed. <paramref name="memory"/> (&gt; 0): the most it may commit, in bytes (Windows; elsewhere
+        /// the shell that runs it is given the limit). Its handle, or -1.
+        /// </summary>
+        public long Spawn(string command, string arguments, string directory, string environment, long flags, long memory)
+        {
+            try
+            {
+                bool input = (flags & 1) != 0, merge = (flags & 4) != 0, error = (flags & 2) != 0 && !merge;
+                var info = CommandLine(command, arguments, memory);
+                info.RedirectStandardError = error || merge;
+                info.RedirectStandardInput = input;
+                if (directory.Length > 0)
+                    info.WorkingDirectory = directory;
+                foreach (string line in environment.Split('\n'))
+                {
+                    int equals = line.IndexOf('=');
+                    if (equals <= 0)
+                        continue;
+                    string name = line[..equals], value = line[(equals + 1)..];
+                    if (value.Length == 0)
+                        info.Environment.Remove(name);
+                    else
+                        info.Environment[name] = value;
+                }
+                var process = System.Diagnostics.Process.Start(info);
+                if (process is null)
+                    return -1;
+                HostJob? job = null;
+                if (OperatingSystem.IsWindows() && ((flags & 8) != 0 || memory > 0))
+                {
+                    job = HostJob.Holding(process, memory, (flags & 8) != 0);
+                    if (job is null && !process.HasExited)
+                    {
+                        // It cannot be held to what was asked: it does not run without it.
+                        process.Kill(entireProcessTree: true);
+                        process.Dispose();
+                        return -1;
+                    }
+                }
+                Stream output = process.StandardOutput.BaseStream;
+                if (merge)
+                {
+                    // Both into one pipe: the error's bytes copied into a stream the output's reader also gets.
+                    var joined = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In);
+                    var writer = new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.Out, joined.ClientSafePipeHandle);
+                    var gate = new object();
+                    int open = 2;
+                    void Pump(Stream from)
+                    {
+                        var buffer = new byte[4096];
+                        try
+                        {
+                            int n;
+                            while ((n = from.Read(buffer)) > 0)
+                                lock (gate)
+                                    writer.Write(buffer, 0, n);
+                        }
+                        catch (IOException) { }
+                        lock (gate)
+                        {
+                            if (--open == 0)
+                                writer.Dispose();
+                        }
+                    }
+                    var outputStream = process.StandardOutput.BaseStream;
+                    var errorStream = process.StandardError.BaseStream;
+                    new Thread(() => Pump(outputStream)) { IsBackground = true }.Start();
+                    new Thread(() => Pump(errorStream)) { IsBackground = true }.Start();
+                    output = joined;
+                }
+                lock (sync)
+                {
+                    long handle = next++;
+                    processes[handle] = process;
+                    files[handle] = output;
+                    long inputHandle = -1, errorHandle = -1;
+                    if (input)
+                    {
+                        inputHandle = next++;
+                        files[inputHandle] = process.StandardInput.BaseStream;
+                        pipes.Add(inputHandle);
+                    }
+                    if (error)
+                    {
+                        errorHandle = next++;
+                        files[errorHandle] = process.StandardError.BaseStream;
+                        pipes.Add(errorHandle);
+                    }
+                    processPipes[handle] = (inputHandle, errorHandle, (flags & 8) != 0);
+                    if (job is not null)
+                        jobs[handle] = job;
+                    return handle;
+                }
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or ArgumentException)
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>The command line as the native runtime runs it: as it is on Windows, through <c>/bin/sh -c</c> elsewhere.</summary>
+        private static System.Diagnostics.ProcessStartInfo CommandLine(string command, string arguments, long memory)
+        {
+            var info = OperatingSystem.IsWindows() ? new System.Diagnostics.ProcessStartInfo(command, arguments) : new System.Diagnostics.ProcessStartInfo("/bin/sh");
+            if (!OperatingSystem.IsWindows())
+            {
+                string line = arguments.Length > 0 ? command + " " + arguments : command;
+                info.ArgumentList.Add("-c");
+                info.ArgumentList.Add(memory > 0 ? $"ulimit -v {Math.Max(1, memory / 1024)} || exit 127\n{line}" : line);
+            }
+            info.UseShellExecute = false;
+            info.RedirectStandardOutput = true;
+            return info;
+        }
+
+        /// <summary>A started program's pipe: 0 its standard input, 1 its output (the handle), 2 its error; -1 when it has none.</summary>
+        public long Pipe(long handle, long which)
+        {
+            lock (sync)
+            {
+                if (!processPipes.TryGetValue(handle, out var pipesOf))
+                    return -1;
+                return which switch { 0 => pipesOf.Input, 1 => handle, 2 => pipesOf.Error, _ => -1 };
+            }
+        }
+
+        /// <summary>Waits up to <paramref name="milliseconds"/> (&lt; 0: as long as it takes): the exit code, or -2 while it runs.</summary>
+        public long Poll(long handle, long milliseconds)
+        {
+            System.Diagnostics.Process? process;
+            lock (sync)
+            {
+                if (!processes.TryGetValue(handle, out process))
+                    return -1;
+            }
+            try
+            {
+                if (milliseconds < 0)
+                    process.WaitForExit();
+                else if (!process.WaitForExit((int)Math.Min(milliseconds, int.MaxValue)))
+                    return -2;
+                return process.ExitCode;
+            }
+            catch (InvalidOperationException)
+            {
+                return -1; // closed meanwhile by another thread
+            }
+        }
+
+        /// <summary>Ends a started program (its tree when it was started so): 0, or -1.</summary>
+        public long Kill(long handle)
+        {
+            System.Diagnostics.Process? process;
+            HostJob? job;
+            bool tree;
+            lock (sync)
+            {
+                if (!processes.TryGetValue(handle, out process))
+                    return -1;
+                tree = processPipes.TryGetValue(handle, out var pipesOf) && pipesOf.Tree;
+                jobs.TryGetValue(handle, out job);
+            }
+            try
+            {
+                // The job holds what it started even once it has ended itself.
+                if (job is not null && tree)
+                    return job.Kill() ? 0 : -1;
+                process.Kill(tree);
+                return 0;
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>A listener on <paramref name="host"/> (a numeric address; "" any IPv4 address, "::" any address) at <paramref name="port"/>: its handle, or -1.</summary>
+        public long ListenAt(string host, long port)
+        {
+            try
+            {
+                var address = host.Length == 0 ? System.Net.IPAddress.Any : System.Net.IPAddress.Parse(host);
+                var listener = new System.Net.Sockets.TcpListener(address, (int)port);
+                if (address.Equals(System.Net.IPAddress.IPv6Any))
+                    listener.Server.DualMode = true;
+                listener.Start(128);
+                lock (sync)
+                {
+                    listeners[next] = listener;
+                    return next++;
+                }
+            }
+            catch (Exception e) when (e is System.Net.Sockets.SocketException or ArgumentException or FormatException)
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>A connection's setting (see <c>net.option</c>): 1 receive timeout, 2 send timeout (ms), 3 shutdown. 0, or -1.</summary>
+        public long Option(long handle, long option, long value)
+        {
+            if (!Lookup(handle, out var stream) || stream is not System.Net.Sockets.NetworkStream network)
+                return -1;
+            try
+            {
+                switch (option)
+                {
+                    case 1:
+                        network.Socket.ReceiveTimeout = (int)Math.Clamp(value, 0, int.MaxValue);
+                        return 0;
+                    case 2:
+                        network.Socket.SendTimeout = (int)Math.Clamp(value, 0, int.MaxValue);
+                        return 0;
+                    case 3:
+                        network.Socket.Shutdown(value == 0 ? System.Net.Sockets.SocketShutdown.Receive : value == 1 ? System.Net.Sockets.SocketShutdown.Send : System.Net.Sockets.SocketShutdown.Both);
+                        return 0;
+                    default:
+                        return -1;
+                }
+            }
+            catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException)
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>The address of a connection's other end as text (an IPv4 client of a dual-stack listener as IPv4), or null.</summary>
+        public string? Peer(long handle)
+        {
+            if (!Lookup(handle, out var stream) || stream is not System.Net.Sockets.NetworkStream network)
+                return null;
+            try
+            {
+                if (network.Socket.RemoteEndPoint is not System.Net.IPEndPoint end)
+                    return null;
+                var address = end.Address.IsIPv4MappedToIPv6 ? end.Address.MapToIPv4() : end.Address;
+                return address.ToString();
+            }
+            catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException)
+            {
+                return null;
+            }
         }
 
         /// <summary>Starts a program with its standard output captured: the handle to read it from, or -1.</summary>
@@ -51,6 +308,7 @@ namespace Larva.IR
         {
             try
             {
+                // The program itself, no shell: its name may have spaces.
                 var info = new System.Diagnostics.ProcessStartInfo(command, arguments) { UseShellExecute = false, RedirectStandardOutput = true };
                 var process = System.Diagnostics.Process.Start(info);
                 if (process is null)
@@ -71,19 +329,9 @@ namespace Larva.IR
         /// <summary>Waits for a started program: its exit code (-1 when it is no program); the handle is closed.</summary>
         public long Wait(long handle)
         {
-            System.Diagnostics.Process? process;
-            Stream? stream;
-            lock (sync)
-            {
-                if (!processes.Remove(handle, out process))
-                    return -1;
-                files.Remove(handle, out stream);
-            }
-            process.WaitForExit();
-            long code = process.ExitCode;
-            stream?.Dispose();
-            process.Dispose();
-            return code;
+            // Its pipes stay as they are while it runs: another thread may be writing to it or reading it.
+            long code = Poll(handle, -1);
+            return Close(handle) == 0 ? code : -1;
         }
 
         /// <summary>A TCP connection to <paramref name="host"/> at <paramref name="port"/>: its handle, or -1.</summary>
@@ -194,7 +442,10 @@ namespace Larva.IR
                 return 0;
             System.Net.Sockets.TcpListener? listener;
             System.Diagnostics.Process? process;
+            HostJob? job;
             Stream? stream;
+            List<Stream> others = [];
+            bool tree = false;
             lock (sync)
             {
                 if (listeners.Remove(handle, out listener))
@@ -203,11 +454,35 @@ namespace Larva.IR
                     return 0;
                 }
                 processes.Remove(handle, out process);
+                jobs.Remove(handle, out job);
+                pipes.Remove(handle);
+                if (process is not null && processPipes.Remove(handle, out var pipesOf))
+                {
+                    tree = pipesOf.Tree;
+                    foreach (long pipe in new[] { pipesOf.Input, pipesOf.Error })
+                    {
+                        if (pipe >= 0 && files.Remove(pipe, out var other))
+                            others.Add(other);
+                        pipes.Remove(pipe);
+                    }
+                }
                 if (!files.Remove(handle, out stream))
                     return -1;
             }
+            job?.Dispose(); // ends what is left in it
+            if (process is not null && tree && job is null)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                        process.Kill(entireProcessTree: true);
+                }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            }
             process?.Dispose();
             stream.Dispose();
+            foreach (var other in others)
+                other.Dispose();
             return 0;
         }
 
@@ -304,13 +579,173 @@ namespace Larva.IR
             return 0;
         }
 
+        /// <summary><c>file.more</c> (see <see cref="Intrinsics"/>): its result, and the text a path operation gives.</summary>
+        public static long FileMore(long what, string path, string to, out string? said)
+        {
+            said = null;
+            try
+            {
+                switch (what)
+                {
+                    case 1 or 2 when Directory.Exists(path):
+                        Directory.Move(path, to);
+                        return 0;
+                    case 1 or 2:
+                        File.Move(path, to, what == 2);
+                        return 0;
+                    case 3 or 4:
+                        File.Copy(path, to, what == 4);
+                        return 0;
+                    case 5:
+                        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ? 1 : 0;
+                    case 6:
+                        return File.Exists(path) ? new FileInfo(path).Length : -1;
+                    case 7:
+                        Directory.SetCurrentDirectory(path);
+                        return 0;
+                    case 8 or 9 or 10:
+                        said = what == 8 ? Path.GetFullPath(path) : what == 9 ? Directory.GetCurrentDirectory() : Environment.ProcessPath;
+                        return said?.Length ?? -1;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+            }
+            return -1;
+        }
+
+        private readonly ManualResetEventSlim told = new();
+        private List<System.Runtime.InteropServices.PosixSignalRegistration>? signals;
+
+        /// <summary><c>host.start</c>: from here on Ctrl+C and the system's request to end tell the program (<see cref="HostWait"/>) instead of ending it. 0: it is no service.</summary>
+        public long HostStart()
+        {
+            lock (sync)
+            {
+                if (signals is not null)
+                    return 0;
+                told.Reset(); // what an earlier run was told is not for this one
+                void Told(System.Runtime.InteropServices.PosixSignalContext context)
+                {
+                    context.Cancel = true;
+                    told.Set();
+                }
+                signals =
+                [
+                    System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGINT, Told),
+                    System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, Told),
+                ];
+                return 0;
+            }
+        }
+
+        /// <summary><c>host.wait</c>: waits up to <paramref name="milliseconds"/> (&lt; 0: as long as it takes) to be told to end: 1 when it was, else 0.</summary>
+        public long HostWait(long milliseconds) => told.Wait(milliseconds < 0 ? Timeout.Infinite : (int)Math.Min(milliseconds, int.MaxValue)) ? 1 : 0;
+
+        /// <summary><c>host.end</c>: the program has finished what it had to: the signals are the system's again.</summary>
+        public long HostEnd()
+        {
+            List<System.Runtime.InteropServices.PosixSignalRegistration>? taken;
+            lock (sync)
+                (taken, signals) = (signals, null);
+            foreach (var signal in taken ?? [])
+                signal.Dispose();
+            return 0;
+        }
+
         /// <summary>Closes every file still open (when the program ends).</summary>
         public void CloseAll()
         {
-            foreach (var stream in files.Values)
-                stream.Dispose();
-            files.Clear();
-            next = 3;
+            HostEnd();
+            told.Reset();
+            long[] started;
+            lock (sync)
+                started = [.. processes.Keys];
+            // As the program would close them: with their pipes, and their tree when it was asked.
+            foreach (long handle in started)
+                Close(handle);
+            lock (sync)
+            {
+                foreach (var stream in files.Values)
+                    stream.Dispose();
+                files.Clear();
+                foreach (var listener in listeners.Values)
+                    listener.Stop();
+                listeners.Clear();
+                foreach (var job in jobs.Values)
+                    job.Dispose();
+                jobs.Clear();
+                processes.Clear();
+                processPipes.Clear();
+                pipes.Clear();
+                next = 3;
+            }
         }
+    }
+
+    /// <summary>A Windows job: a program and everything it starts, with a memory limit, ended together (also when this process ends).</summary>
+    internal sealed class HostJob : IDisposable
+    {
+        private nint handle;
+
+        private HostJob(nint handle) => this.handle = handle;
+
+        /// <summary>A job holding <paramref name="process"/> (what it started before this is not in it), or null.</summary>
+        public static HostJob? Holding(System.Diagnostics.Process process, long memory, bool tree)
+        {
+            nint job = CreateJobObjectW(0, 0);
+            if (job == 0)
+                return null;
+            var limits = new Limits { Flags = 0x400 | (tree ? 0x2000u : 0) | (memory > 0 ? 0x200u : 0), JobMemory = memory > 0 ? (nuint)memory : 0 }; // die on an unhandled exception, kill on close, the job's memory
+            if (SetInformationJobObject(job, 9, ref limits, (uint)System.Runtime.InteropServices.Marshal.SizeOf<Limits>()) && AssignProcessToJobObject(job, process.Handle))
+                return new HostJob(job);
+            CloseHandle(job);
+            return null;
+        }
+
+        public bool Kill()
+        {
+            lock (this)
+                return handle != 0 && TerminateJobObject(handle, 137);
+        }
+
+        public void Dispose()
+        {
+            lock (this)
+            {
+                if (handle != 0)
+                    CloseHandle(handle);
+                handle = 0;
+            }
+        }
+
+        /// <summary>JOBOBJECT_EXTENDED_LIMIT_INFORMATION.</summary>
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct Limits
+        {
+            public long ProcessTime, JobTime;
+            public uint Flags;
+            public nuint SmallestSet, LargestSet;
+            public uint Processes;
+            public nuint Affinity;
+            public uint Priority, Scheduling;
+            public ulong Reads, Writes, Others, ReadBytes, WriteBytes, OtherBytes;
+            public nuint ProcessMemory, JobMemory, PeakProcess, PeakJob;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern nint CreateJobObjectW(nint security, nint name);
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern bool SetInformationJobObject(nint job, int kind, ref Limits limits, uint size);
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(nint job, nint process);
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern bool TerminateJobObject(nint job, uint code);
+
+        [System.Runtime.InteropServices.DllImport("kernel32")]
+        private static extern bool CloseHandle(nint handle);
     }
 }

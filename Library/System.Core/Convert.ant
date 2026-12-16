@@ -1,0 +1,386 @@
+// Bytes as text and back: Base64 (RFC 4648, with its URL-safe form), hexadecimal; the system a program runs on; text made
+// safe for URLs and HTML.
+
+import System.Text;
+import System.Collections;
+import System.IO;
+
+into namespace System
+{
+	/// Bytes written as text: Base64 and hexadecimal.
+	public static class Convert
+	{
+		const str Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+		const str UrlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+		static Encode(u8[] bytes, i32 start, i32 count, str alphabet, bool pad) : str
+		{
+			u8[] letters = alphabet.Units();
+			u8[] text = new u8[(count + 2) / 3 * 4];
+			i32 at = 0;
+			i32 i = start;
+			i32 end = start + count;
+			loop (i + 3 <= end)
+			{
+				u32 group = (u32)bytes[i] << 16 | (u32)bytes[i + 1] << 8 | bytes[i + 2];
+				text[at] = letters[(i32)(group >> 18)];
+				text[at + 1] = letters[(i32)(group >> 12 & 63)];
+				text[at + 2] = letters[(i32)(group >> 6 & 63)];
+				text[at + 3] = letters[(i32)(group & 63)];
+				at += 4;
+				i += 3;
+			}
+			i32 left = end - i;
+			if (left > 0)
+			{
+				u32 group = (u32)bytes[i] << 16 | (left == 2 ? (u32)bytes[i + 1] << 8 : 0);
+				text[at++] = letters[(i32)(group >> 18)];
+				text[at++] = letters[(i32)(group >> 12 & 63)];
+				if (left == 2)
+					text[at++] = letters[(i32)(group >> 6 & 63)];
+				if (pad)
+				{
+					loop (at % 4 != 0)
+						text[at++] = '=';
+				}
+			}
+			u8[] written = new u8[at];
+			Array.Copy(text, 0, written, 0, at);
+			return new String<u8>(written);
+		}
+
+		/// The value of a Base64 letter of either alphabet, or -1.
+		static Value(u8 c) : i32
+		{
+			if (c >= 'A' && c <= 'Z')
+				return c - 'A';
+			if (c >= 'a' && c <= 'z')
+				return c - 'a' + 26;
+			if (c >= '0' && c <= '9')
+				return c - '0' + 52;
+			if (c == '+' || c == '-')
+				return 62;
+			if (c == '/' || c == '_')
+				return 63;
+			return -1;
+		}
+
+		static Decode(str text, bool url) : u8[]
+		{
+			u8[] units = text.Units();
+			u8[] bytes = new u8[units.Length * 3 / 4 + 3];
+			i32 count = 0;
+			u32 group = 0;
+			i32 letters = 0;
+			i32 padding = 0;
+			loop (u8 c in units)
+			{
+				if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
+					continue;
+				if (c == '=')
+				{
+					padding++;
+					continue;
+				}
+				i32 value = Value(c);
+				if (value < 0 || padding > 0 || !url && (c == '-' || c == '_') || url && (c == '+' || c == '/'))
+					throw new FormatError("not Base64: `" + new String<u8>([c]) + "`");
+				group = group << 6 | (u32)value;
+				letters++;
+				if (letters == 4)
+				{
+					bytes[count++] = (u8)(group >> 16);
+					bytes[count++] = (u8)(group >> 8);
+					bytes[count++] = (u8)group;
+					group = 0;
+					letters = 0;
+				}
+			}
+			if (letters == 1 || padding > 2 || !url && padding > 0 && (letters + padding) % 4 != 0)
+				throw new FormatError("Base64 of a wrong length");
+			if (!url && padding == 0 && letters != 0)
+				throw new FormatError("Base64 of a wrong length (no padding)");
+			if (letters == 2)
+				bytes[count++] = (u8)(group >> 4);
+			else if (letters == 3)
+			{
+				bytes[count++] = (u8)(group >> 10);
+				bytes[count++] = (u8)(group >> 2);
+			}
+			u8[] result = new u8[count];
+			Array.Copy(bytes, 0, result, 0, count);
+			return result;
+		}
+
+		static Digit(u8 c) : i32
+		{
+			if (c >= '0' && c <= '9')
+				return c - '0';
+			if (c >= 'a' && c <= 'f')
+				return c - 'a' + 10;
+			if (c >= 'A' && c <= 'F')
+				return c - 'A' + 10;
+			return -1;
+		}
+
+		public:
+			/// Base64 with `+`, `/` and `=` padding.
+			static ToBase64String(u8[] bytes) : str => Encode(bytes, 0, bytes.Length, Alphabet, true);
+
+			/// Base64 of `count` bytes from `start`.
+			static ToBase64String(u8[] bytes, i32 start, i32 count) : str => Encode(bytes, start, count, Alphabet, true);
+
+			/// The bytes of Base64 text (spaces and line breaks are skipped); a FormatError when it is not Base64.
+			static FromBase64String(str text) : u8[] => Decode(text, false);
+
+			/// Base64 for URLs and file names: `-` and `_` for `+` and `/`, no padding.
+			static ToBase64Url(u8[] bytes) : str => Encode(bytes, 0, bytes.Length, UrlAlphabet, false);
+
+			/// The bytes of URL-safe Base64 (with or without padding).
+			static FromBase64Url(str text) : u8[] => Decode(text, true);
+
+			/// Two hexadecimal digits a byte, lowercase (`"0a1f"`).
+			static ToHexStringLower(u8[] bytes) : str
+			{
+				u8[] digits = "0123456789abcdef".Units();
+				u8[] text = new u8[bytes.Length * 2];
+				loop (i32 i = 0..bytes.Length)
+				{
+					text[2 * i] = digits[bytes[i] >> 4];
+					text[2 * i + 1] = digits[bytes[i] & 15];
+				}
+				return new String<u8>(text);
+			}
+
+			/// Two hexadecimal digits a byte, uppercase (`"0A1F"`).
+			static ToHexString(u8[] bytes) : str => ToHexStringLower(bytes).ToUpper();
+
+			/// The bytes of hexadecimal text (either case); a FormatError for an odd length or a letter that is no digit.
+			static FromHexString(str text) : u8[]
+			{
+				u8[] units = text.Units();
+				if (units.Length % 2 != 0)
+					throw new FormatError("hexadecimal text of an odd length");
+				u8[] bytes = new u8[units.Length / 2];
+				loop (i32 i = 0..bytes.Length)
+				{
+					i32 high = Digit(units[2 * i]);
+					i32 low = Digit(units[2 * i + 1]);
+					if (high < 0 || low < 0)
+						throw new FormatError("not hexadecimal: " + text);
+					bytes[i] = (u8)(high << 4 | low);
+				}
+				return bytes;
+			}
+	}
+
+	/// The system the program runs on.
+	public static class OperatingSystem
+	{
+		static i32 known;
+
+		public:
+			/// Whether it is Windows.
+			static IsWindows() : bool
+			{
+				if (known == 0)
+					known = Environment.GetEnvironmentVariable("SystemRoot") is str || Path.DirectorySeparatorChar == '\\' ? 1 : 2;
+				return known == 1;
+			}
+
+			/// Whether it is Linux, macOS or another POSIX system.
+			static IsPosix() : bool => !IsWindows();
+	}
+}
+
+into namespace System.Net
+{
+	/// Text made safe for a URL or for HTML, and back.
+	public static class WebUtility
+	{
+		/// The other entities: ` name=character ` one after another.
+		static str entities = " iexcl=¡ cent=¢ pound=£ curren=¤ yen=¥ brvbar=¦ sect=§ uml=¨ copy=© ordf=ª laquo=« not=¬ reg=® macr=¯ deg=°"
+				+ " plusmn=± sup2=² sup3=³ acute=´ micro=µ para=¶ middot=· cedil=¸ sup1=¹ ordm=º raquo=» frac14=¼ frac12=½"
+				+ " frac34=¾ iquest=¿ Agrave=À Aacute=Á Acirc=Â Atilde=Ã Auml=Ä Aring=Å AElig=Æ Ccedil=Ç Egrave=È Eacute=É Ecirc=Ê"
+				+ " Euml=Ë Igrave=Ì Iacute=Í Icirc=Î Iuml=Ï ETH=Ð Ntilde=Ñ Ograve=Ò Oacute=Ó Ocirc=Ô Otilde=Õ Ouml=Ö times=×"
+				+ " Oslash=Ø Ugrave=Ù Uacute=Ú Ucirc=Û Uuml=Ü Yacute=Ý THORN=Þ szlig=ß agrave=à aacute=á acirc=â atilde=ã auml=ä"
+				+ " aring=å aelig=æ ccedil=ç egrave=è eacute=é ecirc=ê euml=ë igrave=ì iacute=í icirc=î iuml=ï eth=ð ntilde=ñ"
+				+ " ograve=ò oacute=ó ocirc=ô otilde=õ ouml=ö divide=÷ oslash=ø ugrave=ù uacute=ú ucirc=û uuml=ü yacute=ý thorn=þ"
+				+ " yuml=ÿ OElig=Œ oelig=œ Scaron=Š scaron=š Yuml=Ÿ fnof=ƒ circ=ˆ tilde=˜ Alpha=Α Beta=Β Gamma=Γ Delta=Δ Epsilon=Ε"
+				+ " Zeta=Ζ Eta=Η Theta=Θ Iota=Ι Kappa=Κ Lambda=Λ Mu=Μ Nu=Ν Xi=Ξ Omicron=Ο Pi=Π Rho=Ρ Sigma=Σ Tau=Τ Upsilon=Υ Phi=Φ"
+				+ " Chi=Χ Psi=Ψ Omega=Ω alpha=α beta=β gamma=γ delta=δ epsilon=ε zeta=ζ eta=η theta=θ iota=ι kappa=κ lambda=λ mu=μ"
+				+ " nu=ν xi=ξ omicron=ο pi=π rho=ρ sigmaf=ς sigma=σ tau=τ upsilon=υ phi=φ chi=χ psi=ψ omega=ω thetasym=ϑ upsih=ϒ"
+				+ " piv=ϖ ndash=– mdash=— lsquo=‘ rsquo=’ sbquo=‚ ldquo=“ rdquo=” bdquo=„ dagger=† Dagger=‡ bull=• hellip=…"
+				+ " permil=‰ prime=′ Prime=″ lsaquo=‹ rsaquo=› oline=‾ frasl=⁄ euro=€ image=ℑ weierp=℘ real=ℜ trade=™ alefsym=ℵ"
+				+ " larr=← uarr=↑ rarr=→ darr=↓ harr=↔ crarr=↵ lArr=⇐ uArr=⇑ rArr=⇒ dArr=⇓ hArr=⇔ forall=∀ part=∂ exist=∃ empty=∅"
+				+ " nabla=∇ isin=∈ notin=∉ ni=∋ prod=∏ sum=∑ minus=− lowast=∗ radic=√ prop=∝ infin=∞ ang=∠ and=∧ or=∨ cap=∩ cup=∪"
+				+ " int=∫ there4=∴ sim=∼ cong=≅ asymp=≈ ne=≠ equiv=≡ le=≤ ge=≥ sub=⊂ sup=⊃ nsub=⊄ sube=⊆ supe=⊇ oplus=⊕ otimes=⊗"
+				+ " perp=⊥ sdot=⋅ lceil=⌈ rceil=⌉ lfloor=⌊ rfloor=⌋ lang=〈 rang=〉 loz=◊ spades=♠ clubs=♣ hearts=♥ diams=♦"
+				+ " shy=\u00AD ensp=\u2002 emsp=\u2003 thinsp=\u2009 zwnj=\u200C zwj=\u200D ";
+
+		static Unreserved(u8 c) : bool =>
+			c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~';
+
+		static Hex(i32 digit) : u8 => (u8)(digit < 10 ? '0' + digit : 'A' + digit - 10);
+
+		static Digit(u8 c) : i32
+		{
+			if (c >= '0' && c <= '9')
+				return c - '0';
+			if (c >= 'a' && c <= 'f')
+				return c - 'a' + 10;
+			if (c >= 'A' && c <= 'F')
+				return c - 'A' + 10;
+			return -1;
+		}
+
+		public:
+			/// Every byte but letters, digits and `-_.~` as `%XX` (a URL's query value or path piece).
+			static UrlEncode(str text) : str
+			{
+				StringBuilder written = new StringBuilder();
+				loop (u8 c in text.Units())
+				{
+					if (Unreserved(c))
+						written.Append(new String<u8>([c]));
+					else
+						written.Append(new String<u8>([(u8)'%', Hex(c >> 4), Hex(c & 15)]));
+				}
+				return written.ToString();
+			}
+
+			/// `%XX` back to its byte, and `+` to a space (form values); a `%` without two digits stays as it is.
+			static UrlDecode(str text) : str
+			{
+				u8[] units = text.Units();
+				u8[] bytes = new u8[units.Length];
+				i32 count = 0;
+				i32 i = 0;
+				loop (i < units.Length)
+				{
+					u8 c = units[i];
+					if (c == '+')
+					{
+						bytes[count++] = ' ';
+						i++;
+					}
+					else if (c == '%' && i + 2 < units.Length && Digit(units[i + 1]) >= 0 && Digit(units[i + 2]) >= 0)
+					{
+						bytes[count++] = (u8)(Digit(units[i + 1]) << 4 | Digit(units[i + 2]));
+						i += 3;
+					}
+					else
+					{
+						bytes[count++] = c;
+						i++;
+					}
+				}
+				return Encoding.UTF8.GetString(bytes, 0, count);
+			}
+
+			/// `&`, `<`, `>`, `"` and `'` as entities: text safe inside HTML elements and quoted attributes.
+			static HtmlEncode(str text) : str
+			{
+				u8[] units = text.Units();
+				bool plain = true;
+				loop (u8 c in units)
+				{
+					if (c == '&' || c == '<' || c == '>' || c == '"' || c == '\'')
+					{
+						plain = false;
+						break;
+					}
+				}
+				if (plain)
+					return text;
+				StringBuilder written = new StringBuilder();
+				i32 from = 0;
+				loop (i32 i = 0..units.Length)
+				{
+					u8 c = units[i];
+					str? entity = c == '&' ? "&amp;" : c == '<' ? "&lt;" : c == '>' ? "&gt;" : c == '"' ? "&quot;" : c == '\'' ? "&#39;" : null;
+					if (entity is str e)
+					{
+						if (i > from)
+							written.Append(Encoding.UTF8.GetString(units, from, i - from));
+						written.Append(e);
+						from = i + 1;
+					}
+				}
+				if (units.Length > from)
+					written.Append(Encoding.UTF8.GetString(units, from, units.Length - from));
+				return written.ToString();
+			}
+
+			/// The named entities of HTML 4 (`&amp;`, `&copy;`, `&eacute;`…), `&#N;` and `&#xN;`, back to their characters.
+			static HtmlDecode(str text) : str
+			{
+				if (text.IndexOf("&") < 0)
+					return text;
+				StringBuilder written = new StringBuilder();
+				i32 i = 0;
+				i32 length = text.Length;
+				loop (i < length)
+				{
+					i32 amp = text.IndexOf("&", i);
+					if (amp < 0)
+					{
+						written.Append(text.Substring(i));
+						break;
+					}
+					written.Append(text.Substring(i, amp - i));
+					// The longest name has nine letters: a `;` further on is not its.
+					i32 semi = amp + 1;
+					loop (semi < length && semi - amp <= 10 && text[semi] != ';')
+						semi++;
+					if (semi >= length || semi - amp > 10)
+					{
+						written.Append("&");
+						i = amp + 1;
+						continue;
+					}
+					str name = text.Substring(amp + 1, semi - amp - 1);
+					str? plain = name == "amp" ? "&" : name == "lt" ? "<" : name == "gt" ? ">" : name == "quot" ? "\"" : name == "apos" ? "'" : name == "nbsp" ? " " : null;
+					if (plain == null && name.Length > 1 && Char.IsAsciiLetter(name[0]))
+					{
+						i32 entry = entities.IndexOf(" " + name + "=");
+						if (entry >= 0)
+						{
+							entry += name.Length + 2;
+							plain = entities.Substring(entry, entities.IndexOf(" ", entry) - entry);
+						}
+					}
+					if (plain == null && name.StartsWith("#") && name.Length > 1)
+					{
+						bool hex = name.StartsWith("#x") || name.StartsWith("#X");
+						str digits = name.Substring(hex ? 2 : 1);
+						u32 point = 0;
+						bool good = digits.Length > 0 && digits.Length <= 7;
+						loop (u8 c in digits.Units())
+						{
+							i32 d = hex ? Digit(c) : c >= '0' && c <= '9' ? c - '0' : -1;
+							if (d < 0)
+							{
+								good = false;
+								break;
+							}
+							point = point * (u32)(hex ? 16 : 10) + (u32)d;
+						}
+						if (good && point > 0 && point <= 0x10FFFF && !(point >= 0xD800 && point <= 0xDFFF))
+							plain = new String<u8>(Unicode.Encode<u8>([point]));
+					}
+					if (plain is str p)
+					{
+						written.Append(p);
+						i = semi + 1;
+					}
+					else
+					{
+						written.Append("&");
+						i = amp + 1;
+					}
+				}
+				return written.ToString();
+			}
+	}
+}

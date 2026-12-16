@@ -26,6 +26,13 @@ public sealed class ViewParserTests
     private static JsonObject Fragment(ViewDocument document, int id) => document.Fragments[id]!.AsObject();
 
     [Fact]
+    public void The_lines_between_elements_are_text_only_in_a_pre()
+    {
+        var view = ReadClean("<div><pre><b>1</b>\n<b>2</b></pre>\n<p>x</p></div>");
+        Assert.Equal("""[{"t":"el","v":"div","kids":[{"t":"el","v":"pre","kids":[{"t":"el","v":"b","kids":[{"t":"text","v":"1"}]},{"t":"text","v":"\n"},{"t":"el","v":"b","kids":[{"t":"text","v":"2"}]}]},{"t":"el","v":"p","kids":[{"t":"text","v":"x"}]}]}]""", Template(view));
+    }
+
+    [Fact]
     public void Text_and_values_become_nodes_and_expression_fragments()
     {
         var view = ReadClean("<h1 class=\"title\">Hola, {Name}!</h1>");

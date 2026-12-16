@@ -539,7 +539,7 @@ internal sealed class LspServer
             return null;
         coreKey = "core|" + (corePath ?? "data");
         coreBytes = bytes;
-        // Larva's other libraries too (System.Bindings: a binding profile is analyzed against what it derives from; System.Data).
+        // Larva's other libraries too (System.Bindings: a binding profile is analyzed against what it derives from; System.Data, System.Web.Server...).
         standard.Clear();
         standardBytes.Clear();
         foreach (string library in SourceBuild.StandardLibraries)
@@ -555,7 +555,7 @@ internal sealed class LspServer
     /// <summary>System.Core itself, as read with <see cref="core"/>: linked into the background borrow check (read again only on a reload).</summary>
     private byte[]? coreBytes;
 
-    /// <summary>System.Bindings and System.Data (those there are), given to every analysis with System.Core.</summary>
+    /// <summary><see cref="SourceBuild.StandardLibraries"/> (those there are), given to every analysis with System.Core.</summary>
     private readonly List<JsonObject> standard = [];
 
     /// <summary>Those libraries themselves: linked into the background borrow check with System.Core, as a build links them.</summary>
@@ -851,7 +851,7 @@ internal sealed class LspServer
     /// <summary>
     /// Whether watched files changed so that the projects must be read again: a `.queen` (created, changed or deleted), a
     /// file created or deleted (a project's patterns may name it), anything that is not a source (or that is not said),
-    /// or a source of System.Core or System.Bindings (the libraries are compiled again). A source only changed does not.
+    /// or a source of System.Core or another of Larva's libraries (the libraries are compiled again). A source only changed does not.
     /// </summary>
     private bool NeedsReload(JsonArray? changes)
     {
@@ -871,7 +871,7 @@ internal sealed class LspServer
         return false;
     }
 
-    /// <summary>The folders of System.Core's and System.Bindings' sources when this larva compiles them from sources (a working copy).</summary>
+    /// <summary>The folders of System.Core's and Larva's other libraries' sources when this larva compiles them from sources (a working copy).</summary>
     private List<string> LibrarySourceFolders() => librarySourceFolders ??= FindLibrarySourceFolders();
 
     private List<string>? librarySourceFolders;
@@ -888,7 +888,8 @@ internal sealed class LspServer
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
             Add(Path.Combine(dir.FullName, "Library", "System.Core"));
-            Add(Path.Combine(dir.FullName, "Library", "System.Bindings"));
+            foreach (string library in SourceBuild.StandardLibraries)
+                Add(Path.Combine(dir.FullName, "Library", library));
         }
         return folders;
     }
@@ -1027,7 +1028,7 @@ internal sealed class LspServer
         var compiled = SourceBuild.Compile(pack, sources, "Program", references, texts: texts, options: project.Options, quiet: true);
         if (compiled?.Assembly is not { } programBytes)
             return Failed("the program did not compile (its analysis found no error)");
-        // The same libraries a build links: System.Core, System.Bindings (the analysis compiled against it, so the
+        // The same libraries a build links: System.Core, its others (the analysis compiled against them, so the
         // program may reference it) and the project's assemblies.
         var linked = Larva.Hir.Linking.HirLinker.Link("Program", [.. libraries, .. project.Assemblies.Select(AssemblyBytes), programBytes]);
         if (!linked.Success)

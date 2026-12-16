@@ -1,0 +1,234 @@
+import System;
+import System.Collections;
+import System.IO;
+import System.Net;
+import System.Text;
+import System.Web.Components;
+import System.Web.Server;
+import {{Name}}.Views;
+
+into namespace {{Name}}
+{
+	public final class Site
+	{
+		Settings settings;
+		Store store;
+		Documents documents;
+		Accounts accounts;
+		Antiforgery forms;
+
+		/// Where a form goes back to: an address of this site, whatever the visitor's browser said.
+		static Local(str to) : str
+		{
+			if (!to.StartsWith("/") || to.StartsWith("//") || to.IndexOf("\\") >= 0)
+				return "/";
+			// A browser drops tabs and line ends: `/<tab>/other.example` would be another site.
+			loop (u8 c in to.Units())
+				if (c <= 32 || c == 127)
+					return "/";
+			return to;
+		}
+
+		Message(WebContext context, str title, str text)
+		{
+			MessagePage page = new MessagePage();
+			page.User = context.User;
+			page.Token = forms.Token(context);
+			page.Title = title;
+			page.Text = text;
+			context.Response.Component(page);
+		}
+
+		Home(WebContext context)
+		{
+			HomePage page = new HomePage();
+			page.User = context.User;
+			page.Token = forms.Token(context);
+			page.Notes = store.CountNotes();
+			context.Response.Component(page);
+		}
+
+		Read(WebContext context)
+		{
+			List<Document> all = documents.All();
+			loop (Document one in all)
+			{
+				if (one.Name != context.Value("name"))
+					continue;
+				DocumentPage page = new DocumentPage();
+				page.User = context.User;
+				page.Token = forms.Token(context);
+				page.Shown = one;
+				page.All = all;
+				context.Response.Component(page);
+				return;
+			}
+			throw new HttpError(404, "There is no document with that name.");
+		}
+
+		Board(WebContext context, str draft, str error)
+		{
+			BoardPage page = new BoardPage();
+			page.User = context.User;
+			page.Token = forms.Token(context);
+			page.Notes = store.Notes(50);
+			page.Draft = draft;
+			page.Error = error;
+			context.Response.Component(page);
+		}
+
+		Write(WebContext context)
+		{
+			forms.Require(context);
+			if (context.User is not WebUser user)
+			{
+				context.Response.Redirect("/enter?to=/board");
+				return;
+			}
+			str text = context.Request.Form.Get("text", "").Trim();
+			if (text.Length == 0 || text.Length > 8000)
+			{
+				Board(context, text, "A note has to say something, and not too much.");
+				return;
+			}
+			store.Write(Int64.Parse(user.Id), text);
+			context.Response.Redirect("/board");
+		}
+
+		Form(WebContext context, bool isNew, str error)
+		{
+			EnterPage page = new EnterPage();
+			page.Token = forms.Token(context);
+			page.IsNew = isNew;
+			page.Error = error;
+			bool sent = context.Request.Method == "POST";
+			page.Email = sent ? context.Request.Form.Get("email", "") : "";
+			page.To = Local(sent ? context.Request.Form.Get("to", "/") : context.Request.Query.Get("to", "/"));
+			context.Response.Component(page);
+		}
+
+		Enter(WebContext context)
+		{
+			forms.Require(context);
+			accounts.Limit(context);
+			WebForm form = context.Request.Form;
+			str error = accounts.Enter(context, form.Get("email", "").Trim(), form.Get("password", ""));
+			if (error.Length > 0)
+				Form(context, false, error);
+			else
+				context.Response.Redirect(Local(form.Get("to", "/")));
+		}
+
+		Join(WebContext context)
+		{
+			forms.Require(context);
+			accounts.Limit(context);
+			WebForm form = context.Request.Form;
+			str error = accounts.Join(form.Get("name", ""), form.Get("email", "").Trim(), form.Get("password", ""));
+			if (error.Length > 0)
+				Form(context, true, error);
+			else if (accounts.HasMail)
+				Message(context, "Look at your mail", "We sent you a link to confirm your account.");
+			else
+				context.Response.Redirect("/enter");
+		}
+
+		Leave(WebContext context)
+		{
+			forms.Require(context);
+			accounts.Leave(context);
+			context.Response.Redirect("/");
+		}
+
+		Confirm(WebContext context)
+		{
+			if (accounts.Confirm(context.Request.Query.Get("code", "")))
+				Message(context, "Your account is ready", "You can sign in now.");
+			else
+				throw new HttpError(400, "The link is not good any more.");
+		}
+
+		Feed(WebContext context)
+		{
+			str address = settings.Get("address");
+			StringBuilder feed = new StringBuilder();
+			feed.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\"><channel><title>{{Name}}</title><link>" + WebUtility.HtmlEncode(address) + "</link><description>Documents</description>\n");
+			loop (Document one in documents.All())
+				feed.Append("<item><title>" + WebUtility.HtmlEncode(one.Title) + "</title><link>" + WebUtility.HtmlEncode(address + "/docs/" + one.Name) + "</link></item>\n");
+			feed.Append("</channel></rss>\n");
+			context.Response.Bytes("application/rss+xml; charset=utf-8", feed.ToString().Units());
+		}
+
+		public:
+			new(Settings settings)
+			{
+				this.settings = settings;
+				str data = settings.Get("data", "data");
+				DataProtector protector = DataProtector.FromFolder(Path.Combine(data, "keys"));
+				store = new Store(data);
+				documents = new Documents("docs");
+				accounts = new Accounts(store, settings, protector);
+				forms = new Antiforgery(protector);
+			}
+
+			Routes() : WebApp
+			{
+				WebApp app = new WebApp();
+				str https = settings.Get("https");
+				if (https.Length > 0)
+					app.RequireHttps(Int32.Parse(https.Substring(https.LastIndexOf(':') + 1)), 31536000);
+				app.Use((context, next) =>
+				{
+					context.Response.Headers.Set("X-Content-Type-Options", "nosniff");
+					// Pages say who is in: the browser keeps none (Files says its own).
+					context.Response.Headers.Set("Cache-Control", "no-store");
+					context.Response.Headers.Set("Referrer-Policy", "strict-origin-when-cross-origin");
+					context.Response.Headers.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+					accounts.Read(context);
+					next();
+				});
+				app.Get("/", c => Home(c));
+				app.Get("/docs/{name:slug}", c => Read(c));
+				app.Get("/board", c => Board(c, "", ""));
+				app.Post("/board", c => Write(c));
+				app.Get("/enter", c => Form(c, false, ""));
+				app.Post("/enter", c => Enter(c));
+				app.Get("/join", c => Form(c, true, ""));
+				app.Post("/join", c => Join(c));
+				app.Post("/leave", c => Leave(c));
+				app.Get("/confirm", c => Confirm(c));
+				app.Get("/feed.xml", c => Feed(c));
+				app.Get("/healthz", c => c.Response.Text("ok\n"));
+				app.Files("/", "wwwroot", 3600);
+				app.ErrorPage = (c, status, message) => Message(c, status == 404 ? "Not found" : "Error " + status, message.Length > 0 ? message : "The page could not be shown.");
+				return app;
+			}
+	}
+
+	/// `0.0.0.0:80` as an address and a port.
+	static Listen(str where, func<str, i32> listen)
+	{
+		i32 colon = where.LastIndexOf(':');
+		if (colon < 1)
+			throw new FormatError("not an address with a port: " + where);
+		listen(where.Substring(0, colon), Int32.Parse(where.Substring(colon + 1)));
+	}
+
+	Main()
+	{
+		ProgramHost.Start("{{Name}}");
+		Settings settings = new Settings("settings.json");
+		WebApp app = new Site(settings).Routes();
+		HttpServer server = new HttpServer(c => app.Handle(c));
+		Listen(settings.Get("http", "127.0.0.1:8080"), (address, port) => { server.Listen(address, port); });
+		str https = settings.Get("https");
+		if (https.Length > 0)
+		{
+			CertificateStore certificates = new CertificateStore();
+			certificates.Add(settings.Get("certificate"), settings.Get("key"));
+			Listen(https, (address, port) => { server.ListenTls(address, port, name => certificates.For(name)); });
+		}
+		Console.WriteLine("{{Name}} at " + settings.Get("address", settings.Get("http")));
+		server.Run("{{Name}}");
+	}
+}

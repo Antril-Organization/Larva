@@ -1,0 +1,22 @@
+@namespace {{Name}}.Views
+@code {
+	public:
+		str Token = "";
+		str Error = "";
+		str Email = "";
+		str To = "/";
+		bool IsNew = false;
+}
+<Layout Title={IsNew ? "Sign up" : "Sign in"} Token={Token}>
+  <h1>{IsNew ? "Sign up" : "Sign in"}</h1>
+  @if {Error.Length > 0} { <p class="error">{Error}</p> }
+  <form class="stack" method="post" action={IsNew ? "/join" : "/enter"}>
+    <input type="hidden" name="_token" value={Token}>
+    <input type="hidden" name="to" value={To}>
+    @if {IsNew} { <label>Name <input name="name" maxlength="60" required></label> }
+    <label>Mail <input type="email" name="email" value={Email} autocomplete="email" required></label>
+    <label>Password <input type="password" name="password" minlength="10" autocomplete={IsNew ? "new-password" : "current-password"} required></label>
+    <button>{IsNew ? "Sign up" : "Sign in"}</button>
+  </form>
+  @if {IsNew} { <p><a href="/enter">I have an account</a></p> } else { <p><a href="/join">I have no account</a></p> }
+</Layout>

@@ -8,6 +8,7 @@
 import System;
 import System.Collections;
 import System.Text;
+import System.Threading;
 import System.Web;
 
 into namespace System.Web.Components
@@ -95,6 +96,8 @@ into namespace System.Web.Components
 	public static class Templates
 	{
 		Dictionary<str, List<ViewNode>> read = new Dictionary<str, List<ViewNode>>();
+		/// A server draws on several threads at once.
+		Mutex guard = new Mutex();
 
 		Int(JsonValue o, str key, i32 fallback) : i32
 		{
@@ -187,11 +190,19 @@ into namespace System.Web.Components
 			/// A template's nodes (read the first time it is asked for).
 			Of(str json) : List<ViewNode>
 			{
-				if (read.ContainsKey(json))
-					return read.Get(json);
-				List<ViewNode> nodes = json.Length == 0 ? new List<ViewNode>() : Nodes(JsonValue.Parse(json));
-				read.Set(json, nodes);
-				return nodes;
+				guard.Lock();
+				try
+				{
+					if (read.ContainsKey(json))
+						return read.Get(json);
+					List<ViewNode> nodes = json.Length == 0 ? new List<ViewNode>() : Nodes(JsonValue.Parse(json));
+					read.Set(json, nodes);
+					return nodes;
+				}
+				finally
+				{
+					guard.Unlock();
+				}
 			}
 	}
 
@@ -803,8 +814,15 @@ into namespace System.Web.Components
 			return t == "script" || t == "style";
 		}
 
-		static Element(StringBuilder b, MemoryNode node)
+		static Element(StringBuilder b, MemoryNode node, bool plain)
 		{
+			// `@html`'s element is there for the browser to change what is in it: a page that stays as it is has no use for it,
+			// and its rules (`.prose > h2`) and its tables would find it in the way.
+			if (plain && node.RawHtml is str html)
+			{
+				b.Append(html);
+				return;
+			}
 			b.Append("<").Append(node.Name);
 			bool hasValue = false;
 			bool hasChecked = false;
@@ -822,24 +840,28 @@ into namespace System.Web.Components
 			b.Append(">");
 			if (Void(node.Name))
 				return;
-			if (node.RawHtml is str html)
-				b.Append(html);
+			if (node.RawHtml is str inside)
+				b.Append(inside);
 			else if (node.Name.ToLower() == "textarea" && node.Value.Length > 0)
 				b.Append(Escape(node.Value, false));
 			else if (Raw(node.Name))
 			{
+				// In a page's script, what a value says cannot end the script (`<\/` is `</` in its strings).
 				loop (i32 i = 0; i < node.Kids.Count; i++)
-					b.Append(node.Kids[i].Text);
+					b.Append(plain && node.Name.ToLower() == "script" ? node.Kids[i].Text.Replace("</", "<\\/").Replace("<!--", "<\\u0021--") : node.Kids[i].Text);
 			}
 			else
-				Content(b, node);
+				Content(b, node, plain);
 			b.Append("</").Append(node.Name).Append(">");
 		}
 
 		public:
 			/// A node's content: texts escaped (empty ones left out, two together kept apart by `<!--,-->`, which
 			/// hydrating takes out), anchors as empty comments.
-			static Content(StringBuilder b, MemoryNode parent)
+			static Content(StringBuilder b, MemoryNode parent) { Content(b, parent, false); }
+
+			/// `plain`: without those marks, for a page no component takes over in the browser.
+			static Content(StringBuilder b, MemoryNode parent, bool plain)
 			{
 				bool afterText = false;
 				loop (i32 i = 0; i < parent.Kids.Count; i++)
@@ -849,17 +871,17 @@ into namespace System.Web.Components
 					{
 						if (kid.Text.Length == 0)
 							continue;
-						if (afterText)
+						if (afterText && !plain)
 							b.Append("<!--,-->");
 						b.Append(Escape(kid.Text, false));
 						afterText = true;
 						continue;
 					}
 					afterText = false;
-					if (kid.Kind == 8)
+					if (kid.Kind != 8)
+						Element(b, kid, plain);
+					else if (!plain)
 						b.Append("<!---->");
-					else
-						Element(b, kid);
 				}
 			}
 
@@ -1808,6 +1830,19 @@ into namespace System.Web.Components
 				MemorySurface page = new MemorySurface(false);
 				root.ViewMount(page.Root, null);
 				return page.Html();
+			}
+
+			/// The HTML of `root` as a whole page that stays as the server wrote it: `root` draws the `html` element.
+			static RenderPage(Component root) : str => "<!DOCTYPE html>\n" + RenderPart(root);
+
+			/// The HTML of `root` as a part of such a page, or of a mail: nothing in it is for Hydrate.
+			static RenderPart(Component root) : str
+			{
+				MemorySurface page = new MemorySurface(false);
+				root.ViewMount(page.Root, null);
+				StringBuilder html = new StringBuilder();
+				Markup.Content(html, page.Root, true);
+				return html.ToString();
 			}
 
 			/// The components drawn again after each event (a server keeps a list for each page and uses it while it

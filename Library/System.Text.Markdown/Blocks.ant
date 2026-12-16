@@ -1,0 +1,1183 @@
+// Markdown read into a tree: CommonMark's blocks (quotes, lists, code, headings, paragraphs) and the usual additions:
+// tables, task lists, `> [!NOTE]` alerts, front matter. The text inside each block is read by Inlines.ant.
+
+import System;
+import System.Collections;
+import System.Text;
+
+into namespace System.Text.Markdown
+{
+	public enum MarkdownKind
+	{
+		// blocks
+		Document, Quote, Alert, List, Item, Paragraph, Heading, Code, Html, Rule, Table, Row, Cell,
+		// inside a paragraph, a heading or a cell
+		Text, SoftBreak, HardBreak, Emphasis, Strong, Strike, Subscript, Superscript, Inserted, Marked, CodeText, HtmlText, Link, Image
+	}
+
+	/// A part of a document, with the ones inside it (First, then each one's Next).
+	public final class MarkdownNode
+	{
+		public:
+			MarkdownKind Kind;
+			MarkdownNode? Parent;
+			MarkdownNode? First;
+			MarkdownNode? Last;
+			MarkdownNode? Previous;
+			MarkdownNode? Next;
+
+			/// What it says: a Text's, a CodeText's, a Code's lines, raw Html.
+			str Text;
+			/// A heading's level (1 to 6); a list's first number; a cell's alignment (0 none, 1 left, 2 center, 3 right).
+			i32 Level;
+			/// A fence's words after it (`antril title="x"`); an alert's kind (`note`); a heading's anchor.
+			str Info;
+			/// A link's or an image's address and title.
+			str Url;
+			str Title;
+			/// Whether it is numbered (List), a head (Row), a fence (Code), an address written as it is (Link).
+			bool Flag;
+			/// Whether its items have no blank lines between them (List).
+			bool Tight;
+			/// An item's task: 0 none, 1 to do, 2 done.
+			i32 Task;
+			/// The line it starts at, from 1.
+			i32 Line;
+
+			// While it is read.
+			bool Open;
+			StringBuilder Lines;
+			u8 Mark;
+			i32 Offset;
+			i32 Padding;
+			i32 FenceLength;
+			i32 HtmlKind;
+			bool EndsBlank;
+
+			new(MarkdownKind kind, i32 line)
+			{
+				Kind = kind;
+				Line = line;
+				Text = "";
+				Info = "";
+				Url = "";
+				Title = "";
+				Open = true;
+				Tight = true;
+				Lines = new StringBuilder();
+			}
+
+			new(MarkdownKind kind, str text) : (kind, 0) { Text = text; }
+
+			/// The parts inside it.
+			List<MarkdownNode> Children
+			{
+				get
+				{
+					List<MarkdownNode> all = new List<MarkdownNode>();
+					MarkdownNode? at = First;
+					loop (at is MarkdownNode node)
+					{
+						all.Add(node);
+						at = node.Next;
+					}
+					return all;
+				}
+			}
+
+			/// How many marks are one inside another in it (of what is written in a line).
+			internal i32 Depth;
+
+			/// Puts `child` after the last one.
+			Append(MarkdownNode child)
+			{
+				child.Remove();
+				child.Parent = this;
+				child.Previous = Last;
+				if (Last is MarkdownNode last)
+					last.Next = child;
+				else
+					First = child;
+				Last = child;
+			}
+
+			/// Puts `other` after this one.
+			InsertAfter(MarkdownNode other)
+			{
+				other.Remove();
+				other.Parent = Parent;
+				other.Previous = this;
+				other.Next = Next;
+				if (Next is MarkdownNode next)
+					next.Previous = other;
+				else if (Parent is MarkdownNode parent)
+					parent.Last = other;
+				Next = other;
+			}
+
+			/// Takes it out of where it is.
+			Remove()
+			{
+				if (Previous is MarkdownNode previous)
+					previous.Next = Next;
+				else if (Parent is MarkdownNode parent)
+					parent.First = Next;
+				if (Next is MarkdownNode next)
+					next.Previous = Previous;
+				else if (Parent is MarkdownNode parent)
+					parent.Last = Previous;
+				Parent = null;
+				Previous = null;
+				Next = null;
+			}
+
+			/// The words in it, without marks.
+			PlainText() : str
+			{
+				StringBuilder text = new StringBuilder();
+				Plain(text);
+				return text.ToString();
+			}
+
+			Plain(StringBuilder to)
+			{
+				if (Kind == MarkdownKind.SoftBreak || Kind == MarkdownKind.HardBreak)
+					to.Append(" ");
+				else if (Kind != MarkdownKind.Html && Kind != MarkdownKind.HtmlText)
+					to.Append(Text);
+				MarkdownNode? at = First;
+				loop (at is MarkdownNode node)
+				{
+					node.Plain(to);
+					at = node.Next;
+				}
+				if (Kind < MarkdownKind.Text && Kind != MarkdownKind.Document)
+					to.Append("\n");
+			}
+
+			/// Every part of that kind inside it, in order.
+			All(MarkdownKind kind) : List<MarkdownNode>
+			{
+				List<MarkdownNode> found = new List<MarkdownNode>();
+				Collect(kind, found);
+				return found;
+			}
+
+			Collect(MarkdownKind kind, List<MarkdownNode> to)
+			{
+				MarkdownNode? at = First;
+				loop (at is MarkdownNode node)
+				{
+					if (node.Kind == kind)
+						to.Add(node);
+					node.Collect(kind, to);
+					at = node.Next;
+				}
+			}
+	}
+
+	/// What is read and how it is written.
+	public final class MarkdownOptions
+	{
+		public:
+			/// Whether HTML in the text goes out as it is. False (how it starts): it is shown as text. Only for text the site's own
+			/// people write.
+			bool Html;
+			/// Whether links and images may have any address. False (how it starts): http, https, mailto and relative ones; the
+			/// others are left as their text.
+			bool AnyAddress;
+			/// Whether a line's end is kept as one (`<br>`), as in a forum.
+			bool KeepLines;
+			/// Whether headings get an anchor (`id`), as GitHub makes them.
+			bool Anchors;
+			/// Whether `key: value` lines between two `---` at the start are the document's front matter.
+			bool FrontMatter;
+			/// Whether a quote that starts with `[!NOTE]` is an alert.
+			bool Alerts;
+			/// Whether addresses written as they are become links.
+			bool AutoLinks;
+			/// The `rel` of links to other sites ("nofollow ugc").
+			str Rel;
+			/// Writes a block of code (null: as it is usually written): where a site colors it.
+			func<MarkdownNode> : str? Code;
+			/// Writes a heading, given with the HTML of what it says.
+			func<MarkdownNode, str> : str? Heading;
+			/// Writes an alert, given with the HTML of what is in it.
+			func<MarkdownNode, str> : str? Alert;
+			/// Changes an address before it is written.
+			func<str> : str Address;
+
+			static NoNode(MarkdownNode node) : str? => null;
+
+			new()
+			{
+				Anchors = true;
+				FrontMatter = true;
+				Alerts = true;
+				AutoLinks = true;
+				Rel = "";
+				Code = node => NoNode(node);
+				Heading = (node, html) => NoNode(node);
+				Alert = (node, html) => NoNode(node);
+				Address = url => url;
+			}
+
+			/// For what visitors write: no HTML, safe addresses, no anchors, lines kept, links that give no weight.
+			static ForVisitors() : MarkdownOptions
+			{
+				MarkdownOptions o = new MarkdownOptions();
+				o.Anchors = false;
+				o.FrontMatter = false;
+				o.Alerts = false;
+				o.KeepLines = true;
+				o.Rel = "nofollow ugc";
+				return o;
+			}
+
+			/// For the site's own files: HTML and any address go through.
+			static ForOwn() : MarkdownOptions
+			{
+				MarkdownOptions o = new MarkdownOptions();
+				o.Html = true;
+				o.AnyAddress = true;
+				return o;
+			}
+	}
+
+	/// Where a `[name]: address "title"` leads.
+	public final class MarkdownReference
+	{
+		public:
+			str Url;
+			str Title;
+
+			new(str url, str title)
+			{
+				Url = url;
+				Title = title;
+			}
+	}
+
+	/// A document read: its tree, and the `key: value` lines before it.
+	public final class MarkdownDocument
+	{
+		public:
+			MarkdownNode Root;
+			Dictionary<str, str> FrontMatter;
+			Dictionary<str, MarkdownReference> References;
+			/// How it was read, which is how it is written.
+			MarkdownOptions Options;
+
+			new()
+			{
+				Root = new MarkdownNode(MarkdownKind.Document, 1);
+				FrontMatter = new Dictionary<str, str>();
+				References = new Dictionary<str, MarkdownReference>();
+				Options = new MarkdownOptions();
+			}
+
+			/// The headings with an anchor, in order (for a table of contents).
+			List<MarkdownNode> Headings { get => Root.All(MarkdownKind.Heading); }
+
+			/// The words of the document (reading times, summaries, search).
+			PlainText() : str => Root.PlainText();
+
+			/// The document as HTML.
+			ToHtml() : str => new MarkdownWriter(Options).Write(Root);
+
+			static Parse(str text, MarkdownOptions options) : MarkdownDocument
+			{
+				MarkdownDocument read = new BlockReader(options).Read(text);
+				read.Options = options;
+				return read;
+			}
+
+			static Parse(str text) : MarkdownDocument => Parse(text, new MarkdownOptions());
+	}
+
+	/// Markdown to HTML in one step.
+	public static class MarkdownText
+	{
+		public:
+			static ToHtml(str text, MarkdownOptions options) : str => new MarkdownWriter(options).Write(MarkdownDocument.Parse(text, options).Root);
+			static ToHtml(str text) : str => ToHtml(text, new MarkdownOptions());
+	}
+
+	/// Reads a document line by line, keeping the blocks that are open (the way of CommonMark's own reader).
+	public final class BlockReader
+	{
+		MarkdownOptions options;
+		MarkdownDocument document;
+		MarkdownNode tip;
+		MarkdownNode oldTip;
+		MarkdownNode lastMatched;
+		bool allClosed;
+		str line;
+		i32 number;
+		i32 offset;
+		i32 column;
+		i32 nextText;
+		i32 nextTextColumn;
+		i32 indent;
+		bool indented;
+		bool blank;
+		bool partlyTab;
+		i32 depth;
+		Dictionary<str, i32> anchors;
+
+		const i32 MostDeep = 100;
+
+		At(i32 i) : u8 => i < line.Length ? line[i] : (u8)0;
+
+		static IsSpace(u8 c) : bool => c == ' ' || c == '\t';
+
+		Advance(i32 count, bool columns)
+		{
+			loop (count > 0 && offset < line.Length)
+			{
+				if (line[offset] == '\t')
+				{
+					i32 toStop = 4 - column % 4;
+					if (columns)
+					{
+						partlyTab = toStop > count;
+						i32 n = toStop > count ? count : toStop;
+						column += n;
+						if (!partlyTab)
+							offset++;
+						count -= n;
+					}
+					else
+					{
+						partlyTab = false;
+						column += toStop;
+						offset++;
+						count--;
+					}
+				}
+				else
+				{
+					partlyTab = false;
+					offset++;
+					column++;
+					count--;
+				}
+			}
+		}
+
+		ToText()
+		{
+			offset = nextText;
+			column = nextTextColumn;
+			partlyTab = false;
+		}
+
+		FindText()
+		{
+			i32 i = offset;
+			i32 columns = column;
+			loop (i < line.Length)
+			{
+				if (line[i] == ' ')
+					columns++;
+				else if (line[i] == '\t')
+					columns += 4 - columns % 4;
+				else
+					break;
+				i++;
+			}
+			blank = i >= line.Length;
+			nextText = i;
+			nextTextColumn = columns;
+			indent = columns - column;
+			indented = indent >= 4;
+		}
+
+		AddLine()
+		{
+			if (partlyTab)
+			{
+				offset++;
+				loop (i32 i = 0..4 - column % 4)
+					tip.Lines.Append(" ");
+			}
+			if (offset < line.Length)
+				tip.Lines.Append(line.Substring(offset));
+			tip.Lines.Append("\n");
+		}
+
+		static Contains(MarkdownKind parent, MarkdownKind child) : bool
+		{
+			if (parent == MarkdownKind.Document || parent == MarkdownKind.Quote || parent == MarkdownKind.Item)
+				return child != MarkdownKind.Item;
+			return parent == MarkdownKind.List && child == MarkdownKind.Item;
+		}
+
+		AddChild(MarkdownKind kind) : MarkdownNode
+		{
+			loop (!Contains(tip.Kind, kind))
+				Finish(tip);
+			MarkdownNode made = new MarkdownNode(kind, number);
+			tip.Append(made);
+			tip = made;
+			return made;
+		}
+
+		CloseUnmatched()
+		{
+			if (allClosed)
+				return;
+			loop (oldTip != lastMatched)
+			{
+				MarkdownNode parent = oldTip.Parent ?? document.Root;
+				Finish(oldTip);
+				oldTip = parent;
+			}
+			allClosed = true;
+		}
+
+		Finish(MarkdownNode block)
+		{
+			MarkdownNode above = block.Parent ?? document.Root;
+			block.Open = false;
+			if (block.Kind == MarkdownKind.Paragraph)
+			{
+				str text = block.Lines.ToString();
+				text = text.Substring(InlineReader.References(text, document.References));
+				if (text.Trim().Length == 0)
+					block.Remove();
+				else
+					block.Text = text;
+			}
+			else if (block.Kind == MarkdownKind.Code)
+			{
+				str text = block.Lines.ToString();
+				if (!block.Flag)
+				{
+					// The blank lines at its end are not its.
+					i32 end = text.Length;
+					loop (true)
+					{
+						i32 start = end - 1;
+						loop (start > 0 && text[start - 1] != '\n')
+							start--;
+						if (start < 0 || text.Substring(start, end - start).Trim().Length > 0)
+							break;
+						end = start;
+					}
+					text = text.Substring(0, end);
+				}
+				block.Text = text;
+			}
+			else if (block.Kind == MarkdownKind.Html)
+			{
+				str text = block.Lines.ToString();
+				i32 end = text.Length;
+				loop (end > 0 && (text[end - 1] == '\n' || text[end - 1] == ' '))
+					end--;
+				block.Text = text.Substring(0, end);
+			}
+			else if (block.Kind == MarkdownKind.List)
+			{
+				block.Tight = true;
+				loop (MarkdownNode item in block.Children)
+				{
+					if (EndsWithBlank(item) && item.Next != null)
+						block.Tight = false;
+					loop (MarkdownNode part in item.Children)
+						if (EndsWithBlank(part) && (item.Next != null || part.Next != null))
+							block.Tight = false;
+				}
+			}
+			tip = above;
+		}
+
+		static EndsWithBlank(MarkdownNode block) : bool
+		{
+			MarkdownNode? at = block;
+			loop (at is MarkdownNode node)
+			{
+				if (node.EndsBlank)
+					return true;
+				if (node.Kind != MarkdownKind.List && node.Kind != MarkdownKind.Item)
+					return false;
+				at = node.Last;
+			}
+			return false;
+		}
+
+		/// Whether the line goes on with `block`: 0 yes, 1 no, 2 yes and it was all of the line.
+		Continue(MarkdownNode block) : i32
+		{
+			MarkdownKind kind = block.Kind;
+			if (kind == MarkdownKind.Document || kind == MarkdownKind.List)
+				return 0;
+			if (kind == MarkdownKind.Quote)
+			{
+				if (indented || At(nextText) != '>')
+					return 1;
+				ToText();
+				Advance(1, false);
+				if (IsSpace(At(offset)))
+					Advance(1, true);
+				return 0;
+			}
+			if (kind == MarkdownKind.Item)
+			{
+				if (blank)
+				{
+					if (block.First == null)
+						return 1;
+					ToText();
+					return 0;
+				}
+				if (indent < block.Offset + block.Padding)
+					return 1;
+				Advance(block.Offset + block.Padding, true);
+				return 0;
+			}
+			if (kind == MarkdownKind.Code)
+			{
+				if (!block.Flag)
+				{
+					if (indent >= 4)
+						Advance(4, true);
+					else if (blank)
+						ToText();
+					else
+						return 1;
+					return 0;
+				}
+				if (indent <= 3 && At(nextText) == block.Mark)
+				{
+					i32 end = nextText;
+					loop (At(end) == block.Mark)
+						end++;
+					if (end - nextText >= block.FenceLength && line.Substring(end).Trim().Length == 0)
+					{
+						Finish(block);
+						return 2;
+					}
+				}
+				i32 skip = block.Offset;
+				loop (skip > 0 && IsSpace(At(offset)))
+				{
+					Advance(1, true);
+					skip--;
+				}
+				return 0;
+			}
+			if (kind == MarkdownKind.Html)
+				return blank && block.HtmlKind >= 6 ? 1 : 0;
+			if (kind == MarkdownKind.Paragraph)
+				return blank ? 1 : 0;
+			if (kind == MarkdownKind.Table)
+				return blank ? 1 : 0;
+			return 1;
+		}
+
+		static TakesLines(MarkdownKind kind) : bool => kind == MarkdownKind.Paragraph || kind == MarkdownKind.Code || kind == MarkdownKind.Html;
+
+		/// A rule: three or more of the same mark, and nothing else but spaces.
+		IsRule() : bool
+		{
+			u8 mark = At(nextText);
+			if (mark != '*' && mark != '-' && mark != '_')
+				return false;
+			i32 count = 0;
+			loop (i32 i = nextText; i < line.Length; i++)
+			{
+				if (line[i] == mark)
+					count++;
+				else if (!IsSpace(line[i]))
+					return false;
+			}
+			return count >= 3;
+		}
+
+		/// Starts the blocks this line starts at `container`: 0 none, 1 one that holds others, 2 one that holds text.
+		Start(MarkdownNode container) : i32
+		{
+			u8 c = At(nextText);
+			if (indented)
+			{
+				if (tip.Kind != MarkdownKind.Paragraph && !blank)
+				{
+					Advance(4, true);
+					CloseUnmatched();
+					AddChild(MarkdownKind.Code);
+					return 2;
+				}
+				return 0;
+			}
+			if (c == '>' && depth < MostDeep)
+			{
+				ToText();
+				Advance(1, false);
+				if (IsSpace(At(offset)))
+					Advance(1, true);
+				CloseUnmatched();
+				AddChild(MarkdownKind.Quote);
+				return 1;
+			}
+			if (c == '#')
+			{
+				i32 end = nextText;
+				loop (At(end) == '#')
+					end++;
+				if (end - nextText <= 6 && (end == line.Length || IsSpace(At(end))))
+				{
+					CloseUnmatched();
+					MarkdownNode heading = AddChild(MarkdownKind.Heading);
+					heading.Level = end - nextText;
+					str text = line.Substring(end).Trim();
+					// The marks at its end, after a space, are not its text.
+					i32 last = text.Length;
+					loop (last > 0 && text[last - 1] == '#')
+						last--;
+					if (last == 0)
+						text = "";
+					else if (last < text.Length && IsSpace(text[last - 1]))
+						text = text.Substring(0, last).Trim();
+					heading.Text = text;
+					offset = line.Length;
+					return 2;
+				}
+			}
+			if (c == '`' || c == '~')
+			{
+				i32 end = nextText;
+				loop (At(end) == c)
+					end++;
+				str info = line.Substring(end < line.Length ? end : line.Length);
+				if (end - nextText >= 3 && (c == '~' || info.IndexOf("`") < 0))
+				{
+					CloseUnmatched();
+					MarkdownNode code = AddChild(MarkdownKind.Code);
+					code.Flag = true;
+					code.Mark = c;
+					code.FenceLength = end - nextText;
+					code.Offset = indent;
+					code.Info = InlineReader.Unescape(info.Trim());
+					offset = line.Length;
+					return 2;
+				}
+			}
+			if (c == '<' && options.Html)
+			{
+				i32 kind = HtmlStart(line.Substring(nextText), container.Kind == MarkdownKind.Paragraph || !allClosed && !blank && tip.Kind == MarkdownKind.Paragraph);
+				if (kind > 0)
+				{
+					CloseUnmatched();
+					MarkdownNode html = AddChild(MarkdownKind.Html);
+					html.HtmlKind = kind;
+					return 2;
+				}
+			}
+			if ((c == '=' || c == '-') && container.Kind == MarkdownKind.Paragraph)
+			{
+				i32 end = nextText;
+				loop (At(end) == c)
+					end++;
+				if (line.Substring(end < line.Length ? end : line.Length).Trim().Length == 0)
+				{
+					CloseUnmatched();
+					str text = container.Lines.ToString();
+					text = text.Substring(InlineReader.References(text, document.References));
+					if (text.Trim().Length > 0)
+					{
+						MarkdownNode heading = new MarkdownNode(MarkdownKind.Heading, container.Line);
+						heading.Level = c == '=' ? 1 : 2;
+						heading.Text = text.Trim();
+						container.InsertAfter(heading);
+						container.Remove();
+						tip = heading;
+						offset = line.Length;
+						return 2;
+					}
+				}
+			}
+			if (container.Kind == MarkdownKind.Paragraph && StartTable(container))
+				return 2;
+			if (IsRule())
+			{
+				CloseUnmatched();
+				AddChild(MarkdownKind.Rule);
+				offset = line.Length;
+				return 2;
+			}
+			if (depth < MostDeep && StartItem(container))
+				return 1;
+			return 0;
+		}
+
+		StartItem(MarkdownNode container) : bool
+		{
+			u8 c = At(nextText);
+			i32 end = nextText;
+			bool numbered = false;
+			i32 first = 0;
+			if (c == '*' || c == '+' || c == '-')
+				end++;
+			else if (c >= '0' && c <= '9')
+			{
+				loop (At(end) >= '0' && At(end) <= '9')
+				{
+					if (end - nextText >= 9)
+						return false;
+					first = first * 10 + (At(end) - '0');
+					end++;
+				}
+				c = At(end);
+				if (c != '.' && c != ')')
+					return false;
+				end++;
+				numbered = true;
+			}
+			else
+				return false;
+			if (end < line.Length && !IsSpace(At(end)))
+				return false;
+			bool empty = line.Substring(end < line.Length ? end : line.Length).Trim().Length == 0;
+			// Only a list that starts at 1 and says something stops a paragraph.
+			if (container.Kind == MarkdownKind.Paragraph && (empty || numbered && first != 1))
+				return false;
+			i32 itemOffset = indent;
+			i32 marker = end - nextText;
+			ToText();
+			Advance(marker, true);
+			i32 startColumn = column;
+			i32 startOffset = offset;
+			loop (true)
+			{
+				Advance(1, true);
+				if (column - startColumn >= 5 || !IsSpace(At(offset)))
+					break;
+			}
+			bool nothing = offset >= line.Length;
+			i32 after = column - startColumn;
+			i32 padding = marker + after;
+			if (after >= 5 || after < 1 || nothing)
+			{
+				padding = marker + 1;
+				column = startColumn;
+				offset = startOffset;
+				partlyTab = false;
+				if (IsSpace(At(offset)))
+					Advance(1, true);
+			}
+			CloseUnmatched();
+			if (tip.Kind != MarkdownKind.List || tip.Flag != numbered || tip.Mark != c)
+			{
+				MarkdownNode list = AddChild(MarkdownKind.List);
+				list.Flag = numbered;
+				list.Level = first;
+				list.Mark = c;
+			}
+			MarkdownNode item = AddChild(MarkdownKind.Item);
+			item.Offset = itemOffset;
+			item.Padding = padding;
+			return true;
+		}
+
+		/// The cells of a table's line, as they are written.
+		static Cells(str text) : List<str>
+		{
+			List<str> cells = new List<str>();
+			str row = text.Trim();
+			i32 i = row.StartsWith("|") ? 1 : 0;
+			StringBuilder cell = new StringBuilder();
+			Dictionary<i32, i32>? ticks = null;
+			bool ended = false;
+			loop (i < row.Length)
+			{
+				u8 c = row[i];
+				ended = false;
+				if (c == '\\' && i + 1 < row.Length && row[i + 1] == '|')
+				{
+					// `\|` is a bar of the text, in code too.
+					cell.Append("|");
+					i += 2;
+					continue;
+				}
+				if (c == '\\' && i + 1 < row.Length)
+				{
+					cell.Append(row.Substring(i, 2));
+					i += 2;
+					continue;
+				}
+				if (c == '`')
+				{
+					// A bar inside code is the code's.
+					i32 run = i;
+					loop (run < row.Length && row[run] == '`')
+						run++;
+					if (ticks == null)
+						ticks = InlineReader.LastRuns(row);
+					i32 close = ticks is Dictionary<i32, i32> last && last.ContainsKey(run - i) && last.Get(run - i) >= run ? InlineReader.CodeEnd(row, run, run - i) : -1;
+					if (close > 0)
+						cell.Append(row.Substring(i, close - i).Replace("\\|", "|"));
+					else
+						cell.Append(row, i, run - i);
+					i = close > 0 ? close : run;
+					continue;
+				}
+				if (c == '|')
+				{
+					cells.Add(cell.ToString().Trim());
+					cell = new StringBuilder();
+					ended = true;
+				}
+				else
+					cell.Append(row, i, 1);
+				i++;
+			}
+			if (!ended)
+				cells.Add(cell.ToString().Trim());
+			return cells;
+		}
+
+		/// A line of `---`, `:--`, `:-:`, `--:`: the alignments, or null when it is not one.
+		static Alignments(str text) : List<i32>?
+		{
+			loop (u8 c in text.Units())
+				if (c != '|' && c != '-' && c != ':' && !IsSpace(c))
+					return null;
+			if (text.IndexOf("-") < 0 || text.IndexOf("|") < 0 && text.IndexOf(":") < 0)
+				return null;
+			List<i32> found = new List<i32>();
+			loop (str cell in Cells(text))
+			{
+				bool left = cell.StartsWith(":");
+				bool right = cell.Length > 1 && cell.EndsWith(":");
+				str middle = cell.Substring(left ? 1 : 0, cell.Length - (left ? 1 : 0) - (right ? 1 : 0));
+				if (middle.Length == 0 || middle.Replace("-", "").Length > 0)
+					return null;
+				found.Add(left && right ? 2 : left ? 1 : right ? 3 : 0);
+			}
+			return found;
+		}
+
+		StartTable(MarkdownNode paragraph) : bool
+		{
+			if (Alignments(line.Substring(nextText)) is not List<i32> alignments)
+				return false;
+			// Its last line first: the rest is read only when there is a table.
+			u8[] units = paragraph.Lines.Bytes();
+			i32 last = paragraph.Lines.Length - 1;
+			i32 start = last;
+			loop (start > 0 && units[start - 1] != '\n')
+				start--;
+			str head = new String<u8>(units, start, last - start);
+			List<str> cells = Cells(head);
+			if (cells.Count != alignments.Count || head.IndexOf("|") < 0)
+				return false;
+			str above = new String<u8>(units, 0, last);
+			CloseUnmatched();
+			MarkdownNode table = new MarkdownNode(MarkdownKind.Table, number - 1);
+			loop (i32 a in alignments)
+				table.Lines.Append((u16)('0' + a));
+			paragraph.InsertAfter(table);
+			if (start == 0)
+				paragraph.Remove();
+			else
+			{
+				paragraph.Lines = new StringBuilder();
+				paragraph.Lines.Append(above.Substring(0, start));
+				Finish(paragraph);
+			}
+			AddRow(table, cells, true);
+			tip = table;
+			offset = line.Length;
+			return true;
+		}
+
+		/// The cells that rows shorter than their head were given.
+		i32 filled;
+
+		AddRow(MarkdownNode table, List<str> cells, bool head)
+		{
+			str alignments = table.Lines.ToString();
+			MarkdownNode row = new MarkdownNode(MarkdownKind.Row, number);
+			row.Flag = head;
+			row.Open = false;
+			// A row with fewer cells than the head is filled up, as GFM says; past so many in all it stays short, so a wide head
+			// over many short rows does not make a page thousands of times the size of its text.
+			i32 columns = alignments.Length;
+			if (cells.Count < columns)
+			{
+				if (columns - cells.Count > 100000 - filled)
+				{
+					filled = 100000;
+					columns = cells.Count;
+				}
+				else
+					filled += columns - cells.Count;
+			}
+			loop (i32 i = 0..columns)
+			{
+				MarkdownNode cell = new MarkdownNode(MarkdownKind.Cell, number);
+				cell.Level = alignments[i] - '0';
+				cell.Text = i < cells.Count ? cells[i] : "";
+				cell.Open = false;
+				row.Append(cell);
+			}
+			table.Append(row);
+		}
+
+		/// What kind of HTML block starts there (CommonMark's seven), or 0.
+		static HtmlStart(str text, bool inParagraph) : i32
+		{
+			str lower = text.ToLower();
+			loop (str name in ["<script", "<pre", "<style", "<textarea"])
+				if (lower.StartsWith(name) && (lower.Length == name.Length || IsSpace(lower[name.Length]) || lower[name.Length] == '>'))
+					return 1;
+			if (text.StartsWith("<!--"))
+				return 2;
+			if (text.StartsWith("<?"))
+				return 3;
+			if (text.StartsWith("<![CDATA["))
+				return 5;
+			if (text.Length > 2 && text[1] == '!' && Char.IsAsciiLetter(text[2]))
+				return 4;
+			i32 i = lower.StartsWith("</") ? 2 : 1;
+			i32 start = i;
+			loop (i < lower.Length && (Char.IsAsciiLetter(lower[i]) || i > start && Char.IsDigit(lower[i])))
+				i++;
+			str tag = lower.Substring(start, i - start);
+			if (tag.Length > 0 && blockTags.IndexOf(" " + tag + " ") >= 0 && (i == lower.Length || IsSpace(lower[i]) || lower[i] == '>' || lower.Substring(i).StartsWith("/>")))
+				return 6;
+			if (!inParagraph)
+			{
+				i32 end = InlineReader.TagEnd(text, 0);
+				if (end > 0 && text.Substring(end).Trim().Length == 0)
+					return 7;
+			}
+			return 0;
+		}
+
+		static str blockTags = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul ";
+
+		static HtmlEnds(i32 kind, str text) : bool
+		{
+			if (kind == 1)
+			{
+				str lower = text.ToLower();
+				return lower.IndexOf("</script>") >= 0 || lower.IndexOf("</pre>") >= 0 || lower.IndexOf("</style>") >= 0 || lower.IndexOf("</textarea>") >= 0;
+			}
+			return text.IndexOf(kind == 2 ? "-->" : kind == 3 ? "?>" : kind == 4 ? ">" : "]]>") >= 0;
+		}
+
+		Line(str text)
+		{
+			oldTip = tip;
+			offset = 0;
+			column = 0;
+			partlyTab = false;
+			line = text;
+			number++;
+			MarkdownNode container = document.Root;
+			depth = 0;
+			loop (container.Last is MarkdownNode last && last.Open)
+			{
+				FindText();
+				i32 goes = Continue(last);
+				if (goes == 2)
+					return;
+				if (goes == 1)
+					break;
+				container = last;
+				depth++;
+			}
+			allClosed = container == oldTip;
+			lastMatched = container;
+
+			bool leaf = container.Kind != MarkdownKind.Paragraph && container.Kind != MarkdownKind.Table && TakesLines(container.Kind);
+			loop (!leaf)
+			{
+				FindText();
+				i32 started = Start(container);
+				if (started == 0)
+				{
+					ToText();
+					break;
+				}
+				container = tip;
+				depth++;
+				leaf = started == 2;
+			}
+			if (container.Kind == MarkdownKind.Table)
+			{
+				if (offset < line.Length)
+				{
+					CloseUnmatched();
+					if (!blank)
+						AddRow(container, Cells(line.Substring(offset)), false);
+				}
+				return;
+			}
+			if (!allClosed && !blank && tip.Kind == MarkdownKind.Paragraph)
+			{
+				// The paragraph goes on, though the line does not say it is in its quote or its item.
+				AddLine();
+				return;
+			}
+			CloseUnmatched();
+			if (blank && container.Last is MarkdownNode before)
+				before.EndsBlank = true;
+			MarkdownKind kind = container.Kind;
+			bool lastBlank = blank && !(kind == MarkdownKind.Quote || kind == MarkdownKind.Code && container.Flag
+				|| kind == MarkdownKind.Item && container.First == null && container.Line == number);
+			MarkdownNode? up = container;
+			loop (up is MarkdownNode node)
+			{
+				node.EndsBlank = lastBlank;
+				up = node.Parent;
+				lastBlank = node.Kind == MarkdownKind.Item || node.Kind == MarkdownKind.List ? lastBlank : false;
+			}
+			if (TakesLines(kind))
+			{
+				if (!(kind == MarkdownKind.Code && container.Flag && container.Line == number))
+					AddLine();
+				if (kind == MarkdownKind.Html && container.HtmlKind <= 5 && HtmlEnds(container.HtmlKind, line.Substring(offset < line.Length ? offset : line.Length)))
+					Finish(container);
+			}
+			else if (offset < line.Length && !blank)
+			{
+				AddChild(MarkdownKind.Paragraph);
+				ToText();
+				AddLine();
+			}
+		}
+
+		/// The anchor GitHub gives a heading: lower case, letters, digits, `-` and `_`, spaces as `-`; repeated ones numbered.
+		Anchor(str text) : str
+		{
+			StringBuilder made = new StringBuilder();
+			str lower = text.Trim().ToLower();
+			i32 i = 0;
+			loop (i < lower.Length)
+			{
+				u8 c = lower[i];
+				i32 start = i;
+				i++;
+				loop (i < lower.Length && (lower[i] & 0xC0) == 0x80)
+					i++;
+				if (c >= 128 ? InlineReader.ClassOf(lower, start) == 2 : Char.IsAsciiLetter(c) || Char.IsDigit(c) || c == '-' || c == '_')
+					made.Append(lower, start, i - start);
+				else if (c == ' ')
+					made.Append("-");
+			}
+			return made.ToString();
+		}
+
+		Inside(MarkdownNode node, InlineReader inlines)
+		{
+			MarkdownNode? at = node.First;
+			loop (at is MarkdownNode child)
+			{
+				MarkdownNode? next = child.Next;
+				MarkdownKind kind = child.Kind;
+				if (kind == MarkdownKind.Quote && options.Alerts)
+					ToAlert(child);
+				else if (kind == MarkdownKind.Item)
+					ToTask(child);
+				if (kind == MarkdownKind.Paragraph || kind == MarkdownKind.Heading || kind == MarkdownKind.Cell)
+				{
+					str text = child.Text;
+					child.Text = "";
+					inlines.Read(text.Trim(), child);
+					if (kind == MarkdownKind.Heading && options.Anchors)
+					{
+						str anchor = Anchor(child.PlainText());
+						i32 seen = anchors.TryGet(anchor, 0);
+						anchors.Set(anchor, seen + 1);
+						child.Info = seen == 0 ? anchor : anchor + "-" + seen;
+					}
+				}
+				else
+					Inside(child, inlines);
+				at = next;
+			}
+		}
+
+		/// `> [!NOTE]` on a line of its own, first in a quote.
+		static ToAlert(MarkdownNode quote)
+		{
+			if (quote.First is not MarkdownNode first || first.Kind != MarkdownKind.Paragraph || !first.Text.StartsWith("[!"))
+				return;
+			i32 end = first.Text.IndexOf("]");
+			i32 stop = first.Text.IndexOf("\n");
+			if (end < 3 || stop < end || first.Text.Substring(end + 1, stop - end - 1).Trim().Length > 0)
+				return;
+			str kind = first.Text.Substring(2, end - 2);
+			loop (u8 c in kind.Units())
+				if (!Char.IsAsciiLetter(c))
+					return;
+			quote.Kind = MarkdownKind.Alert;
+			quote.Info = kind.ToLower();
+			first.Text = first.Text.Substring(stop + 1);
+			if (first.Text.Trim().Length == 0)
+				first.Remove();
+		}
+
+		static ToTask(MarkdownNode item)
+		{
+			if (item.First is not MarkdownNode first || first.Kind != MarkdownKind.Paragraph || first.Text.Length < 4)
+				return;
+			str text = first.Text;
+			if (text[0] != '[' || text[2] != ']' || text[3] != ' ' || text[1] != ' ' && text[1] != 'x' && text[1] != 'X')
+				return;
+			item.Task = text[1] == ' ' ? 1 : 2;
+			first.Text = text.Substring(4);
+		}
+
+		public:
+			new(MarkdownOptions options)
+			{
+				this.options = options;
+				document = new MarkdownDocument();
+				tip = document.Root;
+				oldTip = tip;
+				lastMatched = tip;
+				line = "";
+				anchors = new Dictionary<str, i32>();
+			}
+
+			Read(str text) : MarkdownDocument
+			{
+				List<str> lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+				if (lines.Count > 0 && lines[lines.Count - 1].Length == 0)
+					lines.RemoveAt(lines.Count - 1);
+				i32 from = 0;
+				if (options.FrontMatter && lines.Count > 1 && lines[0].Trim() == "---")
+				{
+					loop (i32 i = 1..lines.Count)
+					{
+						if (lines[i].Trim() != "---")
+							continue;
+						loop (i32 j = 1..i)
+						{
+							i32 colon = lines[j].IndexOf(":");
+							if (colon <= 0)
+								continue;
+							str value = lines[j].Substring(colon + 1).Trim();
+							if (value.Length > 1 && value.StartsWith("\"") && value.EndsWith("\""))
+								value = value.Substring(1, value.Length - 2);
+							document.FrontMatter.Set(lines[j].Substring(0, colon).Trim(), value);
+						}
+						from = i + 1;
+						break;
+					}
+				}
+				number = from;
+				loop (i32 i = from; i < lines.Count; i++)
+					Line(lines[i]);
+				loop (tip != document.Root)
+					Finish(tip);
+				Finish(document.Root);
+				Inside(document.Root, new InlineReader(options, document.References));
+				return document;
+			}
+	}
+}

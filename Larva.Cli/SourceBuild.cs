@@ -209,7 +209,7 @@ internal static class SourceBuild
     }
 
     /// <summary>Larva's libraries beside System.Core that a build links when a source names them.</summary>
-    internal static readonly string[] StandardLibraries = ["System.Bindings", "System.Data"];
+    internal static readonly string[] StandardLibraries = ["System.Bindings", "System.Data", "System.Net.Mail", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server"];
 
     /// <summary>The <see cref="StandardLibraries"/> the sources name (each file read once, as text: no language is asked).</summary>
     internal static List<string> UsedLibraries(IEnumerable<string> sources)

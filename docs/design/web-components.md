@@ -428,6 +428,8 @@ El renderer de `System.Web.Components` ya no usa el DOM del navegador directamen
 | --- | --- | --- |
 | `App.Mount(root, "#app")` | Navegador (wasm) | Dibuja el componente. Si había HTML del servidor, lo reemplaza. |
 | `App.Render(root) : str` | Cualquier build (nativo) | Dibuja una vez en memoria y devuelve el HTML (prerender). No llama a `Mounted`. |
+| `App.RenderPage(root) : str` | Cualquier build (nativo) | Una página entera para mandar a un navegador y nada más: empieza con `<!DOCTYPE html>` y no lleva marcas, así que no se puede hidratar. |
+| `App.RenderPart(root) : str` | Cualquier build (nativo) | Lo mismo sin `<!DOCTYPE html>`: una parte de una página. |
 | `App.Hydrate(root, "#app") : bool` | Navegador (wasm) | Toma el HTML que escribió `App.Render`: conserva sus nodos y conecta los eventos, sin redibujar. Si el HTML no es lo que dibuja la vista, redibuja como `Mount` y devuelve `false`. |
 | `new Server(() => new Root()).Listen(puerto)` | Nativo, con TCP | Interactivo en el servidor: el componente vive en el servidor. El navegador muestra la página, le manda cada evento y aplica los cambios que le devuelve. |
 

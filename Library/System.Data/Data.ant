@@ -3,6 +3,8 @@
 // is made unless the program makes one). A provider (System.Data.Sqlite) derives Connection and Command.
 
 import System;
+import System.Collections;
+import System.Threading;
 
 into namespace System.Data
 {
@@ -40,6 +42,10 @@ into namespace System.Data
 
 			/// Whether it is still open.
 			IsOpen() : bool;
+
+			/// Whether it can go to other hands: open, and with no transaction left halfway. A driver that cannot tell keeps this
+			/// answer, and its connections are used once.
+			virtual IsClean() : bool => false;
 
 			/// A transaction: Commit keeps what was done after it, Rollback undoes it.
 			Begin() : Transaction => new Transaction(this);
@@ -255,7 +261,7 @@ into namespace System.Data
 			{
 				if (finished)
 					throw new InvalidOperationError("the transaction has already finished");
-				connection.Execute("COMMIT");
+				connection.Execute("COMMIT"); // an error when the database undid it instead
 				finished = true;
 			}
 
@@ -269,5 +275,118 @@ into namespace System.Data
 			}
 
 			bool Finished { get => finished; }
+	}
+
+	/// Connections shared by the threads of a server: each takes one for a while (Use) and gives it back.
+	public final class ConnectionPool
+	{
+		func : Connection open;
+		List<Connection> idle;
+		Mutex guard;
+		SemaphoreSlim places;
+		bool closed;
+
+		/// Closes them all, whatever one says: the first error, or null.
+		static CloseAll(List<Connection> some) : Exception?
+		{
+			Exception? first = null;
+			loop (Connection connection in some)
+			{
+				try
+				{
+					connection.Close();
+				}
+				catch (Exception e)
+				{
+					if (first == null)
+						first = e;
+				}
+			}
+			return first;
+		}
+
+		public:
+			/// `open` opens a connection; at most `most` are open at once (who comes after waits).
+			new(func : Connection open, i32 most)
+			{
+				if (most < 1)
+					throw new ArgumentError("a pool has room for one connection at least");
+				this.open = open;
+				idle = new List<Connection>();
+				guard = new Mutex();
+				places = new SemaphoreSlim(most);
+			}
+
+			/// Runs `body` with a connection. One that comes back with a transaction halfway is closed and not used again; one
+			/// that comes back broken takes the idle ones with it, since the server that dropped it dropped them too.
+			Use(func<Connection> body)
+			{
+				places.Wait();
+				try
+				{
+					Connection? taken = null;
+					guard.Lock();
+					bool over = closed;
+					if (!over && idle.Count > 0)
+					{
+						taken = idle[idle.Count - 1];
+						idle.RemoveAt(idle.Count - 1);
+					}
+					guard.Unlock();
+					if (over)
+						throw new InvalidOperationError("the pool is closed");
+					func : Connection make = open;
+					Connection connection = taken ?? make();
+					try
+					{
+						body(connection);
+					}
+					finally
+					{
+						// Asked before the lock: it may take its time, or fail (and then it is not used again).
+						bool clean = false;
+						bool alive = false;
+						try
+						{
+							clean = connection.IsClean();
+							alive = clean || connection.IsOpen();
+						}
+						catch (Exception e)
+						{
+						}
+						List<Connection> dropped = new List<Connection>();
+						guard.Lock();
+						if (!closed && clean)
+							idle.Add(connection);
+						else
+						{
+							if (!alive)
+							{
+								dropped = idle;
+								idle = new List<Connection>();
+							}
+							dropped.Add(connection);
+						}
+						guard.Unlock();
+						CloseAll(dropped); // what they say leaving is not the body's error
+					}
+				}
+				finally
+				{
+					places.Release();
+				}
+			}
+
+			/// Closes the ones nobody has, and the others as they come back.
+			Close()
+			{
+				guard.Lock();
+				closed = true;
+				List<Connection> left = idle;
+				idle = new List<Connection>();
+				guard.Unlock();
+				if (CloseAll(left) is Exception e)
+					throw e;
+			}
 	}
 }

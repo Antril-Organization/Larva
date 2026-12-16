@@ -1,10 +1,15 @@
-// Other programs: Process.Start runs one with its standard output captured (a stream to read it from), WaitForExit gives
-// its exit code; Process.Run does all of that and returns the output as text. The command line is given as the program
-// and one argument string, quoted as that program expects (Windows passes it as is; elsewhere `/bin/sh -c` splits it).
-// Standard error goes where this program's goes; standard input is this program's.
+// Other programs. Process.Start runs one with its standard output captured (a stream to read it from), WaitForExit gives
+// its exit code; Process.Run does all of that and returns what it wrote. A ProcessStartInfo says more: the folder it
+// runs in, changes to its environment, a pipe to its standard input, its standard error apart or with its output, a time
+// limit, and a memory limit with everything it starts ended along with it.
+// The command line is the program and one argument string, quoted as that program expects (Windows passes it as is;
+// elsewhere `/bin/sh -c` splits it); ProcessStartInfo.Quote writes one argument so it is read back whole, for the system
+// the program runs on.
 
 import System.IO;
 import System.Text;
+import System.Collections;
+import System.Threading;
 
 into namespace System.Diagnostics
 {
@@ -14,11 +19,191 @@ into namespace System.Diagnostics
 		public:
 			i32 ExitCode;
 			str Output;
+			/// Its standard error, when it was captured apart ("" otherwise).
+			str Error;
+			/// Whether it was ended for running past its time limit.
+			bool TimedOut;
 
 			new(i32 exitCode, str output)
 			{
 				ExitCode = exitCode;
 				Output = output;
+				Error = "";
+			}
+
+			new(i32 exitCode, str output, str error, bool timedOut)
+			{
+				ExitCode = exitCode;
+				Output = output;
+				Error = error;
+				TimedOut = timedOut;
+			}
+	}
+
+	/// How to start a program.
+	public final class ProcessStartInfo
+	{
+		public:
+			/// The program: a path, or a name found on the PATH.
+			str FileName;
+			/// The rest of the command line, quoted as the program reads it (Quote writes one argument).
+			str Arguments;
+			/// The folder it runs in ("": this program's).
+			str WorkingDirectory;
+			/// Variables set for it on top of this program's environment (an empty value removes the variable).
+			Dictionary<str, str> Environment;
+			/// A pipe to its standard input (Process.StandardInput); otherwise it reads this program's.
+			bool RedirectStandardInput;
+			/// Its standard error on a pipe of its own (Process.StandardError); otherwise it goes where this program's goes.
+			bool RedirectStandardError;
+			/// Its standard error into the same pipe as its output (one stream, in the order they were written).
+			bool MergeStandardError;
+			/// What it starts ends along with it: when it is killed, closed, or when this program ends (Windows: a job
+			/// object; elsewhere its own process group, killed whole).
+			bool KillTree;
+			/// The most memory it may commit, in bytes (0: no limit; Windows: the job's limit, elsewhere its address space).
+			i64 MemoryLimit;
+
+			new(str fileName) : (fileName, "") { }
+
+			new(str fileName, str arguments)
+			{
+				FileName = fileName;
+				Arguments = arguments;
+				WorkingDirectory = "";
+				Environment = new Dictionary<str, str>();
+			}
+
+			/// Whether a shell reads this character as itself, with no quotes.
+			static Plain(u8 c) : bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+				|| c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=' || c == ',' || c == '+' || c == '@' || c == '%' || c >= 128;
+
+			/// An argument as a POSIX shell reads it back whole: in single quotes, where nothing is special, unless every
+			/// character is plain.
+			static ShellQuote(str argument) : str
+			{
+				bool plain = argument.Length > 0;
+				loop (u8 c in argument.Units())
+				{
+					if (!Plain(c))
+						plain = false;
+				}
+				return plain ? argument : "'" + argument.Replace("'", "'\\''") + "'";
+			}
+
+			/// One argument written so the program reads it back whole. On Windows: as it is when it has no space, tab or
+			/// quote; otherwise in double quotes, with the backslashes before a quote doubled (how Windows programs read
+			/// them). Elsewhere: quoted for the shell that splits the command line.
+			static Quote(str argument) : str
+			{
+				if (OperatingSystem.IsPosix())
+					return ShellQuote(argument);
+				if (argument.Length > 0 && argument.IndexOf(" ") < 0 && argument.IndexOf("\t") < 0 && argument.IndexOf("\"") < 0)
+					return argument;
+				StringBuilder quoted = new StringBuilder();
+				quoted.Append("\"");
+				i32 slashes = 0;
+				loop (u8 c in argument.Units())
+				{
+					if (c == '\\')
+					{
+						slashes++;
+						continue;
+					}
+					if (c == '"')
+					{
+						loop (i32 i = 0..slashes * 2 + 1)
+							quoted.Append("\\");
+						quoted.Append("\"");
+					}
+					else
+					{
+						loop (i32 i = 0..slashes)
+							quoted.Append("\\");
+						quoted.Append(new String<u8>([c]));
+					}
+					slashes = 0;
+				}
+				loop (i32 i = 0..slashes * 2)
+					quoted.Append("\\");
+				quoted.Append("\"");
+				return quoted.ToString();
+			}
+
+			/// Several arguments, each quoted, separated by spaces.
+			static Join(List<str> arguments) : str
+			{
+				StringBuilder line = new StringBuilder();
+				loop (str argument in arguments)
+				{
+					if (line.Length > 0)
+						line.Append(" ");
+					line.Append(Quote(argument));
+				}
+				return line.ToString();
+			}
+	}
+
+	/// What a pipe gives, read on a thread of its own: neither of a program's pipes fills up and stops it, and what came is
+	/// there even when the end never does.
+	internal final class Capture
+	{
+		HandleStream source;
+		MemoryStream all;
+		Mutex guard;
+		Thread reading;
+
+		Read()
+		{
+			u8[] buffer = new u8[8192];
+			try
+			{
+				loop (true)
+				{
+					i32 n = source.Read(buffer, 0, buffer.Length);
+					if (n <= 0)
+						return;
+					guard.Lock();
+					all.Write(buffer, 0, n);
+					guard.Unlock();
+				}
+			}
+			catch (IOError e)
+			{
+				// Closed while it waited: the program ran out of time.
+			}
+		}
+
+		public:
+			new(HandleStream source)
+			{
+				this.source = source;
+				all = new MemoryStream();
+				guard = new Mutex();
+				reading = new Thread(() => Read());
+				reading.Start();
+			}
+
+			/// Waits until the pipe ends, at most `milliseconds` (below 0: as long as it takes): whether it did.
+			Ended(i64 milliseconds) : bool
+			{
+				if (milliseconds < 0)
+				{
+					reading.Join();
+					return true;
+				}
+				return reading.Join((i32)milliseconds);
+			}
+
+			str Text
+			{
+				get
+				{
+					guard.Lock();
+					u8[] bytes = all.ToArray();
+					guard.Unlock();
+					return Encoding.UTF8.GetString(bytes);
+				}
 			}
 	}
 
@@ -26,19 +211,47 @@ into namespace System.Diagnostics
 	public final class Process
 	{
 		extern("proc.start") StartNative(u16[] command, u16[] arguments) : i64;
+		extern("proc.spawn") SpawnNative(u16[] command, u16[] arguments, u16[] directory, u16[] environment, i64 flags, i64 memory) : i64;
+		extern("proc.pipe") PipeOf(i64 handle, i64 which) : i64;
+		extern("proc.poll") PollNative(i64 handle, i64 milliseconds) : i64;
+		extern("proc.kill") KillNative(i64 handle) : i64;
 		extern("proc.wait") WaitNative(i64 handle) : i64;
 		extern("process.run") RunCommand(u16[] command) : i64;
 
 		i64 handle;
 		HandleStream output;
+		HandleStream? error;
+		HandleStream? input;
 		i32 exitCode;
 		bool exited;
+		bool closed;
 
 		new(i64 handle)
 		{
 			this.handle = handle;
 			output = new HandleStream(handle, "process", true, false);
 			exitCode = -1;
+			i64 errorHandle = PipeOf(handle, 2);
+			if (errorHandle >= 0)
+				error = new HandleStream(errorHandle, "process error", true, false);
+			i64 inputHandle = PipeOf(handle, 0);
+			if (inputHandle >= 0)
+				input = new HandleStream(inputHandle, "process input", false, true);
+		}
+
+		/// Everything a stream gives until its end, as text.
+		static ReadAllOf(Stream stream) : str
+		{
+			MemoryStream all = new MemoryStream();
+			u8[] buffer = new u8[8192];
+			loop (true)
+			{
+				i32 n = stream.Read(buffer, 0, buffer.Length);
+				if (n <= 0)
+					break;
+				all.Write(buffer, 0, n);
+			}
+			return Encoding.UTF8.GetString(all.ToArray());
 		}
 
 		public:
@@ -54,6 +267,31 @@ into namespace System.Diagnostics
 				return new Process(handle);
 			}
 
+			/// Starts a program as `info` says.
+			static Start(ProcessStartInfo info) : Process
+			{
+				StringBuilder changes = new StringBuilder();
+				loop (str name in info.Environment.Keys())
+				{
+					if (name.Length == 0 || name.IndexOf("=") >= 0 || name.IndexOf("\n") >= 0)
+						throw new ArgumentError("an environment variable's name cannot be empty or hold `=` or a line break: " + name);
+					str value = info.Environment.Get(name);
+					if (value.IndexOf("\n") >= 0)
+						throw new ArgumentError("an environment variable's value cannot hold a line break: " + name);
+					changes.Append(name + "=" + value + "\n");
+				}
+				i64 flags = (info.RedirectStandardInput ? 1 : 0) | (info.RedirectStandardError ? 2 : 0) | (info.MergeStandardError ? 4 : 0) | (info.KillTree ? 8 : 0);
+				if (info.FileName.Length == 0)
+					throw new ArgumentError("a program to start needs a name (FileName)");
+				// The shell reads the program's name too: a space in it would start another program.
+				str program = OperatingSystem.IsPosix() ? ProcessStartInfo.Quote(info.FileName) : info.FileName;
+				i64 handle = SpawnNative(Unicode.ToUtf16(program), Unicode.ToUtf16(info.Arguments), Unicode.ToUtf16(info.WorkingDirectory),
+					Unicode.ToUtf16(changes.ToString()), flags, info.MemoryLimit);
+				if (handle < 0)
+					throw new IOError("cannot start " + info.FileName);
+				return new Process(handle);
+			}
+
 			/// Runs `command` to the end: its exit code and everything it wrote to standard output.
 			static Run(str command, str arguments) : ProcessResult
 			{
@@ -62,37 +300,169 @@ into namespace System.Diagnostics
 				return new ProcessResult(process.WaitForExit(), output);
 			}
 
+			/// Runs a program as `info` says, its input written and its output and its error read at the same time (so no pipe
+			/// fills up and stops it), for at most `timeoutMilliseconds` (0: as long as it takes). A program past its time is
+			/// killed (with what it started, when KillTree) and its result says TimedOut, with what it had written; so is one
+			/// that ended but left another program holding its output. Its standard input, when redirected, is closed at once
+			/// (`input`, when not null, is written to it first).
+			static Run(ProcessStartInfo info, i32 timeoutMilliseconds, str? input) : ProcessResult
+			{
+				if (input != null)
+					info.RedirectStandardInput = true;
+				Process process = Start(info);
+				try
+				{
+					return Follow(process, timeoutMilliseconds, input);
+				}
+				catch (InvalidOperationError e)
+				{
+					// No thread for one of its pipes: it would wait for ever on the other end.
+					process.Kill();
+					process.WaitForExit();
+					throw e;
+				}
+			}
+
+			/// Run, once the program has started.
+			internal static Follow(Process process, i32 timeoutMilliseconds, str? input) : ProcessResult
+			{
+				i64 since = Environment.TickCount64;
+				Capture output = new Capture(process.output);
+				Capture? error = process.error is HandleStream stderr ? new Capture(stderr) : null;
+				Thread? writer = null;
+				if (process.input is HandleStream stdin)
+				{
+					Thread writing = new Thread(() =>
+					{
+						try
+						{
+							if (input is str text)
+							{
+								u8[] bytes = text.Units();
+								stdin.Write(bytes, 0, bytes.Length);
+							}
+							stdin.Close();
+						}
+						catch (IOError e)
+						{
+							// It did not read all of it (it ended, or closed its input): what it wrote still counts.
+						}
+					});
+					writing.Start();
+					writer = writing;
+				}
+				bool late = false;
+				if (timeoutMilliseconds > 0)
+				{
+					bool ended = process.PollExit(timeoutMilliseconds) && output.Ended(Left(since, timeoutMilliseconds))
+						&& (!(error is Capture e) || e.Ended(Left(since, timeoutMilliseconds)));
+					if (!ended)
+					{
+						late = true;
+						process.Kill();
+						// What it wrote before that is still in its pipes.
+						output.Ended(1000);
+						if (error is Capture e2)
+							e2.Ended(1000);
+					}
+				}
+				else
+				{
+					output.Ended(-1);
+					if (error is Capture e3)
+						e3.Ended(-1);
+				}
+				i32 code = process.WaitForExit(); // and its pipes closed: no thread waits for them any more
+				if (writer is Thread w)
+					w.Join(1000);
+				return new ProcessResult(code, output.Text, error is Capture e4 ? e4.Text : "", late);
+			}
+
+			/// What is left of `limit` milliseconds since `since`, 0 when nothing is.
+			internal static Left(i64 since, i32 limit) : i64
+			{
+				i64 left = since + limit - Environment.TickCount64;
+				return left > 0 ? left : 0;
+			}
+
+			static Run(ProcessStartInfo info, i32 timeoutMilliseconds) : ProcessResult => Run(info, timeoutMilliseconds, null);
+
 			/// What the program writes to standard output (reads block until it writes or ends).
 			HandleStream Output { get => output; }
 
-			/// All the output until the program closes it, as text.
-			ReadAll() : str
+			/// What it writes to standard error, when RedirectStandardError (otherwise an InvalidOperationError).
+			HandleStream StandardError
 			{
-				StringBuilder text = new StringBuilder();
-				u8[] buffer = new u8[4096];
-				loop (true)
+				get
 				{
-					i32 n = output.Read(buffer, 0, 4096);
-					if (n <= 0)
-						break;
-					u8[] got = new u8[n];
-					Array.Copy(buffer, 0, got, 0, n);
-					text.Append(new String<u8>(got));
+					if (error is HandleStream e)
+						return e;
+					throw new InvalidOperationError("the program's standard error was not redirected (RedirectStandardError)");
 				}
-				return text.ToString();
 			}
 
-			/// Waits for the program to end: its exit code (the output stream is closed with it).
+			/// Its standard input, when RedirectStandardInput: Close it to end the program's input.
+			HandleStream StandardInput
+			{
+				get
+				{
+					if (input is HandleStream i)
+						return i;
+					throw new InvalidOperationError("the program's standard input was not redirected (RedirectStandardInput)");
+				}
+			}
+
+			/// All the output until the program closes it, as text.
+			ReadAll() : str => ReadAllOf(output);
+
+			/// Waits for the program to end: its exit code (the handle and its pipes are closed with it).
 			WaitForExit() : i32
 			{
-				if (!exited)
+				if (!closed)
 				{
 					exitCode = (i32)WaitNative(handle);
 					exited = true;
+					closed = true;
 				}
 				return exitCode;
 			}
 
+			/// Waits up to `milliseconds` for the program to end: whether it did (ExitCode then has its code).
+			WaitForExit(i32 milliseconds) : bool => PollExit(milliseconds);
+
+			/// Waits up to `milliseconds`: whether it ended.
+			PollExit(i32 milliseconds) : bool
+			{
+				if (exited)
+					return true;
+				i64 code = PollNative(handle, milliseconds);
+				if (code == -2)
+					return false;
+				exitCode = (i32)code;
+				exited = true;
+				return true;
+			}
+
+			/// Whether it has ended.
+			bool HasExited { get => PollExit(0); }
+
 			i32 ExitCode { get => WaitForExit(); }
+
+			/// Ends it now (with what it started, when it was started with KillTree).
+			Kill()
+			{
+				if (!closed)
+					KillNative(handle);
+			}
+
+			/// Lets go of the program and its pipes; with KillTree, ends what is still running.
+			Close()
+			{
+				if (!closed)
+				{
+					output.Close();
+					closed = true;
+				}
+			}
 	}
 }

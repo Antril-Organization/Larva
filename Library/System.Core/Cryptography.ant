@@ -1,0 +1,760 @@
+// What the system's cryptography gives: random bytes for secrets, AES-GCM, ECDSA over P-256 (keys in PEM and DER, the
+// signatures DER as RFC 3279 writes them). On Windows through CNG (bcrypt.dll); elsewhere random bytes come from
+// /dev/urandom, and AES-GCM and ECDSA are a PlatformNotSupportedError.
+
+import System.Text;
+import System.IO;
+import System.Collections;
+import System.Runtime.InteropServices;
+
+into namespace System.Security.Cryptography
+{
+	/// A failure of the system's cryptography, or data that is not what it should be (a key, a tag that does not match).
+	public class CryptographicError : Exception
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// What this system cannot do.
+	public class PlatformNotSupportedError : Exception
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// The CNG functions used (handles as i64, NTSTATUS as i32: 0 is success).
+	internal static class Cng
+	{
+		public:
+			const i32 InvalidSignature = -1073700864; // STATUS_INVALID_SIGNATURE, 0xC000A000
+			const u32 RandomSystemPreferred = 2;
+			const u32 EccPublicP256 = 0x31534345;
+			const u32 EccPrivateP256 = 0x32534345;
+
+			[Import("bcrypt.dll")] unsafe static BCryptGenRandom(i64 algorithm, u8* buffer, u32 count, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptOpenAlgorithmProvider(i64* algorithm, u16* id, u16* implementation, u32 flags) : i32;
+			[Import("bcrypt.dll")] static BCryptCloseAlgorithmProvider(i64 algorithm, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptSetProperty(i64 handle, u16* property, u8* value, u32 size, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptGenerateSymmetricKey(i64 algorithm, i64* key, u8* objectBuffer, u32 objectSize, u8* secret, u32 secretSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptEncrypt(i64 key, u8* input, u32 inputSize, u8* padding, u8* iv, u32 ivSize, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptDecrypt(i64 key, u8* input, u32 inputSize, u8* padding, u8* iv, u32 ivSize, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] static BCryptDestroyKey(i64 key) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptImportKeyPair(i64 algorithm, i64 importKey, u16* blobType, i64* key, u8* input, u32 inputSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptExportKey(i64 key, i64 exportKey, u16* blobType, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptGenerateKeyPair(i64 algorithm, i64* key, u32 length, u32 flags) : i32;
+			[Import("bcrypt.dll")] static BCryptFinalizeKeyPair(i64 key, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptSignHash(i64 key, u8* padding, u8* hash, u32 hashSize, u8* signature, u32 signatureSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptVerifySignature(i64 key, u8* padding, u8* hash, u32 hashSize, u8* signature, u32 signatureSize, u32 flags) : i32;
+
+			[Import("bcrypt.dll")] unsafe static BCryptCreateHash(i64 algorithm, i64* hash, u8* objectBuffer, u32 objectSize, u8* secret, u32 secretSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptHashData(i64 hash, u8* input, u32 inputSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe static BCryptFinishHash(i64 hash, u8* output, u32 outputSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] static BCryptDestroyHash(i64 hash) : i32;
+
+			/// The text as null-terminated UTF-16 units.
+			static Wide(str text) : u16[]
+			{
+				u16[] units = Unicode.ToUtf16(text);
+				u16[] wide = new u16[units.Length + 1];
+				Array.Copy(units, 0, wide, 0, units.Length);
+				return wide;
+			}
+
+			static Check(i32 status, str what)
+			{
+				if (status != 0)
+					throw new CryptographicError(what + " failed (NTSTATUS 0x" + Convert.ToHexString([(u8)(status >> 24), (u8)(status >> 16), (u8)(status >> 8), (u8)status]) + ")");
+			}
+
+			static Require(str what)
+			{
+				if (!OperatingSystem.IsWindows())
+					throw new PlatformNotSupportedError(what + " needs the system's cryptography, which Larva uses on Windows only");
+			}
+
+			/// An algorithm provider by its CNG name (`AES`, `ECDSA_P256`).
+			static Open(str id) : i64
+			{
+				i64 handle = 0;
+				u16[] name = Wide(id);
+				unsafe { Check(BCryptOpenAlgorithmProvider(&handle, &name[0], null, 0), "BCryptOpenAlgorithmProvider(" + id + ")"); }
+				return handle;
+			}
+	}
+
+	/// PBKDF2 with the system's HMAC: its rounds are many, and the system's use the processor's own instructions. Round by
+	/// round, so that a collection of another thread never waits for all of them.
+	internal static class SystemPbkdf2
+	{
+		public:
+			static Derive(u8[] password, u8[] salt, i32 iterations, str algorithm, i32 size, i32 length) : u8[]
+			{
+				i64 provider = 0;
+				u16[] name = Cng.Wide(algorithm);
+				unsafe { Cng.Check(Cng.BCryptOpenAlgorithmProvider(&provider, &name[0], null, 8), "BCryptOpenAlgorithmProvider(" + algorithm + ")"); } // 8: HMAC
+				i64 hash = 0;
+				try
+				{
+					u8[] secret = password.Length > 0 ? password : new u8[1];
+					unsafe { Cng.Check(Cng.BCryptCreateHash(provider, &hash, null, 0, &secret[0], (u32)password.Length, 32), "BCryptCreateHash"); } // 32: used again
+					u8[] derived = new u8[length];
+					u8[] u = new u8[size];
+					u8[] t = new u8[size];
+					u8[] first = new u8[salt.Length + 4];
+					Array.Copy(salt, 0, first, 0, salt.Length);
+					i32 done = 0;
+					u32 index = 1;
+					loop (done < length)
+					{
+						loop (i32 b = 0..4)
+							first[salt.Length + b] = (u8)(index >> (u32)(24 - 8 * b));
+						Round(hash, first, u);
+						Array.Copy(u, 0, t, 0, size);
+						loop (i32 n = 1..iterations)
+						{
+							Round(hash, u, u);
+							loop (i32 b = 0..size)
+								t[b] ^= u[b];
+						}
+						i32 take = length - done < size ? length - done : size;
+						Array.Copy(t, 0, derived, done, take);
+						done += take;
+						index++;
+					}
+					return derived;
+				}
+				finally
+				{
+					if (hash != 0)
+						Cng.BCryptDestroyHash(hash);
+					Cng.BCryptCloseAlgorithmProvider(provider, 0);
+				}
+			}
+
+			static Round(i64 hash, u8[] input, u8[] output)
+			{
+				i32 status = 0;
+				unsafe
+				{
+					i32 inputLength = input.Length;
+					status = Cng.BCryptHashData(hash, &input[0], (u32)inputLength, 0);
+					i32 outputLength = output.Length;
+					if (status == 0)
+						status = Cng.BCryptFinishHash(hash, &output[0], (u32)outputLength, 0);
+				}
+				if (status != 0)
+					Cng.Check(status, "BCryptFinishHash");
+			}
+	}
+
+	/// Random bytes good for secrets (keys, tokens, salts).
+	public static class RandomNumberGenerator
+	{
+		public:
+			/// Fills `data` with random bytes.
+			static Fill(u8[] data)
+			{
+				if (data.Length == 0)
+					return;
+				if (OperatingSystem.IsWindows())
+				{
+					i32 dataLength = data.Length;
+					unsafe { Cng.Check(Cng.BCryptGenRandom(0, &data[0], (u32)dataLength, Cng.RandomSystemPreferred), "BCryptGenRandom"); }
+					return;
+				}
+				FileStream random = new FileStream("/dev/urandom", FileMode.Open, FileAccess.Read);
+				i32 done = 0;
+				loop (done < data.Length)
+				{
+					i32 n = random.Read(data, done, data.Length - done);
+					if (n <= 0)
+						throw new CryptographicError("/dev/urandom gave no bytes");
+					done += n;
+				}
+				random.Close();
+			}
+
+			/// `count` random bytes.
+			static GetBytes(i32 count) : u8[]
+			{
+				u8[] data = new u8[count];
+				Fill(data);
+				return data;
+			}
+
+			/// A random integer from `low` up to, not including, `high`.
+			static GetInt32(i32 low, i32 high) : i32
+			{
+				if (high <= low)
+					throw new ArgumentError("GetInt32: the range is empty");
+				u32 range = (u32)(high - low);
+				u32 limit = (0xFFFFFFFF / range) * range;
+				loop (true)
+				{
+					u8[] b = GetBytes(4);
+					u32 value = (u32)b[0] << 24 | (u32)b[1] << 16 | (u32)b[2] << 8 | b[3];
+					if (value < limit)
+						return low + (i32)(value % range);
+				}
+			}
+	}
+
+	/// AES in GCM mode (authenticated encryption): a 16-, 24- or 32-byte key, 12-byte nonces, 16-byte tags.
+	public final class AesGcm
+	{
+		i64 algorithm;
+		i64 key;
+
+		unsafe extern("mem.alloc") static Allocate(i64 bytes) : u8*;
+		unsafe extern("mem.free") static Release(u8* block);
+
+		/// BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO (88 bytes), then the nonce, the tag and the associated data it points at: one
+		/// block of native memory, as a collection never moves it (Release gives it back).
+		unsafe static Info(u8[] nonce, u8[] tag, u8[] associated) : u8*
+		{
+			u8* info = Allocate(116 + associated.Length);
+			loop (i32 i = 0..88)
+				info[i] = 0;
+			loop (i32 i = 0..12)
+				info[88 + i] = nonce[i];
+			loop (i32 i = 0..16)
+				info[100 + i] = tag[i];
+			loop (i32 i = 0..associated.Length)
+				info[116 + i] = associated[i];
+			*(u32*)info = 88;
+			*(u32*)(info + 4) = 1;
+			*(u8**)(info + 8) = info + 88;
+			*(u32*)(info + 16) = 12;
+			*(u8**)(info + 24) = associated.Length > 0 ? info + 116 : null;
+			*(u32*)(info + 32) = (u32)associated.Length;
+			*(u8**)(info + 40) = info + 100;
+			*(u32*)(info + 48) = 16;
+			return info;
+		}
+
+		public:
+			const i32 NonceSize = 12;
+			const i32 TagSize = 16;
+
+			new(u8[] secret)
+			{
+				Cng.Require("AesGcm");
+				if (secret.Length != 16 && secret.Length != 24 && secret.Length != 32)
+					throw new ArgumentError("AesGcm: a key is 16, 24 or 32 bytes");
+				algorithm = Cng.Open("AES");
+				u16[] property = Cng.Wide("ChainingMode");
+				u16[] mode = Cng.Wide("ChainingModeGCM");
+				unsafe
+				{
+					i32 modeLength = mode.Length;
+					Cng.Check(Cng.BCryptSetProperty(algorithm, &property[0], (u8*)&mode[0], (u32)(modeLength * 2), 0), "BCryptSetProperty(ChainingModeGCM)");
+					i64 made = 0;
+					i32 secretLength = secret.Length;
+					Cng.Check(Cng.BCryptGenerateSymmetricKey(algorithm, &made, null, 0, &secret[0], (u32)secretLength, 0), "BCryptGenerateSymmetricKey");
+					key = made;
+				}
+			}
+
+			/// `plaintext` encrypted into `ciphertext` (the same length), with its tag; `associated` is authenticated, not
+			/// encrypted (may be empty).
+			Encrypt(u8[] nonce, u8[] plaintext, u8[] ciphertext, u8[] tag, u8[] associated)
+			{
+				if (nonce.Length != 12 || tag.Length != 16 || ciphertext.Length != plaintext.Length)
+					throw new ArgumentError("AesGcm.Encrypt: a 12-byte nonce, a 16-byte tag, and the ciphertext as long as the plaintext");
+				u8[] input = plaintext.Length > 0 ? plaintext : new u8[1];
+				u8[] output = ciphertext.Length > 0 ? ciphertext : new u8[1];
+				unsafe
+				{
+					u8* info = Info(nonce, tag, associated);
+					u32 written = 0;
+					i32 status = Cng.BCryptEncrypt(key, &input[0], (u32)plaintext.Length, info, null, 0, &output[0], (u32)plaintext.Length, &written, 0);
+					loop (i32 i = 0..16)
+						tag[i] = info[100 + i];
+					Release(info);
+					Cng.Check(status, "BCryptEncrypt");
+				}
+			}
+
+			/// `ciphertext` decrypted into `plaintext`; a CryptographicError when the tag does not match (it was changed, or
+			/// another key or nonce).
+			Decrypt(u8[] nonce, u8[] ciphertext, u8[] tag, u8[] plaintext, u8[] associated)
+			{
+				if (nonce.Length != 12 || tag.Length != 16 || ciphertext.Length != plaintext.Length)
+					throw new ArgumentError("AesGcm.Decrypt: a 12-byte nonce, a 16-byte tag, and the plaintext as long as the ciphertext");
+				u8[] input = ciphertext.Length > 0 ? ciphertext : new u8[1];
+				u8[] output = plaintext.Length > 0 ? plaintext : new u8[1];
+				i32 status = 0;
+				unsafe
+				{
+					u8* info = Info(nonce, tag, associated);
+					u32 written = 0;
+					status = Cng.BCryptDecrypt(key, &input[0], (u32)ciphertext.Length, info, null, 0, &output[0], (u32)ciphertext.Length, &written, 0);
+					Release(info);
+				}
+				if (status != 0)
+				{
+					loop (i32 i = 0..plaintext.Length)
+						plaintext[i] = 0;
+					throw new CryptographicError("AesGcm: the tag does not match (the data was changed, or another key or nonce)");
+				}
+			}
+
+			/// Releases the key.
+			Dispose()
+			{
+				if (key != 0)
+				{
+					Cng.BCryptDestroyKey(key);
+					Cng.BCryptCloseAlgorithmProvider(algorithm, 0);
+					key = 0;
+				}
+			}
+	}
+
+	/// DER (the subset keys and signatures need): reading TLVs, and writing them.
+	public static class Der
+	{
+		public:
+			/// The tag at `at`, the start of its content and its length (`[tag, start, length]`); a CryptographicError when it
+			/// does not fit in `data`.
+			static Read(u8[] data, i32 at) : i32[]
+			{
+				if (at + 2 > data.Length)
+					throw new CryptographicError("DER: cut short");
+				i32 tag = data[at];
+				i32 first = data[at + 1];
+				i32 start = at + 2;
+				i32 length = first;
+				if (first >= 0x80)
+				{
+					i32 bytes = first & 0x7F;
+					if (bytes == 0 || bytes > 3 || start + bytes > data.Length)
+						throw new CryptographicError("DER: a length it cannot read");
+					length = 0;
+					loop (i32 i = 0..bytes)
+						length = length << 8 | data[start + i];
+					start += bytes;
+				}
+				if (start + length > data.Length)
+					throw new CryptographicError("DER: cut short");
+				return [tag, start, length];
+			}
+
+			/// The content of a TLV as a new array.
+			static Content(u8[] data, i32[] tlv) : u8[]
+			{
+				u8[] content = new u8[tlv[2]];
+				Array.Copy(data, tlv[1], content, 0, tlv[2]);
+				return content;
+			}
+
+			/// A TLV with that tag around `content`.
+			static Write(i32 tag, u8[] content) : u8[]
+			{
+				i32 n = content.Length;
+				i32 head = n < 0x80 ? 2 : n < 0x100 ? 3 : n < 0x10000 ? 4 : 5;
+				u8[] written = new u8[head + n];
+				written[0] = (u8)tag;
+				if (n < 0x80)
+					written[1] = (u8)n;
+				else
+				{
+					written[1] = (u8)(0x80 | (head - 2));
+					loop (i32 i = 0..head - 2)
+						written[2 + i] = (u8)(n >> (8 * (head - 3 - i)));
+				}
+				Array.Copy(content, 0, written, head, n);
+				return written;
+			}
+
+			/// The pieces one after the other.
+			static Join(List<u8[]> pieces) : u8[]
+			{
+				i32 total = 0;
+				loop (u8[] p in pieces)
+					total += p.Length;
+				u8[] joined = new u8[total];
+				i32 at = 0;
+				loop (u8[] p in pieces)
+				{
+					Array.Copy(p, 0, joined, at, p.Length);
+					at += p.Length;
+				}
+				return joined;
+			}
+
+			/// A SEQUENCE of the pieces.
+			static Sequence(List<u8[]> pieces) : u8[] => Write(0x30, Join(pieces));
+
+			/// An unsigned big-endian number as a DER INTEGER (no extra leading zeros; one when the high bit is set).
+			static Integer(u8[] value) : u8[]
+			{
+				i32 skip = 0;
+				loop (skip < value.Length - 1 && value[skip] == 0)
+					skip++;
+				bool pad = (value[skip] & 0x80) != 0;
+				u8[] content = new u8[value.Length - skip + (pad ? 1 : 0)];
+				Array.Copy(value, skip, content, pad ? 1 : 0, value.Length - skip);
+				return Write(0x02, content);
+			}
+
+			/// The text between `-----BEGIN label-----` and its END line, as bytes; null when there is no such block.
+			static FromPem(str pem, str label) : u8[]?
+			{
+				str begin = "-----BEGIN " + label + "-----";
+				i32 start = pem.IndexOf(begin);
+				if (start < 0)
+					return null;
+				start += begin.Length;
+				i32 end = pem.IndexOf("-----END " + label + "-----", start);
+				if (end < 0)
+					return null;
+				return Convert.FromBase64String(pem.Substring(start, end - start));
+			}
+
+			/// Bytes as a PEM block: Base64 in lines of 64.
+			static ToPem(u8[] data, str label) : str
+			{
+				str text = Convert.ToBase64String(data);
+				StringBuilder pem = new StringBuilder();
+				pem.Append("-----BEGIN " + label + "-----\n");
+				i32 at = 0;
+				loop (at < text.Length)
+				{
+					i32 take = text.Length - at < 64 ? text.Length - at : 64;
+					pem.Append(text.Substring(at, take));
+					pem.Append("\n");
+					at += take;
+				}
+				pem.Append("-----END " + label + "-----\n");
+				return pem.ToString();
+			}
+	}
+
+	/// An ECDSA key on P-256 (secp256r1), private or public only. Data is signed as its SHA-256; signatures are DER
+	/// (`SEQUENCE { r, s }`, RFC 3279).
+	public final class ECDsa
+	{
+		static u8[]? publicKeyOid;
+		static u8[]? curveOid;
+
+		i64 algorithm;
+		i64 key;
+		bool hasPrivate;
+		u8[] x;
+		u8[] y;
+
+		/// id-ecPublicKey (1.2.840.10045.2.1) and prime256v1 (1.2.840.10045.3.1.7), as DER OBJECT IDENTIFIERs.
+		static KeyOid() : u8[]
+		{
+			if (publicKeyOid is u8[] known)
+				return known;
+			u8[] oid = [0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+			publicKeyOid = oid;
+			return oid;
+		}
+
+		static CurveOid() : u8[]
+		{
+			if (curveOid is u8[] known)
+				return known;
+			u8[] oid = [0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
+			curveOid = oid;
+			return oid;
+		}
+
+		static Same(u8[] data, i32 start, u8[] expected) : bool
+		{
+			if (start + expected.Length > data.Length)
+				return false;
+			loop (i32 i = 0..expected.Length)
+			{
+				if (data[start + i] != expected[i])
+					return false;
+			}
+			return true;
+		}
+
+		/// A number of up to 32 bytes as exactly 32 (leading zeros added or removed).
+		static Fixed32(u8[] data, i32 start, i32 length) : u8[]
+		{
+			loop (length > 32 && data[start] == 0)
+			{
+				start++;
+				length--;
+			}
+			if (length > 32)
+				throw new CryptographicError("ECDSA: a number longer than P-256's");
+			u8[] value = new u8[32];
+			Array.Copy(data, start, value, 32 - length, length);
+			return value;
+		}
+
+		new()
+		{
+			Cng.Require("ECDsa");
+			algorithm = Cng.Open("ECDSA_P256");
+			x = new u8[32];
+			y = new u8[32];
+		}
+
+		/// The key from its point (`04 || X || Y`) and, when private, `d`.
+		Load(u8[] point, i32 at, u8[]? d)
+		{
+			if (at + 65 > point.Length || point[at] != 4)
+				throw new CryptographicError("ECDSA: the public point is not an uncompressed P-256 point");
+			Array.Copy(point, at + 1, x, 0, 32);
+			Array.Copy(point, at + 33, y, 0, 32);
+			hasPrivate = d != null;
+			u8[] blob = new u8[d != null ? 104 : 72];
+			u32 magic = d != null ? Cng.EccPrivateP256 : Cng.EccPublicP256;
+			blob[0] = (u8)magic;
+			blob[1] = (u8)(magic >> 8);
+			blob[2] = (u8)(magic >> 16);
+			blob[3] = (u8)(magic >> 24);
+			blob[4] = 32;
+			Array.Copy(x, 0, blob, 8, 32);
+			Array.Copy(y, 0, blob, 40, 32);
+			if (d is u8[] secret)
+				Array.Copy(secret, 0, blob, 72, 32);
+			u16[] type = Cng.Wide(d != null ? "ECCPRIVATEBLOB" : "ECCPUBLICBLOB");
+			unsafe
+			{
+				i64 made = 0;
+				i32 blobLength = blob.Length;
+				Cng.Check(Cng.BCryptImportKeyPair(algorithm, 0, &type[0], &made, &blob[0], (u32)blobLength, 0), "BCryptImportKeyPair");
+				key = made;
+			}
+			loop (i32 i = 0..blob.Length)
+				blob[i] = 0;
+		}
+
+		/// SEC1 ECPrivateKey: `SEQUENCE { 1, OCTET STRING d, [0] curve?, [1] BIT STRING point? }`.
+		LoadEcPrivateKey(u8[] der)
+		{
+			i32[] outer = Der.Read(der, 0);
+			i32 at = outer[1];
+			i32 end = outer[1] + outer[2];
+			i32[] version = Der.Read(der, at);
+			at = version[1] + version[2];
+			i32[] secret = Der.Read(der, at);
+			if (secret[0] != 0x04)
+				throw new CryptographicError("ECDSA: no private key in the EC PRIVATE KEY");
+			u8[] d = Fixed32(der, secret[1], secret[2]);
+			at = secret[1] + secret[2];
+			i32 pointAt = -1;
+			loop (at < end)
+			{
+				i32[] field = Der.Read(der, at);
+				if (field[0] == 0xA0 && !Same(der, field[1], CurveOid()))
+					throw new CryptographicError("ECDSA: the key is not on P-256");
+				if (field[0] == 0xA1)
+				{
+					i32[] bits = Der.Read(der, field[1]);
+					pointAt = bits[1] + 1;
+				}
+				at = field[1] + field[2];
+			}
+			if (pointAt < 0)
+				throw new CryptographicError("ECDSA: the private key does not carry its public point (write it with it: `openssl ec -in key.pem` does)");
+			Load(der, pointAt, d);
+			loop (i32 i = 0..32)
+				d[i] = 0;
+		}
+
+		/// The AlgorithmIdentifier at `at` must be id-ecPublicKey with prime256v1.
+		static CheckAlgorithm(u8[] der, i32[] identifier)
+		{
+			if (!Same(der, identifier[1], KeyOid()) || !Same(der, identifier[1] + KeyOid().Length, CurveOid()))
+				throw new CryptographicError("ECDSA: the key is not an EC key on P-256");
+		}
+
+		public:
+			/// A new key pair.
+			static Create() : ECDsa
+			{
+				ECDsa made = new ECDsa();
+				u16[] type = Cng.Wide("ECCPRIVATEBLOB");
+				u8[] blob = new u8[104];
+				unsafe
+				{
+					i64 handle = 0;
+					Cng.Check(Cng.BCryptGenerateKeyPair(made.algorithm, &handle, 256, 0), "BCryptGenerateKeyPair");
+					Cng.Check(Cng.BCryptFinalizeKeyPair(handle, 0), "BCryptFinalizeKeyPair");
+					u32 written = 0;
+					Cng.Check(Cng.BCryptExportKey(handle, 0, &type[0], &blob[0], 104, &written, 0), "BCryptExportKey");
+					made.key = handle;
+				}
+				Array.Copy(blob, 8, made.x, 0, 32);
+				Array.Copy(blob, 40, made.y, 0, 32);
+				made.hasPrivate = true;
+				return made;
+			}
+
+			/// A key from PEM: `PRIVATE KEY` (PKCS #8), `EC PRIVATE KEY` (SEC1) or `PUBLIC KEY` (SubjectPublicKeyInfo).
+			static FromPem(str pem) : ECDsa
+			{
+				if (Der.FromPem(pem, "EC PRIVATE KEY") is u8[] sec1)
+				{
+					ECDsa key = new ECDsa();
+					key.LoadEcPrivateKey(sec1);
+					return key;
+				}
+				if (Der.FromPem(pem, "PRIVATE KEY") is u8[] pkcs8)
+					return FromPkcs8PrivateKey(pkcs8);
+				if (Der.FromPem(pem, "PUBLIC KEY") is u8[] spki)
+					return FromSubjectPublicKeyInfo(spki);
+				throw new CryptographicError("ECDSA: no PRIVATE KEY, EC PRIVATE KEY or PUBLIC KEY block in the PEM text");
+			}
+
+			/// A private key from PKCS #8 DER: `SEQUENCE { 0, AlgorithmIdentifier, OCTET STRING ECPrivateKey }`.
+			static FromPkcs8PrivateKey(u8[] der) : ECDsa
+			{
+				i32[] outer = Der.Read(der, 0);
+				i32[] version = Der.Read(der, outer[1]);
+				i32[] identifier = Der.Read(der, version[1] + version[2]);
+				CheckAlgorithm(der, identifier);
+				i32[] wrapped = Der.Read(der, identifier[1] + identifier[2]);
+				ECDsa key = new ECDsa();
+				key.LoadEcPrivateKey(Der.Content(der, wrapped));
+				return key;
+			}
+
+			/// A public key from SubjectPublicKeyInfo DER.
+			static FromSubjectPublicKeyInfo(u8[] der) : ECDsa
+			{
+				i32[] outer = Der.Read(der, 0);
+				i32[] identifier = Der.Read(der, outer[1]);
+				CheckAlgorithm(der, identifier);
+				i32[] bits = Der.Read(der, identifier[1] + identifier[2]);
+				if (bits[0] != 0x03)
+					throw new CryptographicError("ECDSA: no public key in the SubjectPublicKeyInfo");
+				ECDsa key = new ECDsa();
+				key.Load(der, bits[1] + 1, null);
+				return key;
+			}
+
+			/// Whether it can sign.
+			bool HasPrivateKey { get => hasPrivate; }
+
+			/// The public key as SubjectPublicKeyInfo DER.
+			ExportSubjectPublicKeyInfo() : u8[]
+			{
+				u8[] point = new u8[66];
+				point[0] = 0;
+				point[1] = 4;
+				Array.Copy(x, 0, point, 2, 32);
+				Array.Copy(y, 0, point, 34, 32);
+				List<u8[]> identifier = new List<u8[]>();
+				identifier.Add(KeyOid());
+				identifier.Add(CurveOid());
+				List<u8[]> parts = new List<u8[]>();
+				parts.Add(Der.Sequence(identifier));
+				parts.Add(Der.Write(0x03, point));
+				return Der.Sequence(parts);
+			}
+
+			/// The public key as PEM (`PUBLIC KEY`).
+			ExportSubjectPublicKeyInfoPem() : str => Der.ToPem(ExportSubjectPublicKeyInfo(), "PUBLIC KEY");
+
+			/// The private key as SEC1 PEM (`EC PRIVATE KEY`, with the curve and the public point).
+			ExportECPrivateKeyPem() : str
+			{
+				if (!hasPrivate)
+					throw new CryptographicError("ECDSA: a public key has no private key to export");
+				u16[] type = Cng.Wide("ECCPRIVATEBLOB");
+				u8[] blob = new u8[104];
+				unsafe
+				{
+					u32 written = 0;
+					Cng.Check(Cng.BCryptExportKey(key, 0, &type[0], &blob[0], 104, &written, 0), "BCryptExportKey (the key may not allow export)");
+				}
+				u8[] d = new u8[32];
+				Array.Copy(blob, 72, d, 0, 32);
+				u8[] point = new u8[66];
+				point[1] = 4;
+				Array.Copy(x, 0, point, 2, 32);
+				Array.Copy(y, 0, point, 34, 32);
+				List<u8[]> parts = new List<u8[]>();
+				parts.Add([(u8)0x02, 0x01, 0x01]);
+				parts.Add(Der.Write(0x04, d));
+				parts.Add(Der.Write(0xA0, CurveOid()));
+				parts.Add(Der.Write(0xA1, Der.Write(0x03, point)));
+				str pem = Der.ToPem(Der.Sequence(parts), "EC PRIVATE KEY");
+				loop (i32 i = 0..32)
+					d[i] = 0;
+				loop (i32 i = 0..blob.Length)
+					blob[i] = 0;
+				return pem;
+			}
+
+			/// The DER signature of the SHA-256 of `data`.
+			SignData(u8[] data) : u8[] => SignHash(SHA256.HashData(data));
+
+			/// The DER signature of a 32-byte hash.
+			SignHash(u8[] hash) : u8[]
+			{
+				if (!hasPrivate)
+					throw new CryptographicError("ECDSA: a public key cannot sign");
+				u8[] raw = new u8[64];
+				unsafe
+				{
+					u32 written = 0;
+					i32 hashLength = hash.Length;
+					Cng.Check(Cng.BCryptSignHash(key, null, &hash[0], (u32)hashLength, &raw[0], 64, &written, 0), "BCryptSignHash");
+				}
+				u8[] r = new u8[32];
+				u8[] s = new u8[32];
+				Array.Copy(raw, 0, r, 0, 32);
+				Array.Copy(raw, 32, s, 0, 32);
+				List<u8[]> parts = new List<u8[]>();
+				parts.Add(Der.Integer(r));
+				parts.Add(Der.Integer(s));
+				return Der.Sequence(parts);
+			}
+
+			/// Whether `signature` (DER) signs the SHA-256 of `data` with this key.
+			VerifyData(u8[] data, u8[] signature) : bool => VerifyHash(SHA256.HashData(data), signature);
+
+			/// Whether `signature` (DER) signs a 32-byte hash with this key.
+			VerifyHash(u8[] hash, u8[] signature) : bool
+			{
+				u8[] raw = new u8[64];
+				try
+				{
+					i32[] outer = Der.Read(signature, 0);
+					i32[] r = Der.Read(signature, outer[1]);
+					i32[] s = Der.Read(signature, r[1] + r[2]);
+					if (outer[0] != 0x30 || r[0] != 0x02 || s[0] != 0x02 || s[1] + s[2] != signature.Length)
+						return false;
+					Array.Copy(Fixed32(signature, r[1], r[2]), 0, raw, 0, 32);
+					Array.Copy(Fixed32(signature, s[1], s[2]), 0, raw, 32, 32);
+				}
+				catch (CryptographicError e)
+				{
+					return false;
+				}
+				i32 status = 0;
+				i32 hashLength = hash.Length;
+				unsafe { status = Cng.BCryptVerifySignature(key, null, &hash[0], (u32)hashLength, &raw[0], 64, 0); }
+				if (status == 0)
+					return true;
+				if (status == Cng.InvalidSignature)
+					return false;
+				Cng.Check(status, "BCryptVerifySignature");
+				return false;
+			}
+
+			/// Releases the key.
+			Dispose()
+			{
+				if (key != 0)
+				{
+					Cng.BCryptDestroyKey(key);
+					Cng.BCryptCloseAlgorithmProvider(algorithm, 0);
+					key = 0;
+				}
+			}
+	}
+}

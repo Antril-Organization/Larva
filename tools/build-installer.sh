@@ -29,6 +29,9 @@ done
 cp -R "$root/artifacts/larva/languages" "$stage/languages"
 "$stage/larva" lib -o "$stage/System.Core.dll" --borrowcheck enforce "$root"/Library/System.Core/*.ant
 "$stage/larva" lib -o "$stage/System.Bindings.dll" "$root"/Library/System.Bindings/*.ant
+for library in System.Data System.Net.Mail System.Text.Highlighting System.Text.Markdown System.Web.Server; do
+    "$stage/larva" lib -o "$stage/$library.dll" "$root/Library/$library"/*.ant
+done
 for template in "$root"/Templates/*/; do
     "$stage/larva" new --pack "${template%/}" -o "$stage/templates"
 done
@@ -48,6 +51,11 @@ larva              the toolchain: larva new, larva build, larva lsp (the editor'
                    (packages), larva types
 System.Core.dll    the standard library programs are built with (compiled)
 System.Bindings.dll  what binding profiles are written against (larva bind --profile Profile.<ext> [library] [headers])
+System.Data.dll    databases: connections, commands and rows (SQLite, PostgreSQL)
+System.Web.Server.dll  an HTTP and HTTPS server: routes, forms, cookies, sign in, static files, a proxy
+System.Text.Highlighting.dll  code in colors, by the grammars editors use
+System.Text.Markdown.dll  Markdown to HTML, the program's own or a visitor's
+System.Net.Mail.dll  mail through an SMTP server
 languages/         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
 templates/         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)

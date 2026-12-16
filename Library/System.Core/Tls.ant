@@ -1,0 +1,1284 @@
+// TLS (System.Net.Security): TlsStream puts it around a connection, as the client (the server's certificate checked
+// against its name and the system's roots) or as the server (a TlsCertificate read from PEM, chosen by the name the
+// client asks for). On Windows through Schannel, with the versions and ciphers the system allows; elsewhere a
+// PlatformNotSupportedError.
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Security.Cryptography;
+import System.Text;
+import System.Threading;
+
+into namespace System.Net.Security
+{
+	/// A TLS connection that could not be made, or that broke.
+	public class TlsError : IOError
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// The functions of Windows used: Schannel (secur32), certificates (crypt32) and their keys (ncrypt).
+	internal static class Schannel
+	{
+		public:
+			[Import("secur32.dll")] unsafe static AcquireCredentialsHandleW(u16* principal, u16* package, u32 direction, u8* logon, u8* data, u8* getKey, u8* getKeyArgument, u8* credential, u8* expiry) : i32;
+			[Import("secur32.dll")] unsafe static FreeCredentialsHandle(u8* credential) : i32;
+			[Import("secur32.dll")] unsafe static InitializeSecurityContextW(u8* credential, u8* context, u16* target, u32 flags, u32 reserved, u32 representation, u8* input, u32 reserved2, u8* made, u8* output, u32* attributes, u8* expiry) : i32;
+			[Import("secur32.dll")] unsafe static AcceptSecurityContext(u8* credential, u8* context, u8* input, u32 flags, u32 representation, u8* made, u8* output, u32* attributes, u8* expiry) : i32;
+			[Import("secur32.dll")] unsafe static DeleteSecurityContext(u8* context) : i32;
+			[Import("secur32.dll")] unsafe static FreeContextBuffer(u8* buffer) : i32;
+			[Import("secur32.dll")] unsafe static QueryContextAttributesW(u8* context, u32 attribute, u8* value) : i32;
+			[Import("secur32.dll")] unsafe static ApplyControlToken(u8* context, u8* input) : i32;
+			[Import("secur32.dll")] unsafe static EncryptMessage(u8* context, u32 quality, u8* message, u32 sequence) : i32;
+			[Import("secur32.dll")] unsafe static DecryptMessage(u8* context, u8* message, u32 sequence, u32* quality) : i32;
+
+			[Import("crypt32.dll")] unsafe static CertCreateCertificateContext(u32 encoding, u8* data, u32 size) : u8*;
+			[Import("crypt32.dll")] unsafe static CertFreeCertificateContext(u8* certificate) : i32;
+			[Import("crypt32.dll")] unsafe static CertSetCertificateContextProperty(u8* certificate, u32 property, u32 flags, u8* value) : i32;
+			[Import("crypt32.dll")] unsafe static CertOpenSystemStoreW(i64 provider, u16* name) : i64;
+			[Import("crypt32.dll")] unsafe static CertAddEncodedCertificateToStore(i64 store, u32 encoding, u8* data, u32 size, u32 disposition, u8* added) : i32;
+			[Import("crypt32.dll")] static CertCloseStore(i64 store, u32 flags) : i32;
+
+			[Import("ncrypt.dll")] unsafe static NCryptOpenStorageProvider(i64* provider, u16* name, u32 flags) : i32;
+			[Import("ncrypt.dll")] unsafe static NCryptImportKey(i64 provider, i64 importKey, u16* type, u8* parameters, i64* key, u8* data, u32 size, u32 flags) : i32;
+			[Import("ncrypt.dll")] static NCryptDeleteKey(i64 key, u32 flags) : i32;
+			[Import("ncrypt.dll")] static NCryptFreeObject(i64 handle) : i32;
+
+			unsafe extern("mem.alloc") static Allocate(i64 bytes) : u8*;
+			unsafe extern("mem.free") static Release(u8* block);
+			unsafe extern("mem.copy") static Copy(u8* target, u8* source, i64 count);
+
+			unsafe static Zeroed(i32 bytes) : u8*
+			{
+				u8* block = Allocate(bytes);
+				loop (i32 i = 0..bytes)
+					block[i] = 0;
+				return block;
+			}
+
+			/// A null-terminated UTF-16 copy in native memory.
+			unsafe static Text(str text) : u16*
+			{
+				u16[] units = Cng.Wide(text);
+				u16* copy = (u16*)Allocate(units.Length * 2);
+				loop (i32 i = 0..units.Length)
+					copy[i] = units[i];
+				return copy;
+			}
+
+			/// A copy in native memory.
+			unsafe static Bytes(u8[] data) : u8*
+			{
+				u8* copy = Allocate(data.Length + 1);
+				loop (i32 i = 0..data.Length)
+					copy[i] = data[i];
+				return copy;
+			}
+
+			/// What a failed status means.
+			static Why(i32 status) : str
+			{
+				u32 code = (u32)status;
+				if (code == 0x80090325)
+					return "the certificate's authority is not one this machine trusts";
+				if (code == 0x80090322)
+					return "the certificate is for another name";
+				if (code == 0x80090328)
+					return "the certificate has expired";
+				if (code == 0x80090326 || code == 0x80090308)
+					return "the other end sent something that is not the TLS expected";
+				if (code == 0x80090331)
+					return "no version or cipher both ends take";
+				if (code == 0x80090327)
+					return "the certificate is not a good one";
+				if (code == 0x8009030D || code == 0x8009030E)
+					return "the certificate or its private key cannot be used";
+				if (code == 0x80092010 || code == 0x80092013)
+					return "the certificate was revoked, or that cannot be checked";
+				return "status 0x" + Convert.ToHexString([(u8)(code >> 24), (u8)(code >> 16), (u8)(code >> 8), (u8)code]);
+			}
+
+			/// A credential: for a client (its flags) or for a server's certificate. Freed with Free.
+			static Credential(bool server, i64 certificate, u32 flags) : i64
+			{
+				unsafe
+				{
+					u16* package = Text("Microsoft Unified Security Protocol Provider");
+					u8* made = Zeroed(16);
+					u8* expiry = Zeroed(8);
+					u8* list = Zeroed(8);
+					*(i64*)list = certificate;
+					u32 count = certificate != 0 ? (u32)1 : (u32)0;
+					u32 direction = server ? (u32)1 : (u32)2;
+					// SCH_CREDENTIALS (version 5: TLS 1.3 too), the system's versions and ciphers.
+					u8* data = Zeroed(96);
+					*(u32*)data = 5;
+					*(u32*)(data + 8) = count;
+					if (certificate != 0)
+						*(u8**)(data + 16) = list;
+					*(u32*)(data + 52) = flags;
+					i32 status = AcquireCredentialsHandleW(null, package, direction, null, data, null, null, made, expiry);
+					if (status != 0)
+					{
+						// SCHANNEL_CRED (version 4), for a Windows without the other.
+						loop (i32 i = 0..96)
+							data[i] = 0;
+						*(u32*)data = 4;
+						*(u32*)(data + 4) = count;
+						if (certificate != 0)
+							*(u8**)(data + 8) = list;
+						*(u32*)(data + 72) = flags;
+						status = AcquireCredentialsHandleW(null, package, direction, null, data, null, null, made, expiry);
+					}
+					Release(data);
+					Release(list);
+					Release(expiry);
+					Release((u8*)package);
+					if (status != 0)
+					{
+						Release(made);
+						throw new TlsError("TLS cannot start: " + Why(status));
+					}
+					return (i64)made;
+				}
+			}
+
+			static Free(i64 credential)
+			{
+				unsafe
+				{
+					FreeCredentialsHandle((u8*)credential);
+					Release((u8*)credential);
+				}
+			}
+	}
+
+	/// A certificate with its private key, for a server; or one alone, to trust (HttpRequest.Trusted).
+	public final class TlsCertificate
+	{
+		u8[] der;
+		i64 context;
+		i64 key;
+		str keyName;
+		i64 credential;
+		List<str> names;
+		i64 notAfter;
+
+		new(u8[] der)
+		{
+			this.der = der;
+			names = new List<str>();
+			ReadNames();
+		}
+
+		/// Every `label` block of a PEM text, in order.
+		static Blocks(str pem, str label) : List<u8[]>
+		{
+			List<u8[]> found = new List<u8[]>();
+			str end = "-----END " + label + "-----";
+			i32 from = 0;
+			loop (true)
+			{
+				i32 start = pem.IndexOf("-----BEGIN " + label + "-----", from);
+				if (start < 0)
+					return found;
+				if (Der.FromPem(pem.Substring(start), label) is not u8[] block)
+					return found;
+				found.Add(block);
+				from = pem.IndexOf(end, start) + end.Length;
+			}
+		}
+
+		static Holds(u8[] data, i32 at, u8[] expected) : bool
+		{
+			if (at + expected.Length > data.Length)
+				return false;
+			loop (i32 i = 0..expected.Length)
+				if (data[at + i] != expected[i])
+					return false;
+			return true;
+		}
+
+		/// The UTCTime or GeneralizedTime at `tlv`, in seconds since 1970.
+		static Time(u8[] data, i32[] tlv) : i64
+		{
+			str text = new String<u8>(data, tlv[1], tlv[2]);
+			if (tlv[0] == 0x17)
+				text = (text.At(0) >= '5' ? "19" : "20") + text;
+			return new DateTime(Int32.Parse(text.Substring(0, 4)), Int32.Parse(text.Substring(4, 2)), Int32.Parse(text.Substring(6, 2)),
+				Int32.Parse(text.Substring(8, 2)), Int32.Parse(text.Substring(10, 2)), Int32.Parse(text.Substring(12, 2)), DateTimeKind.Utc).ToUnixTimeSeconds();
+		}
+
+		/// Its DNS names (subjectAltName) and when it expires, from its DER.
+		ReadNames()
+		{
+			i32[] outer = Der.Read(der, 0);
+			i32[] body = Der.Read(der, outer[1]);
+			i32 at = body[1];
+			i32 end = body[1] + body[2];
+			i32 sequences = 0;
+			loop (at < end)
+			{
+				i32[] field = Der.Read(der, at);
+				at = field[1] + field[2];
+				if (field[0] == 0x30)
+				{
+					// In order: the signature's algorithm, the issuer, the validity, the subject, the key.
+					sequences++;
+					if (sequences == 3)
+					{
+						i32[] from = Der.Read(der, field[1]);
+						notAfter = Time(der, Der.Read(der, from[1] + from[2]));
+					}
+				}
+				if (field[0] != 0xA3)
+					continue;
+				i32[] list = Der.Read(der, field[1]);
+				i32 e = list[1];
+				loop (e < list[1] + list[2])
+				{
+					i32[] extension = Der.Read(der, e);
+					e = extension[1] + extension[2];
+					if (!Holds(der, extension[1], [0x06, 0x03, 0x55, 0x1D, 0x11]))
+						continue;
+					i32[] value = Der.Read(der, extension[1] + 5);
+					if (value[0] == 0x01) // critical
+						value = Der.Read(der, value[1] + value[2]);
+					i32[] alternatives = Der.Read(der, value[1]);
+					i32 n = alternatives[1];
+					loop (n < alternatives[1] + alternatives[2])
+					{
+						i32[] name = Der.Read(der, n);
+						n = name[1] + name[2];
+						if (name[0] == 0x82)
+							names.Add(new String<u8>(der, name[1], name[2]).ToLower());
+					}
+				}
+			}
+		}
+
+		/// The private key of a PEM text as PKCS #8.
+		static KeyOf(str pem) : u8[]
+		{
+			if (Der.FromPem(pem, "PRIVATE KEY") is u8[] pkcs8)
+				return pkcs8;
+			List<u8[]> pieces = new List<u8[]>();
+			List<u8[]> algorithm = new List<u8[]>();
+			if (Der.FromPem(pem, "RSA PRIVATE KEY") is u8[] rsa)
+			{
+				algorithm.Add([0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]);
+				algorithm.Add([0x05, 0x00]);
+				pieces.Add([0x02, 0x01, 0x00]);
+				pieces.Add(Der.Sequence(algorithm));
+				pieces.Add(Der.Write(0x04, rsa));
+				return Der.Sequence(pieces);
+			}
+			if (Der.FromPem(pem, "EC PRIVATE KEY") is u8[] ec)
+			{
+				// The curve: written in the key ([0]), else P-256.
+				u8[] curve = [0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
+				i32[] outer = Der.Read(ec, 0);
+				i32 at = outer[1];
+				loop (at < outer[1] + outer[2])
+				{
+					i32[] field = Der.Read(ec, at);
+					if (field[0] == 0xA0)
+						curve = Der.Content(ec, field);
+					at = field[1] + field[2];
+				}
+				algorithm.Add([0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01]);
+				algorithm.Add(curve);
+				pieces.Add([0x02, 0x01, 0x00]);
+				pieces.Add(Der.Sequence(algorithm));
+				pieces.Add(Der.Write(0x04, ec));
+				return Der.Sequence(pieces);
+			}
+			if (pem.IndexOf("-----BEGIN ENCRYPTED PRIVATE KEY-----") >= 0)
+				throw new CryptographicError("TLS: the private key is encrypted (write it without a password)");
+			throw new CryptographicError("TLS: no PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY block in the PEM text");
+		}
+
+		/// How many of this program's certificates use each key the system keeps: the last one takes it out.
+		static Mutex sharing = new Mutex();
+		static Dictionary<str, i32> shared = new Dictionary<str, i32>();
+
+		/// One more (1) or one less (-1) that uses the key: how many there are then.
+		static Share(str name, i32 change) : i32
+		{
+			sharing.Lock();
+			try
+			{
+				i32 count = shared.TryGet(name, 0) + change;
+				shared.Set(name, count);
+				return count;
+			}
+			finally
+			{
+				sharing.Unlock();
+			}
+		}
+
+		/// Gives the certificate its key. Schannel only takes a key the system keeps: it is imported into the user's keys (or
+		/// the machine's, for a service without its own) under a name made from the certificate, and Dispose takes it out.
+		Attach(u8[] pkcs8)
+		{
+			unsafe
+			{
+				u8* native = Schannel.Bytes(der);
+				u8* made = Schannel.CertCreateCertificateContext(1, native, (u32)der.Length);
+				Schannel.Release(native);
+				if (made == null)
+					throw new CryptographicError("TLS: not a certificate the system reads");
+				context = (i64)made;
+				// The name says the certificate and the key: the same pair read again is the same entry, and another never writes
+				// over one in use.
+				u8[] both = new u8[der.Length + pkcs8.Length];
+				Array.Copy(der, 0, both, 0, der.Length);
+				Array.Copy(pkcs8, 0, both, der.Length, pkcs8.Length);
+				keyName = "larva-tls-" + Convert.ToHexStringLower(SHA256.HashData(both)).Substring(0, 40);
+				loop (i32 i = 0..both.Length)
+					both[i] = 0;
+				u16* provider = Schannel.Text("Microsoft Software Key Storage Provider");
+				u16* type = Schannel.Text("PKCS8_PRIVATEKEY");
+				u16* name = Schannel.Text(keyName);
+				u8* parameters = Schannel.Zeroed(32); // NCryptBufferDesc, then its one buffer: the key's name
+				*(u32*)(parameters + 4) = 1;
+				*(u8**)(parameters + 8) = parameters + 16;
+				*(u32*)(parameters + 16) = (u32)((keyName.Length + 1) * 2);
+				*(u32*)(parameters + 20) = 45;
+				*(u8**)(parameters + 24) = (u8*)name;
+				u8* secret = Schannel.Bytes(pkcs8);
+				i64 storage = 0;
+				i64 imported = 0;
+				u32 machine = 0;
+				i32 status = Schannel.NCryptOpenStorageProvider(&storage, provider, 0);
+				if (status == 0)
+				{
+					// OVERWRITE_PERSISTED_KEY | SILENT
+					status = Schannel.NCryptImportKey(storage, 0, type, parameters, &imported, secret, (u32)pkcs8.Length, 0xC0);
+					if (status != 0)
+					{
+						machine = 0x20;
+						status = Schannel.NCryptImportKey(storage, 0, type, parameters, &imported, secret, (u32)pkcs8.Length, 0xE0);
+					}
+					Schannel.NCryptFreeObject(storage);
+				}
+				loop (i32 i = 0..pkcs8.Length)
+					secret[i] = 0;
+				Schannel.Release(secret);
+				Schannel.Release(parameters);
+				Schannel.Release((u8*)type);
+				i32 set = 0;
+				if (status == 0)
+				{
+					key = imported;
+					Share(keyName, 1);
+					u8* info = Schannel.Zeroed(48); // CRYPT_KEY_PROV_INFO
+					*(u8**)info = (u8*)name;
+					*(u8**)(info + 8) = (u8*)provider;
+					*(u32*)(info + 20) = machine;
+					set = Schannel.CertSetCertificateContextProperty(made, 2, 0, info);
+					Schannel.Release(info);
+				}
+				Schannel.Release((u8*)name);
+				Schannel.Release((u8*)provider);
+				Cng.Check(status, "TLS: reading the private key (NCryptImportKey)");
+				if (set == 0)
+					throw new CryptographicError("TLS: the certificate does not take its private key");
+			}
+		}
+
+		/// Puts an intermediate certificate among the user's (as it has to be for Schannel to send it with the server's).
+		static AddIntermediate(u8[] certificate)
+		{
+			unsafe
+			{
+				u16* name = Schannel.Text("CA");
+				i64 store = Schannel.CertOpenSystemStoreW(0, name);
+				Schannel.Release((u8*)name);
+				if (store == 0)
+					throw new CryptographicError("TLS: the system's store of intermediate certificates does not open");
+				u8* native = Schannel.Bytes(certificate);
+				i32 added = Schannel.CertAddEncodedCertificateToStore(store, 1, native, (u32)certificate.Length, 2, null);
+				Schannel.Release(native);
+				Schannel.CertCloseStore(store, 0);
+				if (added == 0)
+					throw new CryptographicError("TLS: the system does not take an intermediate certificate of the chain");
+			}
+		}
+
+		/// A distinguished name that is only a common name.
+		static Relative(str name) : u8[]
+		{
+			List<u8[]> attribute = new List<u8[]>();
+			attribute.Add([0x06, 0x03, 0x55, 0x04, 0x03]);
+			attribute.Add(Der.Write(0x0C, name.Units()));
+			List<u8[]> names = new List<u8[]>();
+			names.Add(Der.Write(0x31, Der.Sequence(attribute)));
+			return Der.Sequence(names);
+		}
+
+		public:
+			/// A server's certificate from PEM texts: the certificate first, then those between it and its authority (a "full
+			/// chain"), and its private key (PKCS #8, RSA or EC). Both may be the same text.
+			static FromPem(str certificatePem, str keyPem) : TlsCertificate
+			{
+				Cng.Require("TLS");
+				List<u8[]> chain = Blocks(certificatePem, "CERTIFICATE");
+				if (chain.Count == 0)
+					throw new CryptographicError("TLS: no CERTIFICATE block in the PEM text");
+				TlsCertificate made = new TlsCertificate(chain[0]);
+				bool ready = false;
+				try
+				{
+					made.Attach(KeyOf(keyPem));
+					loop (i32 i = 1; i < chain.Count; i++)
+						AddIntermediate(chain[i]);
+					// NO_SYSTEM_MAPPER, USE_STRONG_CRYPTO.
+					made.credential = Schannel.Credential(true, made.context, 0x00400002);
+					ready = true;
+				}
+				finally
+				{
+					if (!ready)
+						made.Dispose();
+				}
+				return made;
+			}
+
+			/// The same from files.
+			static FromPemFiles(str certificatePath, str keyPath) : TlsCertificate =>
+				FromPem(File.ReadAllText(certificatePath), File.ReadAllText(keyPath));
+
+			/// A certificate alone, to trust (no private key).
+			static Public(str pem) : TlsCertificate
+			{
+				List<u8[]> blocks = Blocks(pem, "CERTIFICATE");
+				if (blocks.Count == 0)
+					throw new CryptographicError("TLS: no CERTIFICATE block in the PEM text");
+				return new TlsCertificate(blocks[0]);
+			}
+
+			/// A new certificate that signs itself, with its key, for trying a server out (browsers do not trust it): the PEM
+			/// of both, the certificate first.
+			static SelfSigned(str host, i32 days) : str
+			{
+				ECDsa signer = ECDsa.Create();
+				u8[] algorithm = [0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02]; // ecdsa-with-SHA256
+				u8[] serial = RandomNumberGenerator.GetBytes(16);
+				serial[0] = (u8)(serial[0] & 0x7F | 1);
+				DateTime now = DateTime.UtcNow;
+				List<u8[]> validity = new List<u8[]>();
+				validity.Add(Der.Write(0x18, (now.AddDays(-1).ToString("yyyyMMddHHmmss") + "Z").Units()));
+				validity.Add(Der.Write(0x18, (now.AddDays(days).ToString("yyyyMMddHHmmss") + "Z").Units()));
+				List<u8[]> alternatives = new List<u8[]>();
+				alternatives.Add(Der.Write(0x82, host.ToLower().Units()));
+				List<u8[]> extension = new List<u8[]>();
+				extension.Add([0x06, 0x03, 0x55, 0x1D, 0x11]);
+				extension.Add(Der.Write(0x04, Der.Sequence(alternatives)));
+				List<u8[]> extensions = new List<u8[]>();
+				extensions.Add(Der.Sequence(extension));
+				List<u8[]> body = new List<u8[]>();
+				body.Add([0xA0, 0x03, 0x02, 0x01, 0x02]); // version 3
+				body.Add(Der.Integer(serial));
+				body.Add(algorithm);
+				body.Add(Relative(host));
+				body.Add(Der.Sequence(validity));
+				body.Add(Relative(host));
+				body.Add(signer.ExportSubjectPublicKeyInfo());
+				body.Add(Der.Write(0xA3, Der.Sequence(extensions)));
+				u8[] signed = Der.Sequence(body);
+				u8[] signature = signer.SignData(signed);
+				u8[] bits = new u8[signature.Length + 1];
+				Array.Copy(signature, 0, bits, 1, signature.Length);
+				List<u8[]> whole = new List<u8[]>();
+				whole.Add(signed);
+				whole.Add(algorithm);
+				whole.Add(Der.Write(0x03, bits));
+				str pem = Der.ToPem(Der.Sequence(whole), "CERTIFICATE") + signer.ExportECPrivateKeyPem();
+				signer.Dispose();
+				return pem;
+			}
+
+			/// Its bytes (DER).
+			u8[] RawData { get => der; }
+
+			/// The DNS names it is for, in lower case (`*.antril.org` any one label).
+			List<str> Names { get => names; }
+
+			/// When it expires.
+			DateTime NotAfter { get => DateTime.FromUnixTimeSeconds(notAfter); }
+
+			/// SHA-256 of it, in lower-case hexadecimal.
+			str Fingerprint { get => Convert.ToHexStringLower(SHA256.HashData(der)); }
+
+			/// Whether it is for that host.
+			Matches(str host) : bool
+			{
+				str wanted = host.ToLower();
+				loop (str name in names)
+				{
+					if (name == wanted)
+						return true;
+					i32 dot = wanted.IndexOf(".");
+					if (name.StartsWith("*.") && dot > 0 && wanted.Substring(dot) == name.Substring(1))
+						return true;
+				}
+				return false;
+			}
+
+			/// What Schannel knows it by (0: it has no private key).
+			i64 Credential { get => credential; }
+
+			/// Lets go of it, its private key taken out of the system's. No connection may be using it.
+			Dispose()
+			{
+				if (credential != 0)
+					Schannel.Free(credential);
+				credential = 0;
+				if (context != 0)
+				{
+					unsafe { Schannel.CertFreeCertificateContext((u8*)context); }
+				}
+				context = 0;
+				if (key != 0)
+				{
+					if (Share(keyName, -1) == 0)
+						Schannel.NCryptDeleteKey(key, 0);
+					else
+						Schannel.NCryptFreeObject(key);
+				}
+				key = 0;
+			}
+	}
+
+	/// TLS around a stream: what is written goes encrypted, what is read comes decrypted.
+	public final class TlsStream : Stream
+	{
+		Stream inner;
+		bool server;
+		i64 credential;
+		str target;
+
+		/// Schannel's side, in native memory (no collection moves it): the context at 0 (16 bytes) and the buffers that
+		/// describe each call. Reading uses 24..192, writing 192..384: one thread may do each.
+		i64 state;
+		bool hasContext;
+		/// Bytes of the connection not decrypted yet.
+		i64 incoming;
+		i32 incomingSize;
+		i32 incomingCount;
+		u8[] received;
+		/// What was decrypted and not read yet.
+		u8[] plain;
+		i32 plainAt;
+		i32 plainEnd;
+		bool ended;
+
+		i32 header;
+		i32 trailer;
+		i32 largest;
+		i64 outgoing;
+		u8[] wire;
+
+		bool closed;
+		/// Who is using the native memory: the stream itself, and each call in progress. The last one frees it.
+		AtomicI32 users;
+		/// 1 from the first call that closes it on.
+		AtomicI32 closing;
+		Mutex writing;
+
+		static Mutex clientLock = new Mutex();
+		static i64 clientCredential;
+		static i64 pinnedCredential;
+
+		/// The credential of every client connection (made once): the system checks the certificate, or (`pinned`) this does.
+		static ClientCredential(bool pinned) : i64
+		{
+			clientLock.Lock();
+			try
+			{
+				if (pinned)
+				{
+					if (pinnedCredential == 0)
+						pinnedCredential = Schannel.Credential(false, 0, 0x00400018); // USE_STRONG_CRYPTO, NO_DEFAULT_CREDS, MANUAL_CRED_VALIDATION
+					return pinnedCredential;
+				}
+				if (clientCredential == 0)
+					clientCredential = Schannel.Credential(false, 0, 0x00400030); // USE_STRONG_CRYPTO, NO_DEFAULT_CREDS, AUTO_CRED_VALIDATION
+				return clientCredential;
+			}
+			finally
+			{
+				clientLock.Unlock();
+			}
+		}
+
+		new(Stream inner, bool server, i64 credential, str target)
+		{
+			this.inner = inner;
+			this.server = server;
+			this.credential = credential;
+			this.target = target;
+			received = new u8[16384];
+			plain = new u8[0];
+			wire = new u8[0];
+			users = new AtomicI32(1);
+			closing = new AtomicI32(0);
+			writing = new Mutex();
+			ServerName = "";
+			incomingSize = 34816;
+			unsafe
+			{
+				state = (i64)Schannel.Zeroed(384);
+				incoming = (i64)Schannel.Allocate(incomingSize);
+			}
+		}
+
+		/// One more user of the native memory, unless it was freed.
+		Take() : bool
+		{
+			loop (true)
+			{
+				i32 now = users.Load();
+				if (now <= 0)
+					return false;
+				if (users.CompareExchange(now + 1, now) == now)
+					return true;
+			}
+		}
+
+		Enter()
+		{
+			if (!Take())
+				throw new IOError("the TLS connection is closed");
+			if (closed)
+			{
+				Leave();
+				throw new IOError("the TLS connection is closed");
+			}
+		}
+
+		Leave()
+		{
+			if (users.Decrement() == 0)
+				Free();
+		}
+
+		Free()
+		{
+			if (state == 0)
+				return;
+			unsafe
+			{
+				if (hasContext)
+					Schannel.DeleteSecurityContext((u8*)state);
+				Schannel.Release((u8*)state);
+				Schannel.Release((u8*)incoming);
+				if (outgoing != 0)
+					Schannel.Release((u8*)outgoing);
+			}
+			state = 0;
+			incoming = 0;
+			outgoing = 0;
+			hasContext = false;
+		}
+
+		/// More bytes of the connection: false at its end.
+		Receive() : bool
+		{
+			i32 n = inner.Read(received, 0, received.Length);
+			if (n <= 0)
+				return false;
+			unsafe
+			{
+				if (incomingCount + n > incomingSize)
+				{
+					if (incomingSize > 1048576)
+						throw new TlsError("TLS: the other end sent a message too long");
+					i32 larger = incomingSize * 2 + n;
+					u8* grown = Schannel.Allocate(larger);
+					Schannel.Copy(grown, (u8*)incoming, incomingCount);
+					Schannel.Release((u8*)incoming);
+					incoming = (i64)grown;
+					incomingSize = larger;
+				}
+				Schannel.Copy((u8*)incoming + incomingCount, &received[0], n);
+			}
+			incomingCount += n;
+			return true;
+		}
+
+		/// Keeps only the last `count` of the bytes waiting.
+		KeepLast(i32 count)
+		{
+			if (count > 0 && count < incomingCount)
+			{
+				unsafe { Schannel.Copy((u8*)incoming, (u8*)incoming + (incomingCount - count), count); }
+			}
+			incomingCount = count;
+		}
+
+		/// Writes `count` native bytes to the connection.
+		unsafe Send(u8* data, i32 count)
+		{
+			u8[] bytes = new u8[count];
+			Schannel.Copy(&bytes[0], data, count);
+			inner.Write(bytes, 0, count);
+			inner.Flush();
+		}
+
+		/// One message of the handshake: what is waiting goes in (when `useInput`), what comes out is sent.
+		unsafe Step(bool useInput) : i32
+		{
+			u8* s = (u8*)state;
+			loop (i32 i = 32..192)
+				s[i] = 0;
+			// SecBufferDesc { version, count, buffers } at 32 and 112; their SecBuffers { size, type, pointer } after each.
+			*(u32*)(s + 36) = 2;
+			*(u8**)(s + 40) = s + 48;
+			*(u32*)(s + 48) = (u32)incomingCount;
+			*(u32*)(s + 52) = 2; // TOKEN
+			*(i64*)(s + 56) = incoming;
+			*(u32*)(s + 116) = 1;
+			*(u8**)(s + 120) = s + 128;
+			*(u32*)(s + 132) = 2;
+			u32 attributes = 0;
+			i32 status = 0;
+			u8* context = hasContext ? s : null;
+			if (server)
+			{
+				// SEQUENCE | REPLAY | CONFIDENTIALITY | ALLOCATE_MEMORY | EXTENDED_ERROR | STREAM
+				status = Schannel.AcceptSecurityContext((u8*)credential, context, s + 32, 0x1811C, 0, s, s + 112, &attributes, s + 24);
+			}
+			else
+			{
+				u16* name = Schannel.Text(target);
+				u8* input = useInput ? s + 32 : null;
+				// SEQUENCE | REPLAY | CONFIDENTIALITY | USE_SUPPLIED_CREDS | ALLOCATE_MEMORY | EXTENDED_ERROR | STREAM
+				status = Schannel.InitializeSecurityContextW((u8*)credential, context, name, 0xC19C, 0, 0, input, 0, s, s + 112, &attributes, s + 24);
+				Schannel.Release((u8*)name);
+			}
+			if (status >= 0)
+				hasContext = true;
+			i32 size = (i32)*(u32*)(s + 128);
+			u8* token = *(u8**)(s + 136);
+			if (token != null)
+			{
+				try
+				{
+					if (size > 0)
+						Send(token, size);
+				}
+				finally
+				{
+					Schannel.FreeContextBuffer(token);
+				}
+			}
+			return status;
+		}
+
+		/// The handshake, or what TLS 1.3 sends after it: until both ends agree.
+		Handshake(bool useInput)
+		{
+			bool first = !useInput && !server;
+			loop (true)
+			{
+				if (!first && incomingCount == 0 && !Receive())
+					throw new TlsError("TLS: the other end closed the connection during the handshake");
+				i32 status = 0;
+				i32 extra = 0;
+				unsafe
+				{
+					status = Step(!first);
+					u8* s = (u8*)state;
+					// The second input buffer says how much of what was given is of the next message.
+					if (!first && *(u32*)(s + 68) == 5)
+						extra = (i32)*(u32*)(s + 64);
+				}
+				u32 code = (u32)status;
+				if (code == 0x80090318) // INCOMPLETE_MESSAGE
+				{
+					if (!Receive())
+						throw new TlsError("TLS: the other end closed the connection during the handshake");
+					continue;
+				}
+				if (status < 0)
+					throw new TlsError("TLS with " + (server ? "a client" : target) + " failed: " + Schannel.Why(status));
+				if (!first && code != 0x00090320) // INCOMPLETE_CREDENTIALS: asked again with the same input, without a certificate
+					KeepLast(extra);
+				first = false;
+				if (status == 0)
+					return;
+			}
+		}
+
+		/// After the handshake: how much each record takes.
+		Sizes()
+		{
+			unsafe
+			{
+				u8* sizes = Schannel.Zeroed(32);
+				i32 status = Schannel.QueryContextAttributesW((u8*)state, 4, sizes);
+				header = (i32)*(u32*)sizes;
+				trailer = (i32)*(u32*)(sizes + 4);
+				largest = (i32)*(u32*)(sizes + 8);
+				Schannel.Release(sizes);
+				if (status != 0)
+					throw new TlsError("TLS: " + Schannel.Why(status));
+				outgoing = (i64)Schannel.Allocate(header + largest + trailer);
+			}
+			wire = new u8[header + largest + trailer];
+		}
+
+		/// The other end's certificate (DER).
+		Certificate() : u8[]
+		{
+			unsafe
+			{
+				u8* found = Schannel.Zeroed(8);
+				i32 status = Schannel.QueryContextAttributesW((u8*)state, 0x53, found);
+				u8* certificate = *(u8**)found;
+				Schannel.Release(found);
+				if (status != 0 || certificate == null)
+					throw new TlsError("TLS: the server sent no certificate");
+				u8* data = *(u8**)(certificate + 8);
+				u8[] der = new u8[(i32)*(u32*)(certificate + 16)];
+				loop (i32 i = 0..der.Length)
+					der[i] = data[i];
+				Schannel.CertFreeCertificateContext(certificate);
+				return der;
+			}
+		}
+
+		/// The client's first message (after 5 bytes, as in a record of its own), or null while there is more of it to come.
+		/// What is not one comes back empty: the handshake says what is wrong with it.
+		Hello() : u8[]?
+		{
+			if (incomingCount > 131072)
+				throw new TlsError("TLS: the client's first message is too long");
+			// First how much there is: the records waiting, and the length the message says.
+			i32 at = 0;
+			i32 have = 0;
+			i32 wanted = 0;
+			bool whole = false;
+			unsafe
+			{
+				u8* data = (u8*)incoming;
+				loop (!whole && at + 5 <= incomingCount)
+				{
+					if (data[at] != 22)
+						return new u8[0];
+					i32 size = (i32)data[at + 3] << 8 | (i32)data[at + 4];
+					if (at + 5 + size > incomingCount)
+						break;
+					loop (i32 i = 0; i < size && have + i < 4; i++)
+						if (have + i > 0)
+							wanted = wanted << 8 | (i32)data[at + 5 + i];
+					have += size;
+					at += 5 + size;
+					whole = have >= 4 && have >= 4 + wanted;
+				}
+				if (wanted > 65536)
+					throw new TlsError("TLS: the client's first message is too long");
+				if (!whole)
+					return null;
+				u8[] message = new u8[5 + have];
+				message[0] = 22;
+				i32 from = 0;
+				i32 to = 5;
+				loop (from < at)
+				{
+					i32 size = (i32)data[from + 3] << 8 | (i32)data[from + 4];
+					loop (i32 i = 0..size)
+						message[to + i] = data[from + 5 + i];
+					to += size;
+					from += 5 + size;
+				}
+				return message;
+			}
+		}
+
+		static Two(u8[] data, i32 at) : i32 => (i32)data[at] << 8 | (i32)data[at + 1];
+
+		/// The name a client's first message asks for (server_name), or "" when it names none.
+		static AskedName(u8[] hello) : str
+		{
+			i32 n = hello.Length;
+			// The record (5), the message (4), the version (2), the random (32).
+			if (n < 44 || hello[0] != 22 || hello[5] != 1)
+				return "";
+			i32 at = 44 + hello[43];
+			if (at + 2 > n)
+				return "";
+			at += 2 + Two(hello, at);
+			if (at + 1 > n)
+				return "";
+			at += 1 + hello[at];
+			if (at + 2 > n)
+				return "";
+			i32 end = at + 2 + Two(hello, at);
+			at += 2;
+			loop (at + 4 <= end && at + 4 <= n)
+			{
+				i32 type = Two(hello, at);
+				i32 length = Two(hello, at + 2);
+				at += 4;
+				if (type == 0 && length >= 5 && at + length <= n && hello[at + 2] == 0)
+				{
+					i32 size = Two(hello, at + 3);
+					if (size <= length - 5)
+						return new String<u8>(hello, at + 5, size).ToLower();
+				}
+				at += length;
+			}
+			return "";
+		}
+
+		/// Takes the next record: false at the end of what the other end writes.
+		Decrypt() : bool
+		{
+			loop (true)
+			{
+				if (incomingCount == 0 && !Receive())
+					return false;
+				i32 status = 0;
+				i32 extra = 0;
+				i32 size = 0;
+				unsafe
+				{
+					u8* s = (u8*)state;
+					loop (i32 i = 32..112)
+						s[i] = 0;
+					*(u32*)(s + 36) = 4;
+					*(u8**)(s + 40) = s + 48;
+					*(u32*)(s + 48) = (u32)incomingCount;
+					*(u32*)(s + 52) = 1; // DATA
+					*(i64*)(s + 56) = incoming;
+					status = Schannel.DecryptMessage(s, s + 32, 0, null);
+					if (status >= 0)
+					{
+						loop (i32 b = 1..4)
+						{
+							u8* buffer = s + 48 + b * 16;
+							u32 type = *(u32*)(buffer + 4);
+							i32 count = (i32)*(u32*)buffer;
+							if (type == 1 && count > 0)
+							{
+								if (plain.Length < count)
+									plain = new u8[count < 16384 ? 16384 : count];
+								Schannel.Copy(&plain[0], *(u8**)(buffer + 8), count);
+								size = count;
+							}
+							else if (type == 5)
+								extra = count;
+						}
+					}
+				}
+				u32 code = (u32)status;
+				if (code == 0x80090318) // INCOMPLETE_MESSAGE
+				{
+					if (!Receive())
+						throw new TlsError("TLS: the connection closed in the middle of a record");
+					continue;
+				}
+				if (status < 0)
+					throw new TlsError("TLS: what arrived cannot be decrypted (" + Schannel.Why(status) + ")");
+				KeepLast(extra);
+				plainAt = 0;
+				plainEnd = size;
+				if (code == 0x00090317) // CONTEXT_EXPIRED: the other end will write no more
+				{
+					ended = true;
+					return size > 0;
+				}
+				if (code == 0x00090321 && incomingCount > 0) // RENEGOTIATE: a message of the handshake's kind (TLS 1.3's tickets and new keys)
+				{
+					writing.Lock();
+					try
+					{
+						Handshake(true);
+					}
+					finally
+					{
+						writing.Unlock();
+					}
+				}
+				if (size > 0)
+					return true;
+			}
+		}
+
+		/// Says this end will write no more (close_notify).
+		Goodbye()
+		{
+			unsafe
+			{
+				u8* s = (u8*)state;
+				loop (i32 i = 192..384)
+					s[i] = 0;
+				*(u32*)(s + 192) = 1; // SCHANNEL_SHUTDOWN, described at 200 (its buffer at 216)
+				*(u32*)(s + 204) = 1;
+				*(u8**)(s + 208) = s + 216;
+				*(u32*)(s + 216) = 4;
+				*(u32*)(s + 220) = 2;
+				*(u8**)(s + 224) = s + 192;
+				if (Schannel.ApplyControlToken(s, s + 200) != 0)
+					return;
+				*(u32*)(s + 244) = 1; // what comes out, described at 240 (its buffer at 256)
+				*(u8**)(s + 248) = s + 256;
+				*(u32*)(s + 260) = 2;
+				u32 attributes = 0;
+				i32 status = 0;
+				if (server)
+					status = Schannel.AcceptSecurityContext((u8*)credential, s, null, 0x1811C, 0, s, s + 240, &attributes, s + 280);
+				else
+					status = Schannel.InitializeSecurityContextW((u8*)credential, s, null, 0xC19C, 0, 0, null, 0, s, s + 240, &attributes, s + 280);
+				u8* token = *(u8**)(s + 264);
+				if (token == null)
+					return;
+				try
+				{
+					if (status >= 0 && *(u32*)(s + 256) > 0)
+						Send(token, (i32)*(u32*)(s + 256));
+				}
+				finally
+				{
+					Schannel.FreeContextBuffer(token);
+				}
+			}
+		}
+
+		public:
+			/// TLS as the client of `host`, over a connection to it: its certificate must be for that name and from an authority
+			/// this machine trusts. With `trusted`, it must be that very certificate instead (a server of one's own).
+			static Client(Stream connection, str host, TlsCertificate? trusted) : TlsStream
+			{
+				Cng.Require("TLS");
+				TlsStream made = new TlsStream(connection, false, ClientCredential(trusted != null), host);
+				bool ready = false;
+				try
+				{
+					made.Handshake(false);
+					if (trusted is TlsCertificate expected && !CryptographicOperations.FixedTimeEquals(made.Certificate(), expected.RawData))
+						throw new TlsError("TLS with " + host + " failed: its certificate is not the one trusted");
+					made.Sizes();
+					ready = true;
+				}
+				finally
+				{
+					if (!ready)
+						made.Abort();
+				}
+				return made;
+			}
+
+			static Client(Stream connection, str host) : TlsStream => Client(connection, host, null);
+
+			/// TLS as the server: `choose` gives the certificate for the name the client asks for ("" when it names none), or
+			/// null to refuse it.
+			static Server(Stream connection, func<str> : TlsCertificate? choose) : TlsStream
+			{
+				Cng.Require("TLS");
+				TlsStream made = new TlsStream(connection, true, 0, "");
+				bool ready = false;
+				try
+				{
+					// The client's first message, whole, whatever records it comes in: it says the name.
+					u8[]? hello = made.Hello();
+					loop (hello == null)
+					{
+						if (!made.Receive())
+							throw new TlsError("TLS: the client closed the connection during the handshake");
+						hello = made.Hello();
+					}
+					str name = AskedName(hello ?? new u8[0]);
+					if (choose(name) is not TlsCertificate certificate)
+						throw new TlsError("TLS: no certificate for " + (name.Length > 0 ? name : "a client that names no host"));
+					if (certificate.Credential == 0)
+						throw new TlsError("TLS: the certificate has no private key");
+					made.credential = certificate.Credential;
+					made.ServerName = name;
+					made.Handshake(true);
+					made.Sizes();
+					ready = true;
+				}
+				finally
+				{
+					if (!ready)
+						made.Abort();
+				}
+				return made;
+			}
+
+			static Server(Stream connection, TlsCertificate certificate) : TlsStream => Server(connection, name => certificate);
+
+			/// The name the client asked for (a server's stream).
+			str ServerName { get; private set; }
+
+			/// The version agreed: "TLS 1.2", "TLS 1.3".
+			str Protocol
+			{
+				get
+				{
+					Enter();
+					try
+					{
+						unsafe
+						{
+							u8* info = Schannel.Zeroed(32);
+							i32 status = Schannel.QueryContextAttributesW((u8*)state, 0x5A, info);
+							u32 protocol = *(u32*)info;
+							Schannel.Release(info);
+							if (status != 0)
+								return "TLS";
+							return (protocol & 0x3000) != 0 ? "TLS 1.3" : (protocol & 0xC00) != 0 ? "TLS 1.2" : "TLS";
+						}
+					}
+					finally
+					{
+						Leave();
+					}
+				}
+			}
+
+			/// Whether the other end said it will write no more (close_notify): an end without it may be a cut.
+			bool Finished { get => ended; }
+
+			override bool CanRead { get => !closed; }
+
+			override bool CanWrite { get => !closed; }
+
+			override Read(u8[] buffer, i32 offset, i32 count) : i32
+			{
+				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
+					throw new ArgumentError("TlsStream.Read: the range is outside the buffer");
+				if (count == 0)
+					return 0;
+				Enter();
+				try
+				{
+					if (plainAt == plainEnd && (ended || !Decrypt()))
+						return 0;
+					i32 n = plainEnd - plainAt < count ? plainEnd - plainAt : count;
+					Array.Copy(plain, plainAt, buffer, offset, n);
+					plainAt += n;
+					return n;
+				}
+				finally
+				{
+					Leave();
+				}
+			}
+
+			override Write(u8[] buffer, i32 offset, i32 count)
+			{
+				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
+					throw new ArgumentError("TlsStream.Write: the range is outside the buffer");
+				Enter();
+				try
+				{
+					writing.Lock();
+					try
+					{
+						i32 at = offset;
+						i32 left = count;
+						loop (left > 0)
+						{
+							i32 n = left < largest ? left : largest;
+							i32 total = 0;
+							unsafe
+							{
+								u8* s = (u8*)state;
+								u8* o = (u8*)outgoing;
+								Schannel.Copy(o + header, &buffer[at], n);
+								loop (i32 i = 192..280)
+									s[i] = 0;
+								*(u32*)(s + 196) = 4;
+								*(u8**)(s + 200) = s + 208;
+								*(u32*)(s + 208) = (u32)header;
+								*(u32*)(s + 212) = 7; // STREAM_HEADER
+								*(u8**)(s + 216) = o;
+								*(u32*)(s + 224) = (u32)n;
+								*(u32*)(s + 228) = 1; // DATA
+								*(u8**)(s + 232) = o + header;
+								*(u32*)(s + 240) = (u32)trailer;
+								*(u32*)(s + 244) = 6; // STREAM_TRAILER
+								*(u8**)(s + 248) = o + header + n;
+								i32 status = Schannel.EncryptMessage(s, 0, s + 192, 0);
+								if (status != 0)
+									throw new TlsError("TLS: cannot encrypt (" + Schannel.Why(status) + ")");
+								total = (i32)(*(u32*)(s + 208) + *(u32*)(s + 224) + *(u32*)(s + 240));
+								Schannel.Copy(&wire[0], o, total);
+							}
+							inner.Write(wire, 0, total);
+							at += n;
+							left -= n;
+						}
+					}
+					finally
+					{
+						writing.Unlock();
+					}
+				}
+				finally
+				{
+					Leave();
+				}
+			}
+
+			override Flush() { inner.Flush(); }
+
+			/// Tells the other end (when it can) and closes the connection.
+			override Close()
+			{
+				if (closed || !Take())
+					return;
+				try
+				{
+					// Not while another thread writes: the connection is cut under it instead.
+					if (writing.TryLock())
+					{
+						try
+						{
+							if (!closed)
+								Goodbye();
+						}
+						catch (IOError e)
+						{
+							// The other end is gone already.
+						}
+						finally
+						{
+							writing.Unlock();
+						}
+					}
+				}
+				finally
+				{
+					Leave();
+				}
+				Abort();
+			}
+
+			/// Closes the connection without a word.
+			Abort()
+			{
+				if (closing.Exchange(1) != 0)
+					return;
+				closed = true;
+				try
+				{
+					inner.Close();
+				}
+				finally
+				{
+					Leave();
+				}
+			}
+
+			destroy() { Free(); }
+	}
+}

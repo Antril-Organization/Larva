@@ -1,0 +1,1082 @@
+// Compressed data (System.IO.Compression): Deflate (RFC 1951) both ways, GZip around it (RFC 1952), CRC-32, and zip
+// archives read and written (ZipArchive, ZipWriter). Everything in memory.
+
+import System.Collections;
+import System.IO;
+import System.Text;
+
+into namespace System.IO.Compression
+{
+	/// Compressed data that is not what it should be.
+	public class InvalidDataError : IOError
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// The CRC-32 of zip and gzip.
+	public static class Crc32
+	{
+		static u32[] table = Table();
+
+		static Table() : u32[]
+		{
+			u32[] made = new u32[256];
+			loop (i32 i = 0..256)
+			{
+				u32 c = (u32)i;
+				loop (i32 k = 0..8)
+					c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+				made[i] = c;
+			}
+			return made;
+		}
+
+		public:
+			static Of(u8[] data) : u32 => Of(data, 0, data.Length);
+
+			static Of(u8[] data, i32 offset, i32 count) : u32
+			{
+				u32[] t = table;
+				u32 c = 0xFFFFFFFF;
+				loop (i32 i = offset..offset + count)
+					c = t[(i32)((c ^ data[i]) & 0xFF)] ^ (c >> 8);
+				return c ^ 0xFFFFFFFF;
+			}
+	}
+
+	/// The tables of Deflate's lengths and distances.
+	internal static class DeflateTables
+	{
+		public:
+			static i32[] LengthBase = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+			static i32[] LengthExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+			static i32[] DistanceBase = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+			static i32[] DistanceExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+			/// The order the lengths of the code-length code come in.
+			static i32[] Order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+	}
+
+	/// A Huffman code to decode: the short codes by a table of 9 bits, the longer ones bit by bit.
+	internal final class HuffmanDecoder
+	{
+		public:
+			i32[] Fast;
+			i32[] Counts;
+			i32[] Symbols;
+
+			new(i32[] lengths, i32 from, i32 n)
+			{
+				Counts = new i32[16];
+				Symbols = new i32[n];
+				Fast = new i32[512];
+				loop (i32 i = 0..n)
+					Counts[lengths[from + i]]++;
+				Counts[0] = 0;
+				i32 left = 1;
+				loop (i32 l = 1..16)
+				{
+					left = left * 2 - Counts[l];
+					if (left < 0)
+						throw new InvalidDataError("the compressed data is damaged (a code with too many symbols)");
+				}
+				i32[] offsets = new i32[17];
+				i32[] next = new i32[17];
+				i32 code = 0;
+				loop (i32 l = 1..16)
+				{
+					offsets[l + 1] = offsets[l] + Counts[l];
+					next[l] = code;
+					code = (code + Counts[l]) << 1;
+				}
+				loop (i32 s = 0..n)
+				{
+					i32 l = lengths[from + s];
+					if (l == 0)
+						continue;
+					Symbols[offsets[l]] = s;
+					offsets[l]++;
+					i32 c = next[l];
+					next[l]++;
+					if (l > 9)
+						continue;
+					// The code's bits come first one first: reversed, then every value of the bits after it.
+					i32 reversed = 0;
+					loop (i32 b = 0..l)
+						reversed |= (c >> b & 1) << (l - 1 - b);
+					loop (i32 i = reversed; i < 512; i += 1 << l)
+						Fast[i] = s << 4 | l;
+				}
+			}
+	}
+
+	internal final class Inflater
+	{
+		u8[] source;
+		i32 at;
+		i32 end;
+		u32 bits;
+		i32 held;
+		u8[] output;
+		i32 count;
+		i32 limit;
+
+		static HuffmanDecoder? fixedLengths;
+		static HuffmanDecoder? fixedDistances;
+
+		static Damaged() { throw new InvalidDataError("the compressed data is damaged"); }
+
+		Need(i32 n)
+		{
+			loop (held < n)
+			{
+				if (at >= end)
+					throw new InvalidDataError("the compressed data is cut short");
+				bits |= (u32)source[at] << held;
+				at++;
+				held += 8;
+			}
+		}
+
+		Bits(i32 n) : i32
+		{
+			if (n == 0)
+				return 0;
+			Need(n);
+			i32 value = (i32)(bits & (((u32)1 << n) - 1));
+			bits = bits >> n;
+			held -= n;
+			return value;
+		}
+
+		Symbol(HuffmanDecoder code) : i32
+		{
+			// As many bits as there are, up to 9.
+			loop (held < 9 && at < end)
+			{
+				bits |= (u32)source[at] << held;
+				at++;
+				held += 8;
+			}
+			i32 entry = code.Fast[(i32)(bits & 511)];
+			i32 length = entry & 15;
+			if (length > 0 && length <= held)
+			{
+				bits = bits >> length;
+				held -= length;
+				return entry >> 4;
+			}
+			i32 value = 0;
+			i32 first = 0;
+			i32 index = 0;
+			loop (i32 l = 1..16)
+			{
+				value |= Bits(1);
+				i32 n = code.Counts[l];
+				if (value - n < first)
+					return code.Symbols[index + (value - first)];
+				index += n;
+				first = (first + n) << 1;
+				value = value << 1;
+			}
+			Damaged();
+			return 0;
+		}
+
+		Room(i32 more)
+		{
+			if (more > limit - count)
+				throw new InvalidDataError("the data is longer than the limit once decompressed");
+			if (count + more <= output.Length)
+				return;
+			i64 wanted = (i64)output.Length * 2;
+			if (wanted < count + more)
+				wanted = count + more;
+			if (wanted > limit)
+				wanted = limit;
+			u8[] larger = new u8[(i32)wanted];
+			Array.Copy(output, 0, larger, 0, count);
+			output = larger;
+		}
+
+		Codes(HuffmanDecoder lengths, HuffmanDecoder distances)
+		{
+			loop (true)
+			{
+				i32 symbol = Symbol(lengths);
+				if (symbol < 256)
+				{
+					if (count >= output.Length || count >= limit)
+						Room(1);
+					output[count] = (u8)symbol;
+					count++;
+					continue;
+				}
+				if (symbol == 256)
+					return;
+				symbol -= 257;
+				if (symbol >= 29)
+					Damaged();
+				i32 length = DeflateTables.LengthBase[symbol] + Bits(DeflateTables.LengthExtra[symbol]);
+				i32 d = Symbol(distances);
+				if (d >= 30)
+					Damaged();
+				i32 distance = DeflateTables.DistanceBase[d] + Bits(DeflateTables.DistanceExtra[d]);
+				if (distance > count)
+					Damaged();
+				Room(length);
+				u8[] o = output;
+				loop (i32 i = 0..length)
+					o[count + i] = o[count + i - distance];
+				count += length;
+			}
+		}
+
+		Dynamic()
+		{
+			i32 literals = Bits(5) + 257;
+			i32 distances = Bits(5) + 1;
+			i32 codes = Bits(4) + 4;
+			if (literals > 286 || distances > 30)
+				Damaged();
+			i32[] lengths = new i32[320];
+			loop (i32 i = 0..codes)
+				lengths[DeflateTables.Order[i]] = Bits(3);
+			HuffmanDecoder meta = new HuffmanDecoder(lengths, 0, 19);
+			lengths = new i32[320];
+			i32 n = 0;
+			loop (n < literals + distances)
+			{
+				i32 symbol = Symbol(meta);
+				if (symbol < 16)
+				{
+					lengths[n] = symbol;
+					n++;
+					continue;
+				}
+				i32 repeated = 0;
+				i32 times = 0;
+				if (symbol == 16)
+				{
+					if (n == 0)
+						Damaged();
+					repeated = lengths[n - 1];
+					times = 3 + Bits(2);
+				}
+				else
+					times = symbol == 17 ? 3 + Bits(3) : 11 + Bits(7);
+				if (n + times > literals + distances)
+					Damaged();
+				loop (i32 i = 0..times)
+				{
+					lengths[n] = repeated;
+					n++;
+				}
+			}
+			if (lengths[256] == 0)
+				Damaged();
+			Codes(new HuffmanDecoder(lengths, 0, literals), new HuffmanDecoder(lengths, literals, distances));
+		}
+
+		public:
+			new(u8[] source, i32 offset, i32 count, i32 expected, i32 limit)
+			{
+				this.source = source;
+				at = offset;
+				end = offset + count;
+				this.limit = limit;
+				// What is expected is what the data says of itself: no more room than the limit, nor than Deflate can make of it.
+				i64 most = (i64)count * 1032 + 64;
+				i32 room = expected > limit ? limit : expected;
+				if (room > most)
+					room = (i32)most;
+				output = new u8[room < 64 ? 64 : room];
+			}
+
+			/// Where what was read ends.
+			i32 Position { get => at - held / 8; }
+
+			Run() : u8[]
+			{
+				loop (true)
+				{
+					bool last = Bits(1) == 1;
+					i32 kind = Bits(2);
+					if (kind == 0)
+					{
+						// Stored: from the next whole byte.
+						at -= held / 8;
+						bits = 0;
+						held = 0;
+						if (at + 4 > end)
+							throw new InvalidDataError("the compressed data is cut short");
+						i32 length = (i32)source[at] | (i32)source[at + 1] << 8;
+						i32 check = (i32)source[at + 2] | (i32)source[at + 3] << 8;
+						at += 4;
+						if ((length ^ 0xFFFF) != check)
+							Damaged();
+						if (at + length > end)
+							throw new InvalidDataError("the compressed data is cut short");
+						Room(length);
+						Array.Copy(source, at, output, count, length);
+						count += length;
+						at += length;
+					}
+					else if (kind == 1)
+					{
+						if (fixedLengths is not HuffmanDecoder lengths)
+						{
+							i32[] l = new i32[288];
+							loop (i32 i = 0..288)
+								l[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+							lengths = new HuffmanDecoder(l, 0, 288);
+							fixedLengths = lengths;
+						}
+						if (fixedDistances is not HuffmanDecoder distances)
+						{
+							i32[] d = new i32[30];
+							loop (i32 i = 0..30)
+								d[i] = 5;
+							distances = new HuffmanDecoder(d, 0, 30);
+							fixedDistances = distances;
+						}
+						Codes(lengths, distances);
+					}
+					else if (kind == 2)
+						Dynamic();
+					else
+						Damaged();
+					if (last)
+						break;
+				}
+				if (count == output.Length)
+					return output;
+				u8[] exact = new u8[count];
+				Array.Copy(output, 0, exact, 0, count);
+				return exact;
+			}
+	}
+
+	internal final class Deflater
+	{
+		u8[] output;
+		i32 count;
+		u64 bits;
+		i32 held;
+
+		/// What a block is made of: literals (0–255) and matches (length << 16 | distance, with bit 30 set).
+		i32[] symbols;
+		i32 pending;
+
+		Put(u32 value, i32 n)
+		{
+			bits |= (u64)value << held;
+			held += n;
+			loop (held >= 8)
+			{
+				Byte((u8)bits);
+				bits = bits >> 8;
+				held -= 8;
+			}
+		}
+
+		Byte(u8 value)
+		{
+			if (count == output.Length)
+			{
+				u8[] larger = new u8[output.Length * 2];
+				Array.Copy(output, 0, larger, 0, count);
+				output = larger;
+			}
+			output[count] = value;
+			count++;
+		}
+
+		static LengthCode(i32 length) : i32
+		{
+			i32 low = 0;
+			i32 high = 28;
+			loop (low < high)
+			{
+				i32 middle = (low + high + 1) / 2;
+				if (DeflateTables.LengthBase[middle] <= length)
+					low = middle;
+				else
+					high = middle - 1;
+			}
+			return low;
+		}
+
+		static DistanceCode(i32 distance) : i32
+		{
+			i32 low = 0;
+			i32 high = 29;
+			loop (low < high)
+			{
+				i32 middle = (low + high + 1) / 2;
+				if (DeflateTables.DistanceBase[middle] <= distance)
+					low = middle;
+				else
+					high = middle - 1;
+			}
+			return low;
+		}
+
+		/// The lengths of a Huffman code for those frequencies, none longer than `most` bits.
+		static Lengths(i32[] frequencies, i32 n, i32 most) : i32[]
+		{
+			i32[] weights = new i32[n];
+			loop (i32 i = 0..n)
+				weights[i] = frequencies[i];
+			loop (true)
+			{
+				i32[] lengths = new i32[n];
+				i32 used = 0;
+				loop (i32 i = 0..n)
+					if (weights[i] > 0)
+						used++;
+				if (used <= 2)
+				{
+					// A code needs two symbols: the missing ones are the first that are not used.
+					i32 given = 0;
+					loop (i32 i = 0..n)
+						if (weights[i] > 0)
+						{
+							lengths[i] = 1;
+							given++;
+						}
+					loop (i32 i = 0; given < 2 && i < n; i++)
+						if (lengths[i] == 0)
+						{
+							lengths[i] = 1;
+							given++;
+						}
+					return lengths;
+				}
+				// The symbols by weight, then joined two by two (two queues: the leaves and the joined ones).
+				i32[] leaves = new i32[used];
+				i32 k = 0;
+				loop (i32 i = 0..n)
+					if (weights[i] > 0)
+					{
+						leaves[k] = i;
+						k++;
+					}
+				i32[] w = weights;
+				Array.Sort(leaves, 0, used, (a, b) => w[a] != w[b] ? (w[a] < w[b] ? -1 : 1) : a - b);
+				i64[] weight = new i64[used * 2];
+				i32[] parent = new i32[used * 2];
+				loop (i32 i = 0..used)
+					weight[i] = weights[leaves[i]];
+				i32 leaf = 0;
+				i32 joined = used;
+				i32 made = used;
+				loop (made < used * 2 - 1)
+				{
+					i32 a = leaf < used && (joined >= made || weight[leaf] <= weight[joined]) ? leaf : joined;
+					if (a < used)
+						leaf++;
+					else
+						joined++;
+					i32 b = leaf < used && (joined >= made || weight[leaf] <= weight[joined]) ? leaf : joined;
+					if (b < used)
+						leaf++;
+					else
+						joined++;
+					weight[made] = weight[a] + weight[b];
+					parent[a] = made;
+					parent[b] = made;
+					made++;
+				}
+				i32[] depth = new i32[used * 2];
+				i32 longest = 0;
+				loop (i32 i = made - 2; i >= 0; i--)
+				{
+					depth[i] = depth[parent[i]] + 1;
+					if (i < used)
+					{
+						lengths[leaves[i]] = depth[i];
+						if (depth[i] > longest)
+							longest = depth[i];
+					}
+				}
+				if (longest <= most)
+					return lengths;
+				// Too deep: flatter weights give a shallower tree.
+				loop (i32 i = 0..n)
+					if (weights[i] > 0)
+						weights[i] = weights[i] / 2 + 1;
+			}
+		}
+
+		/// The codes of those lengths, their bits reversed (as they are written).
+		static CodesOf(i32[] lengths) : u32[]
+		{
+			i32[] counts = new i32[17];
+			loop (i32 i = 0..lengths.Length)
+				counts[lengths[i]]++;
+			counts[0] = 0;
+			i32[] next = new i32[17];
+			i32 code = 0;
+			loop (i32 l = 1..17)
+			{
+				code = (code + counts[l - 1]) << 1;
+				next[l] = code;
+			}
+			u32[] codes = new u32[lengths.Length];
+			loop (i32 i = 0..lengths.Length)
+			{
+				i32 l = lengths[i];
+				if (l == 0)
+					continue;
+				i32 c = next[l];
+				next[l]++;
+				u32 reversed = 0;
+				loop (i32 b = 0..l)
+					reversed |= (u32)(c >> b & 1) << (l - 1 - b);
+				codes[i] = reversed;
+			}
+			return codes;
+		}
+
+		Block(u8[] data, i32 start, i32 length, bool last)
+		{
+			i32[] literalCounts = new i32[286];
+			i32[] distanceCounts = new i32[30];
+			literalCounts[256] = 1;
+			loop (i32 i = 0..pending)
+			{
+				i32 s = symbols[i];
+				if (s < 0x40000000)
+					literalCounts[s]++;
+				else
+				{
+					literalCounts[257 + LengthCode(s >> 16 & 0x3FFF)]++;
+					distanceCounts[DistanceCode(s & 0xFFFF)]++;
+				}
+			}
+			i32[] literals = Lengths(literalCounts, 286, 15);
+			i32[] distances = Lengths(distanceCounts, 30, 15);
+			i32 literalsUsed = 286;
+			loop (literalsUsed > 257 && literals[literalsUsed - 1] == 0)
+				literalsUsed--;
+			i32 distancesUsed = 30;
+			loop (distancesUsed > 1 && distances[distancesUsed - 1] == 0)
+				distancesUsed--;
+
+			// The lengths themselves, runs shortened (16: the one before again; 17 and 18: zeros).
+			i32[] all = new i32[literalsUsed + distancesUsed];
+			Array.Copy(literals, 0, all, 0, literalsUsed);
+			Array.Copy(distances, 0, all, literalsUsed, distancesUsed);
+			List<i32> runs = new List<i32>(); // symbol | extra << 8
+			i32[] runCounts = new i32[19];
+			i32 at = 0;
+			loop (at < all.Length)
+			{
+				i32 value = all[at];
+				i32 run = 1;
+				loop (at + run < all.Length && all[at + run] == value)
+					run++;
+				at += run;
+				if (value != 0)
+				{
+					runs.Add(value);
+					runCounts[value]++;
+					run--;
+					loop (run >= 3)
+					{
+						i32 n = run < 6 ? run : 6;
+						runs.Add(16 | (n - 3) << 8);
+						runCounts[16]++;
+						run -= n;
+					}
+				}
+				else
+				{
+					loop (run >= 3)
+					{
+						i32 n = run < 138 ? run : 138;
+						runs.Add(n <= 10 ? 17 | (n - 3) << 8 : 18 | (n - 11) << 8);
+						runCounts[n <= 10 ? 17 : 18]++;
+						run -= n;
+					}
+				}
+				loop (run > 0)
+				{
+					runs.Add(value);
+					runCounts[value]++;
+					run--;
+				}
+			}
+			i32[] meta = Lengths(runCounts, 19, 7);
+			i32 metaUsed = 19;
+			loop (metaUsed > 4 && meta[DeflateTables.Order[metaUsed - 1]] == 0)
+				metaUsed--;
+
+			// How long it comes out: what does not shrink goes as it is.
+			i64 size = 17 + metaUsed * 3;
+			loop (i32 r in runs)
+				size += meta[r & 0xFF] + ((r & 0xFF) == 16 ? 2 : (r & 0xFF) == 17 ? 3 : (r & 0xFF) == 18 ? 7 : 0);
+			loop (i32 i = 0..286)
+				size += (i64)literalCounts[i] * (literals[i] + (i > 256 ? DeflateTables.LengthExtra[i - 257] : 0));
+			loop (i32 i = 0..30)
+				size += (i64)distanceCounts[i] * (distances[i] + DeflateTables.DistanceExtra[i]);
+			if (size / 8 >= length + 5 * (length / 65535 + 1))
+			{
+				i32 from = start;
+				i32 left = length;
+				loop (true)
+				{
+					i32 n = left < 65535 ? left : 65535;
+					Put(last && n == left ? (u32)1 : (u32)0, 3);
+					if (held > 0)
+						Put(0, 8 - held);
+					Put((u32)n, 16);
+					Put((u32)(n ^ 0xFFFF), 16);
+					loop (i32 i = 0..n)
+						Byte(data[from + i]);
+					from += n;
+					left -= n;
+					if (left == 0)
+						break;
+				}
+				pending = 0;
+				return;
+			}
+
+			Put((last ? (u32)1 : (u32)0) | 4, 3);
+			Put((u32)(literalsUsed - 257), 5);
+			Put((u32)(distancesUsed - 1), 5);
+			Put((u32)(metaUsed - 4), 4);
+			loop (i32 i = 0..metaUsed)
+				Put((u32)meta[DeflateTables.Order[i]], 3);
+			u32[] metaCodes = CodesOf(meta);
+			loop (i32 r in runs)
+			{
+				i32 s = r & 0xFF;
+				Put(metaCodes[s], meta[s]);
+				if (s >= 16)
+					Put((u32)(r >> 8), s == 16 ? 2 : s == 17 ? 3 : 7);
+			}
+			u32[] literalCodes = CodesOf(literals);
+			u32[] distanceCodes = CodesOf(distances);
+			loop (i32 i = 0..pending)
+			{
+				i32 s = symbols[i];
+				if (s < 0x40000000)
+				{
+					Put(literalCodes[s], literals[s]);
+					continue;
+				}
+				i32 matched = s >> 16 & 0x3FFF;
+				i32 distance = s & 0xFFFF;
+				i32 l = LengthCode(matched);
+				Put(literalCodes[257 + l], literals[257 + l]);
+				Put((u32)(matched - DeflateTables.LengthBase[l]), DeflateTables.LengthExtra[l]);
+				i32 d = DistanceCode(distance);
+				Put(distanceCodes[d], distances[d]);
+				Put((u32)(distance - DeflateTables.DistanceBase[d]), DeflateTables.DistanceExtra[d]);
+			}
+			Put(literalCodes[256], literals[256]);
+			pending = 0;
+		}
+
+		public:
+			new(i32 expected)
+			{
+				output = new u8[expected < 64 ? 64 : expected];
+				symbols = new i32[16384];
+			}
+
+			Run(u8[] data) : u8[]
+			{
+				i32 n = data.Length;
+				i32[] heads = new i32[32768]; // the last place of each hash, + 1
+				i32[] before = new i32[32768]; // the place before one with the same hash, + 1 (by the place's low bits)
+				i32 at = 0;
+				i32 blockStart = 0;
+				loop (at < n)
+				{
+					i32 best = 0;
+					i32 bestDistance = 0;
+					if (at + 2 < n)
+					{
+						i32 hash = (i32)(((u32)data[at] << 16 | (u32)data[at + 1] << 8 | (u32)data[at + 2]) * 506832829 >> 17);
+						i32 candidate = heads[hash] - 1;
+						i32 most = n - at < 258 ? n - at : 258;
+						i32 tries = 48;
+						loop (candidate >= 0 && at - candidate <= 32768 && tries > 0)
+						{
+							tries--;
+							if (best == 0 || data[candidate + best] == data[at + best])
+							{
+								i32 length = 0;
+								loop (length < most && data[candidate + length] == data[at + length])
+									length++;
+								if (length > best)
+								{
+									best = length;
+									bestDistance = at - candidate;
+									if (length == most)
+										break;
+								}
+							}
+							i32 earlier = before[candidate & 32767] - 1;
+							if (earlier >= candidate)
+								break;
+							candidate = earlier;
+						}
+						before[at & 32767] = heads[hash];
+						heads[hash] = at + 1;
+					}
+					// A short match far away costs more than its letters.
+					if (best < 3 || best == 3 && bestDistance > 4096)
+					{
+						symbols[pending] = data[at];
+						at++;
+					}
+					else
+					{
+						symbols[pending] = 0x40000000 | best << 16 | bestDistance & 0xFFFF;
+						if (bestDistance == 32768)
+							symbols[pending] = 0x40000000 | best << 16 | 32768;
+						loop (i32 i = at + 1; i < at + best; i++)
+						{
+							if (i + 2 >= n)
+								break;
+							i32 hash = (i32)(((u32)data[i] << 16 | (u32)data[i + 1] << 8 | (u32)data[i + 2]) * 506832829 >> 17);
+							before[i & 32767] = heads[hash];
+							heads[hash] = i + 1;
+						}
+						at += best;
+					}
+					pending++;
+					if (pending == symbols.Length)
+					{
+						Block(data, blockStart, at - blockStart, at == n);
+						blockStart = at;
+					}
+				}
+				if (blockStart < n || n == 0)
+					Block(data, blockStart, n - blockStart, true);
+				if (held > 0)
+					Put(0, 8 - held);
+				u8[] exact = new u8[count];
+				Array.Copy(output, 0, exact, 0, count);
+				return exact;
+			}
+	}
+
+	/// Deflate, without anything around it.
+	public static class Deflate
+	{
+		public:
+			static Compress(u8[] data) : u8[] => new Deflater(data.Length / 3).Run(data);
+
+			/// What was compressed; more than `limit` bytes is an InvalidDataError (a small file can hold an endless one).
+			static Decompress(u8[] data, i32 limit) : u8[] => new Inflater(data, 0, data.Length, data.Length * 3, limit).Run();
+	}
+
+	/// GZip: Deflate with a head and a check.
+	public static class GZip
+	{
+		static Four(u8[] data, i32 at) : u32 => (u32)data[at] | (u32)data[at + 1] << 8 | (u32)data[at + 2] << 16 | (u32)data[at + 3] << 24;
+
+		static Put(u8[] data, i32 at, u32 value)
+		{
+			loop (i32 i = 0..4)
+				data[at + i] = (u8)(value >> (u32)(8 * i));
+		}
+
+		public:
+			static Compress(u8[] data) : u8[]
+			{
+				u8[] body = Deflate.Compress(data);
+				u8[] whole = new u8[body.Length + 18];
+				whole[0] = 0x1F;
+				whole[1] = 0x8B;
+				whole[2] = 8;
+				whole[9] = 255;
+				Array.Copy(body, 0, whole, 10, body.Length);
+				Put(whole, body.Length + 10, Crc32.Of(data));
+				Put(whole, body.Length + 14, (u32)data.Length);
+				return whole;
+			}
+
+			/// What was compressed (the first member); more than `limit` bytes is an InvalidDataError.
+			static Decompress(u8[] data, i32 limit) : u8[]
+			{
+				if (data.Length < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 8)
+					throw new InvalidDataError("not gzip data");
+				i32 flags = data[3];
+				i32 at = 10;
+				if ((flags & 4) != 0)
+					at += 2 + ((i32)data[at] | (i32)data[at + 1] << 8);
+				loop (i32 bit in [8, 16])
+					if ((flags & bit) != 0)
+					{
+						loop (at < data.Length && data[at] != 0)
+							at++;
+						at++;
+					}
+				if ((flags & 2) != 0)
+					at += 2;
+				if (at + 8 > data.Length)
+					throw new InvalidDataError("the gzip data is cut short");
+				Inflater inflater = new Inflater(data, at, data.Length - at, (data.Length - at) * 3, limit);
+				u8[] result = inflater.Run();
+				i32 end = inflater.Position;
+				if (end + 8 > data.Length)
+					throw new InvalidDataError("the gzip data is cut short");
+				if (Four(data, end) != Crc32.Of(result) || Four(data, end + 4) != (u32)result.Length)
+					throw new InvalidDataError("the gzip data does not match its check");
+				return result;
+			}
+	}
+
+	/// A file (or a folder: its name ends in `/`) of a zip archive.
+	public final class ZipEntry
+	{
+		ZipArchive archive;
+
+		public:
+			str Name;
+			/// Its length once decompressed, as the archive says.
+			i64 Length;
+			i64 CompressedLength;
+			u32 Crc;
+			i32 Method;
+			i32 HeadAt;
+
+			new(ZipArchive archive, str name) { this.archive = archive; Name = name; }
+
+			bool IsFolder { get => Name.EndsWith("/"); }
+
+			/// Its content; more than `limit` bytes, or one that does not match its CRC, is an InvalidDataError.
+			Read(i32 limit) : u8[] => archive.Read(this, limit);
+
+			Read() : u8[] => archive.Read(this, 268435456);
+	}
+
+	/// A zip archive to read.
+	public final class ZipArchive
+	{
+		u8[] data;
+		List<ZipEntry> entries;
+
+		Two(i32 at) : i32 => (i32)data[at] | (i32)data[at + 1] << 8;
+		Four(i32 at) : u32 => (u32)data[at] | (u32)data[at + 1] << 8 | (u32)data[at + 2] << 16 | (u32)data[at + 3] << 24;
+
+		static NoLink(str path, str name)
+		{
+			if (File.IsLink(path))
+				throw new InvalidDataError("a link is in the way of a file of the archive: " + name);
+		}
+
+		static Bad(str why) { throw new InvalidDataError("not a zip archive this reads (" + why + ")"); }
+
+		public:
+			new(u8[] data)
+			{
+				this.data = data;
+				entries = new List<ZipEntry>();
+				// The end record, 22 bytes and a comment, from the end.
+				i32 end = data.Length - 22;
+				// The same four bytes may be in the comment: the record is the one whose comment reaches the end.
+				loop (end >= 0 && end >= data.Length - 65557 && !(Four(end) == 0x06054B50 && end + 22 + Two(end + 20) == data.Length))
+					end--;
+				if (end < 0 || end < data.Length - 65557)
+					Bad("no directory");
+				i32 count = Two(end + 10);
+				u32 at = Four(end + 16);
+				if (count == 0xFFFF || at == 0xFFFFFFFF)
+					Bad("zip64");
+				i64 next = at;
+				loop (i32 i = 0..count)
+				{
+					if (next + 46 > data.Length || Four((i32)next) != 0x02014B50)
+						Bad("a damaged directory");
+					i32 p = (i32)next;
+					i32 nameLength = Two(p + 28);
+					if (next + 46 + nameLength > data.Length)
+						Bad("a damaged directory");
+					ZipEntry entry = new ZipEntry(this, Encoding.UTF8.GetString(data, p + 46, nameLength).Replace("\\", "/"));
+					if ((Two(p + 8) & 1) != 0)
+						Bad("encrypted: " + entry.Name);
+					entry.Method = Two(p + 10);
+					entry.Crc = Four(p + 16);
+					entry.CompressedLength = Four(p + 20);
+					entry.Length = Four(p + 24);
+					if (Four(p + 42) >= (u32)data.Length)
+						Bad("a damaged directory");
+					entry.HeadAt = (i32)Four(p + 42);
+					entries.Add(entry);
+					next += 46 + nameLength + Two(p + 30) + Two(p + 32);
+				}
+			}
+
+			static Open(str path) : ZipArchive => new ZipArchive(File.ReadAllBytes(path));
+
+			List<ZipEntry> Entries { get => entries; }
+
+			/// The entry with that name, or null.
+			Entry(str name) : ZipEntry?
+			{
+				loop (ZipEntry entry in entries)
+					if (entry.Name == name)
+						return entry;
+				return null;
+			}
+
+			Read(ZipEntry entry, i32 limit) : u8[]
+			{
+				i32 p = entry.HeadAt;
+				if (p + 30 > data.Length || Four(p) != 0x04034B50)
+					Bad("a damaged file: " + entry.Name);
+				i64 start = (i64)p + 30 + Two(p + 26) + Two(p + 28);
+				if (start + entry.CompressedLength > data.Length)
+					Bad("cut short");
+				if (entry.Length > limit)
+					throw new InvalidDataError("the file is longer than the limit: " + entry.Name);
+				u8[] content = new u8[0];
+				if (entry.Method == 0)
+				{
+					if (entry.CompressedLength != entry.Length)
+						Bad("a damaged file: " + entry.Name);
+					content = new u8[(i32)entry.CompressedLength];
+					Array.Copy(data, (i32)start, content, 0, content.Length);
+				}
+				else if (entry.Method == 8)
+					content = new Inflater(data, (i32)start, (i32)entry.CompressedLength, (i32)entry.Length, (i32)entry.Length).Run();
+				else
+					Bad("method " + entry.Method + ": " + entry.Name);
+				if (content.Length != entry.Length || Crc32.Of(content) != entry.Crc)
+					throw new InvalidDataError("the file does not match its check: " + entry.Name);
+				return content;
+			}
+
+			/// Writes every file under `folder` (made when it is not there). A name that leads out of it, or is not a relative
+			/// one, is an InvalidDataError, before anything is written; so are more than `limit` bytes in all.
+			ExtractTo(str folder, i64 limit)
+			{
+				i64 total = 0;
+				loop (ZipEntry entry in entries)
+				{
+					str name = entry.Name;
+					if (name.Length == 0 || name[0] == '/' || name.IndexOf(":") >= 0 || name.IndexOf("\0") >= 0)
+						throw new InvalidDataError("a file's name is not a relative one: " + name);
+					loop (str part in name.Split('/'))
+						if (part == "..")
+							throw new InvalidDataError("a file's name leads out of the folder: " + name);
+					total += entry.Length;
+				}
+				if (total > limit)
+					throw new InvalidDataError("the archive is longer than the limit");
+				Directory.CreateDirectory(folder);
+				loop (ZipEntry entry in entries)
+				{
+					str path = Path.Combine(folder, entry.Name);
+					// A link that was there already could lead out of the folder too.
+					i32 slash = entry.Name.IndexOf("/");
+					loop (slash >= 0)
+					{
+						NoLink(Path.Combine(folder, entry.Name.Substring(0, slash)), entry.Name);
+						slash = entry.Name.IndexOf("/", slash + 1);
+					}
+					NoLink(path, entry.Name);
+					if (entry.IsFolder)
+					{
+						Directory.CreateDirectory(path);
+						continue;
+					}
+					str parent = Path.GetDirectoryName(path);
+					if (parent.Length > 0)
+						Directory.CreateDirectory(parent);
+					File.WriteAllBytes(path, Read(entry, 2147483647));
+				}
+			}
+	}
+
+	/// Writes a zip archive: Add each file, then ToArray.
+	public final class ZipWriter
+	{
+		MemoryStream body;
+		MemoryStream directory;
+		i32 count;
+
+		static Number(MemoryStream to, i64 value, i32 bytes)
+		{
+			loop (i32 i = 0..bytes)
+				to.WriteByte((u8)(value >> (8 * i)));
+		}
+
+		public:
+			new()
+			{
+				body = new MemoryStream();
+				directory = new MemoryStream();
+			}
+
+			/// Adds a file (`folder/name.txt`), compressed when that makes it smaller. The same files give the same archive: no
+			/// date is written.
+			Add(str name, u8[] content)
+			{
+				if (count == 65534)
+					throw new InvalidOperationError("ZipWriter: too many files");
+				u8[] packed = Deflate.Compress(content);
+				i32 method = packed.Length < content.Length ? 8 : 0;
+				if (method == 0)
+					packed = content;
+				u8[] nameBytes = name.Units();
+				u32 crc = Crc32.Of(content);
+				i64 at = body.Length;
+				loop (i32 part = 0..2)
+				{
+					MemoryStream to = part == 0 ? body : directory;
+					Number(to, part == 0 ? 0x04034B50 : 0x02014B50, 4);
+					if (part == 1)
+						Number(to, 20, 2);
+					Number(to, 20, 2);
+					Number(to, 0x0800, 2); // the name is UTF-8
+					Number(to, method, 2);
+					Number(to, 0, 2);
+					Number(to, 0x21, 2); // 1980-01-01
+					Number(to, crc, 4);
+					Number(to, packed.Length, 4);
+					Number(to, content.Length, 4);
+					Number(to, nameBytes.Length, 2);
+					Number(to, 0, 2);
+					if (part == 1)
+					{
+						Number(to, 0, 2);
+						Number(to, 0, 2);
+						Number(to, 0, 2);
+						Number(to, 0, 4);
+						Number(to, at, 4);
+					}
+					to.Write(nameBytes, 0, nameBytes.Length);
+				}
+				body.Write(packed, 0, packed.Length);
+				count++;
+			}
+
+			Add(str name, str text) { Add(name, text.Units()); }
+
+			ToArray() : u8[]
+			{
+				MemoryStream whole = new MemoryStream();
+				u8[] files = body.ToArray();
+				u8[] list = directory.ToArray();
+				whole.Write(files, 0, files.Length);
+				whole.Write(list, 0, list.Length);
+				Number(whole, 0x06054B50, 4);
+				Number(whole, 0, 4);
+				Number(whole, count, 2);
+				Number(whole, count, 2);
+				Number(whole, list.Length, 4);
+				Number(whole, files.Length, 4);
+				Number(whole, 0, 2);
+				return whole.ToArray();
+			}
+	}
+}

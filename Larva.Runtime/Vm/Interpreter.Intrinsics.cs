@@ -8,7 +8,7 @@ namespace Larva.Runtime.Vm
         /// <summary><c>sys.intrinsic N</c>: the runtime operation N of <see cref="Intrinsics"/>, on the operand stack.</summary>
         private void RunIntrinsic(Frame frame, int id)
         {
-            if ((id >= 19 && id < 43 || id >= 91 && id <= 96) && RunIoIntrinsic(frame, id))
+            if ((id >= 19 && id < 43 || id >= 91 && id <= 96 || id >= 137 && id <= 147) && RunIoIntrinsic(frame, id))
                 return;
             if (id >= 63 && id <= 87 && RunThreadIntrinsic(frame, id))
                 return;
@@ -241,8 +241,11 @@ namespace Larva.Runtime.Vm
         /// <summary>Open streams (stream.*): standard output goes where the interpreter prints.</summary>
         private HostStreams Streams => streams ??= new HostStreams(() => options.Input ?? Console.In, () => options.Output ?? Console.Out, () => Console.Error);
         private HostStreams? streams;
-        private string[] folderEntries = [];
-        private string? environmentValue;
+        // Each thread's own: what it listed or asked for, read a piece at a time while the others run.
+        private readonly ThreadLocal<string[]?> folderEntriesOfThread = new();
+        private readonly ThreadLocal<string?> environmentValueOfThread = new();
+        private string[] folderEntries { get => folderEntriesOfThread.Value ?? []; set => folderEntriesOfThread.Value = value; }
+        private string? environmentValue { get => environmentValueOfThread.Value; set => environmentValueOfThread.Value = value; }
 
         /// <summary>A <c>str</c>'s text, from its units in memory.</summary>
         private string TextAt(Address text) =>
@@ -425,6 +428,88 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt(Blocking(() => Streams.Wait(handle)), IrType.I64));
                     return true;
                 }
+                case 137:
+                {
+                    long port = PopLong(stack);
+                    string host = TextAt(Heap.AsAddress(Pop(stack)));
+                    stack.Add(Value.FromInt(Streams.ListenAt(host, port), IrType.I64));
+                    return true;
+                }
+                case 138:
+                {
+                    long value = PopLong(stack), option = PopLong(stack), handle = PopLong(stack);
+                    stack.Add(Value.FromInt(Streams.Option(handle, option, value), IrType.I64));
+                    return true;
+                }
+                case 139:
+                {
+                    var array = Heap.AsAddress(Pop(stack));
+                    long handle = PopLong(stack);
+                    long written = -1;
+                    if (Streams.Peer(handle) is { } peer)
+                    {
+                        byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(peer);
+                        var (header, _) = Heap.ArrayLayout(IrType.U8);
+                        long length = (long)Heap.AsInteger(Heap.Read(IrType.U64, array));
+                        if (utf8.Length <= length)
+                        {
+                            utf8.CopyTo(Heap.WritableBytes(array.Plus(header), utf8.Length));
+                            written = utf8.Length;
+                        }
+                    }
+                    stack.Add(Value.FromInt(written, IrType.I64));
+                    return true;
+                }
+                case 140:
+                {
+                    long memory = PopLong(stack), flags = PopLong(stack);
+                    string environment = TextAt(Heap.AsAddress(Pop(stack)));
+                    string directory = TextAt(Heap.AsAddress(Pop(stack)));
+                    string arguments = TextAt(Heap.AsAddress(Pop(stack)));
+                    string command = TextAt(Heap.AsAddress(Pop(stack)));
+                    stack.Add(Value.FromInt(Streams.Spawn(command, arguments, directory, environment, flags, memory), IrType.I64));
+                    return true;
+                }
+                case 141:
+                {
+                    long which = PopLong(stack), handle = PopLong(stack);
+                    stack.Add(Value.FromInt(Streams.Pipe(handle, which), IrType.I64));
+                    return true;
+                }
+                case 142:
+                {
+                    long milliseconds = PopLong(stack), handle = PopLong(stack);
+                    stack.Add(Value.FromInt(Blocking(() => Streams.Poll(handle, milliseconds)), IrType.I64));
+                    return true;
+                }
+                case 143:
+                    stack.Add(Value.FromInt(Streams.Kill(PopLong(stack)), IrType.I64));
+                    return true;
+                case 144:
+                    Pop(stack);
+                    stack.Add(Value.FromInt(Streams.HostStart(), IrType.I64));
+                    return true;
+                case 146:
+                    Pop(stack);
+                    stack.Add(Value.FromInt(Streams.HostEnd(), IrType.I64));
+                    return true;
+                case 145:
+                {
+                    long milliseconds = PopLong(stack);
+                    stack.Add(Value.FromInt(Blocking(() => Streams.HostWait(milliseconds)), IrType.I64));
+                    return true;
+                }
+                case 147:
+                {
+                    string to = TextAt(Heap.AsAddress(Pop(stack)));
+                    string path = TextAt(Heap.AsAddress(Pop(stack)));
+                    long what = PopLong(stack);
+                    long result = HostStreams.FileMore(what, path, to, out string? said);
+                    if (what >= 8)
+                        environmentValue = said;
+                    stack.Add(Value.FromInt(result, IrType.I64));
+                    return true;
+                }
                 case 38 or 39:
                 {
                     long count = PopLong(stack), offset = PopLong(stack);
@@ -449,7 +534,8 @@ namespace Larva.Runtime.Vm
                     else
                     {
                         Heap.ReadableBytes(array.Plus(header + (int)offset * stride), count).CopyTo(buffer);
-                        moved = Streams.Write(handle, buffer);
+                        // So does a write to one that does not read.
+                        moved = Streams.IsSocket(handle) ? Blocking(() => Streams.Write(handle, buffer)) : Streams.Write(handle, buffer);
                     }
                     stack.Add(Value.FromInt(moved, IrType.I64));
                     return true;

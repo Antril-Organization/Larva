@@ -1,0 +1,686 @@
+// What a site is made of: a WebApp with routes (`/blog/{slug}`), middlewares around them, folders of files, pages for
+// the errors, and other servers behind it (Proxy). `server = new HttpServer(context => app.Handle(context))`.
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Net;
+import System.Net.Security;
+import System.Security.Cryptography;
+import System.Text;
+import System.Threading;
+
+into namespace System.Web.Server
+{
+	/// A route's pattern taken apart.
+	public final class RoutePattern
+	{
+		/// For each segment: its text (lower case), or a parameter's name.
+		List<str> texts;
+		/// 0 text, 1 parameter, 2 the rest of the path.
+		List<i32> kinds;
+		List<str> constraints;
+		List<bool> optional;
+
+		static Takes(str constraint, str value) : bool
+		{
+			if (constraint.Length == 0)
+				return true;
+			if (constraint == "int")
+				return Int64.TryParse(value) != null;
+			if (constraint == "slug" || constraint == "alpha")
+			{
+				loop (u8 c in value.Units())
+					if (!Char.IsAsciiLetter(c) && (constraint == "alpha" || !Char.IsDigit(c) && c != '-' && c != '_'))
+						return false;
+				return value.Length > 0;
+			}
+			return false;
+		}
+
+		public:
+			str Method;
+			func<WebContext> Handler;
+
+			new(str method, str pattern, func<WebContext> handler)
+			{
+				Method = method;
+				Handler = handler;
+				texts = new List<str>();
+				kinds = new List<i32>();
+				constraints = new List<str>();
+				optional = new List<bool>();
+				if (!pattern.StartsWith("/"))
+					throw new ArgumentError("a route starts with `/`: " + pattern);
+				loop (str segment in pattern.Split('/'))
+				{
+					if (segment.Length == 0)
+						continue;
+					if (kinds.Count > 0 && kinds[kinds.Count - 1] == 2)
+						throw new ArgumentError("a route's `{*rest}` is its last part: " + pattern);
+					if (!segment.StartsWith("{"))
+					{
+						texts.Add(segment.ToLower());
+						kinds.Add(0);
+						constraints.Add("");
+						optional.Add(false);
+						continue;
+					}
+					if (!segment.EndsWith("}"))
+						throw new ArgumentError("a route's `{name}` takes a whole part: " + pattern);
+					str name = segment.Substring(1, segment.Length - 2);
+					bool rest = name.StartsWith("*");
+					if (rest)
+						name = name.Substring(1);
+					bool may = name.EndsWith("?");
+					if (may)
+						name = name.Substring(0, name.Length - 1);
+					str constraint = "";
+					i32 colon = name.IndexOf(":");
+					if (colon >= 0)
+					{
+						constraint = name.Substring(colon + 1);
+						name = name.Substring(0, colon);
+						if (constraint != "int" && constraint != "slug" && constraint != "alpha")
+							throw new ArgumentError("a route's parameter is `:int`, `:slug` or `:alpha`: " + pattern);
+					}
+					texts.Add(name);
+					kinds.Add(rest ? 2 : 1);
+					constraints.Add(constraint);
+					optional.Add(may || rest);
+				}
+			}
+
+			/// What the pattern's parts take of a path's (raw) segments, or null when it is not for that path.
+			Match(List<str> segments) : Dictionary<str, str>?
+			{
+				Dictionary<str, str> values = new Dictionary<str, str>();
+				loop (i32 i = 0..kinds.Count)
+				{
+					if (kinds[i] == 2)
+					{
+						StringBuilder rest = new StringBuilder();
+						loop (i32 s = i; s < segments.Count; s++)
+						{
+							if (s > i)
+								rest.Append("/");
+							rest.Append(Decode(segments[s]));
+						}
+						values.Set(texts[i], rest.ToString());
+						return values;
+					}
+					if (i >= segments.Count)
+					{
+						if (!optional[i])
+							return null;
+						continue;
+					}
+					str value = Decode(segments[i]);
+					if (kinds[i] == 0)
+					{
+						if (value.ToLower() != texts[i])
+							return null;
+						continue;
+					}
+					if (!Takes(constraints[i], value))
+						return null;
+					values.Set(texts[i], value);
+				}
+				return segments.Count > kinds.Count ? null : values;
+			}
+
+			static Decode(str segment) : str => segment.IndexOf("%") < 0 ? segment : WebUtility.UrlDecode(segment.Replace("+", "%2B"));
+
+			/// Whether it says more than `other` about the paths both take: text before a parameter, one with a constraint
+			/// before one without, the rest last.
+			Before(RoutePattern other) : bool
+			{
+				loop (i32 i = 0; i < kinds.Count && i < other.kinds.Count; i++)
+				{
+					i32 mine = kinds[i] * 2 + (kinds[i] == 1 && constraints[i].Length == 0 ? 1 : 0);
+					i32 its = other.kinds[i] * 2 + (other.kinds[i] == 1 && other.constraints[i].Length == 0 ? 1 : 0);
+					if (mine != its)
+						return mine < its;
+				}
+				return kinds.Count > other.kinds.Count && kinds[other.kinds.Count] != 2;
+			}
+	}
+
+	/// A site: its routes and what goes around them.
+	public final class WebApp
+	{
+		List<RoutePattern> routes;
+		List<func<WebContext, func>> middlewares;
+		List<str> folders;
+		List<str> prefixes;
+		List<i32> ages;
+
+		static Segments(str path) : List<str>
+		{
+			List<str> segments = new List<str>();
+			loop (str segment in path.Split('/'))
+				if (segment.Length > 0)
+					segments.Add(segment);
+			return segments;
+		}
+
+		/// Runs the middlewares from `index` on, then the route.
+		Next(WebContext context, i32 index)
+		{
+			if (index == middlewares.Count)
+			{
+				Dispatch(context);
+				return;
+			}
+			func<WebContext, func> middleware = middlewares[index];
+			middleware(context, () => Next(context, index + 1));
+		}
+
+		Dispatch(WebContext context)
+		{
+			WebRequest request = context.Request;
+			List<str> segments = Segments(request.RawPath);
+			RoutePattern? best = null;
+			Dictionary<str, str>? values = null;
+			List<str> others = new List<str>();
+			loop (RoutePattern route in routes)
+			{
+				bool method = route.Method == request.Method || route.Method == "GET" && request.Method == "HEAD" || route.Method == "*";
+				if (best is RoutePattern now && method && !route.Before(now))
+					continue;
+				if (route.Match(segments) is not Dictionary<str, str> found)
+					continue;
+				if (!method)
+				{
+					if (!others.Any(m => m == route.Method))
+						others.Add(route.Method);
+					continue;
+				}
+				best = route;
+				values = found;
+			}
+			if (best is RoutePattern route && values is Dictionary<str, str> taken)
+			{
+				context.Route = taken;
+				func<WebContext> handler = route.Handler;
+				handler(context);
+				return;
+			}
+			if (request.Method == "GET" || request.Method == "HEAD")
+			{
+				loop (i32 i = 0..folders.Count)
+				{
+					str prefix = prefixes[i];
+					if (request.Path.StartsWith(prefix) && StaticFiles.Send(context, folders[i], request.Path.Substring(prefix.Length), ages[i]))
+						return;
+				}
+			}
+			if (others.Count > 0)
+			{
+				context.Response.Headers.Set("Allow", String<u8>.Join(", ", others));
+				context.Response.Status = 405;
+				return;
+			}
+			context.Response.Status = 404;
+		}
+
+		/// The page of an error the handler gave no content for.
+		Page(WebContext context, i32 status, str message)
+		{
+			context.Response.Status = status;
+			func<WebContext, i32, str> page = ErrorPage;
+			page(context, status, message);
+		}
+
+		public:
+			/// Writes the page of an error: the context, the status and a message to show (often empty).
+			func<WebContext, i32, str> ErrorPage;
+			/// Told of what a handler threw that is not an HttpError (with the request's method and path).
+			func<str> Log;
+
+			new()
+			{
+				routes = new List<RoutePattern>();
+				middlewares = new List<func<WebContext, func>>();
+				folders = new List<str>();
+				prefixes = new List<str>();
+				ages = new List<i32>();
+				Log = text => Console.Error.WriteLine(text);
+				ErrorPage = (context, status, message) => context.Response.Text((message.Length > 0 ? message : "Error " + status) + "\n");
+			}
+
+			/// Answers `method` (`*`: any) at the paths of `pattern`: text, `{name}` a part, `{name:int}` (`:slug`, `:alpha`) one
+			/// of that kind, `{name?}` one that may be missing, `{*name}` the rest. The most exact route wins, whatever the order.
+			Map(str method, str pattern, func<WebContext> handler) { routes.Add(new RoutePattern(method, pattern, handler)); }
+
+			Get(str pattern, func<WebContext> handler) { Map("GET", pattern, handler); }
+			Post(str pattern, func<WebContext> handler) { Map("POST", pattern, handler); }
+			Put(str pattern, func<WebContext> handler) { Map("PUT", pattern, handler); }
+			Delete(str pattern, func<WebContext> handler) { Map("DELETE", pattern, handler); }
+
+			/// Puts code around every request, in order: it calls `next()` to go on, or answers itself.
+			Use(func<WebContext, func> middleware) { middlewares.Add(middleware); }
+
+			/// Sends what comes over http to https (`port`, 443 as a rule), except what a certificate's issuer asks for
+			/// (/.well-known/acme-challenge/), and tells browsers to use only https for `seconds` (0: it does not tell them).
+			RequireHttps(i32 port, i32 seconds)
+			{
+				Use((context, next) =>
+				{
+					WebRequest request = context.Request;
+					if (!request.IsHttps && !request.Path.StartsWith("/.well-known/acme-challenge/"))
+					{
+						str host = request.HostName;
+						if (!IsHost(host))
+							throw new HttpError(400, "a request without a host");
+						context.Response.Redirect("https://" + host + (port == 443 ? "" : ":" + port) + (request.Target.StartsWith("/") ? request.Target : "/"), 308);
+						return;
+					}
+					if (request.IsHttps && seconds > 0)
+						context.Response.Headers.Set("Strict-Transport-Security", "max-age=" + seconds);
+					next();
+				});
+			}
+
+			/// Serves the files of `folder` under `prefix` (`/` the whole site) for what no route takes; browsers keep them
+			/// `maxAge` seconds (0: they ask each time whether they changed).
+			Files(str prefix, str folder, i32 maxAge)
+			{
+				prefixes.Add(prefix.EndsWith("/") ? prefix : prefix + "/");
+				folders.Add(folder);
+				ages.Add(maxAge);
+			}
+
+			/// Answers a request: what an HttpServer is given.
+			Handle(WebContext context)
+			{
+				WebResponse response = context.Response;
+				try
+				{
+					Next(context, 0);
+					if (response.Status >= 400 && !response.HasStarted && response.ContentType.Length == 0)
+						Page(context, response.Status, "");
+				}
+				catch (HttpError e)
+				{
+					if (response.HasStarted)
+						throw e;
+					Again(context);
+					Page(context, e.Status, e.Message);
+				}
+				catch (any e)
+				{
+					Log(context.Request.Method + " " + context.Request.Path + ": " + (e is Exception x ? x.ToString() : "an error"));
+					if (response.HasStarted)
+						throw new IOError("the answer was cut short");
+					Again(context);
+					Page(context, 500, "");
+				}
+			}
+
+		private:
+			/// Whether it is written as a host is: letters, digits, `-`, `.`, or an IPv6 address in brackets.
+			static IsHost(str host) : bool
+			{
+				loop (u8 c in host.Units())
+					if (!(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == ':' || c == '[' || c == ']'))
+						return false;
+				return host.Length > 0;
+			}
+
+			static Again(WebContext context)
+			{
+				// The cookies set on the way stay (a session renewed): the rest goes.
+				List<str> cookies = context.Response.Headers.GetAll("Set-Cookie");
+				context.Response.Clear();
+				loop (str cookie in cookies)
+					context.Response.Headers.Add("Set-Cookie", cookie);
+			}
+	}
+
+	/// Files of a folder, with what browsers need to keep them: an ETag, the date, parts of them (Range).
+	public static class StaticFiles
+	{
+		static Dictionary<str, str> types = Types();
+
+		static Types() : Dictionary<str, str>
+		{
+			Dictionary<str, str> t = new Dictionary<str, str>();
+			t.Set(".html", "text/html; charset=utf-8");
+			t.Set(".htm", "text/html; charset=utf-8");
+			t.Set(".css", "text/css; charset=utf-8");
+			t.Set(".js", "text/javascript; charset=utf-8");
+			t.Set(".mjs", "text/javascript; charset=utf-8");
+			t.Set(".json", "application/json; charset=utf-8");
+			t.Set(".map", "application/json; charset=utf-8");
+			t.Set(".webmanifest", "application/manifest+json; charset=utf-8");
+			t.Set(".txt", "text/plain; charset=utf-8");
+			t.Set(".md", "text/markdown; charset=utf-8");
+			t.Set(".xml", "application/xml; charset=utf-8");
+			t.Set(".svg", "image/svg+xml");
+			t.Set(".png", "image/png");
+			t.Set(".jpg", "image/jpeg");
+			t.Set(".jpeg", "image/jpeg");
+			t.Set(".gif", "image/gif");
+			t.Set(".webp", "image/webp");
+			t.Set(".avif", "image/avif");
+			t.Set(".ico", "image/x-icon");
+			t.Set(".woff", "font/woff");
+			t.Set(".woff2", "font/woff2");
+			t.Set(".ttf", "font/ttf");
+			t.Set(".otf", "font/otf");
+			t.Set(".wasm", "application/wasm");
+			t.Set(".pdf", "application/pdf");
+			t.Set(".zip", "application/zip");
+			t.Set(".gz", "application/gzip");
+			t.Set(".mp4", "video/mp4");
+			t.Set(".webm", "video/webm");
+			t.Set(".mp3", "audio/mpeg");
+			return t;
+		}
+
+		/// Whether a path asked for names a file inside the folder, and one to show (no `..`, no `.hidden`).
+		static Safe(str path) : bool
+		{
+			loop (u8 c in path.Units())
+				if (c < 32 || c == ':' || c == '\\' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+					return false;
+			loop (str part in path.Split('/'))
+			{
+				// Windows drops a name's last points and spaces: `x.` would name `x`.
+				if (part.StartsWith(".") && part != ".well-known" || part.EndsWith(".") || part.EndsWith(" "))
+					return false;
+				if (part.Length == 0)
+					return false;
+				// Nor a device (`con`, `nul`, `com1`), which is a name in every folder.
+				str stem = part.ToLower();
+				i32 dot = stem.IndexOf(".");
+				if (dot >= 0)
+					stem = stem.Substring(0, dot);
+				if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem.Length == 4 && (stem.StartsWith("com") || stem.StartsWith("lpt")) && Char.IsDigit(stem[3]))
+					return false;
+			}
+			return true;
+		}
+
+		public:
+			/// The type of a file by its extension.
+			static TypeOf(str path) : str => types.TryGet(Path.GetExtension(path).ToLower(), "application/octet-stream");
+
+			/// Adds a type, or changes it: `AddType(".ant", "text/plain; charset=utf-8")`, before the server starts.
+			static AddType(str extension, str type) { types.Set(extension.ToLower(), type); }
+
+			/// Answers with the file `name` names in `folder` (a folder's `index.html`): false when there is none.
+			static Send(WebContext context, str folder, str name, i32 maxAge) : bool
+			{
+				str wanted = name.EndsWith("/") || name.Length == 0 ? name + "index.html" : name;
+				if (!Safe(wanted))
+					return false;
+				str path = Path.Combine(folder, wanted);
+				if (!File.Exists(path))
+					return false;
+				SendFile(context, path, TypeOf(path), maxAge);
+				return true;
+			}
+
+			/// Answers with a file.
+			static SendFile(WebContext context, str path, str type, i32 maxAge)
+			{
+				WebRequest request = context.Request;
+				WebResponse response = context.Response;
+				FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, 1);
+				try
+				{
+					i64 length = file.Length;
+					i64 time = File.GetLastWriteTime(path) / 1000;
+					str tag = "\"" + time.ToString() + "-" + length.ToString() + "\"";
+					response.ContentType = type;
+					response.Headers.Set("ETag", tag);
+					response.Headers.Set("Last-Modified", DateTime.FromUnixTimeSeconds(time).ToString("R"));
+					response.Headers.Set("Cache-Control", maxAge > 0 ? "public, max-age=" + maxAge : "no-cache");
+					response.Headers.Set("X-Content-Type-Options", "nosniff");
+					if (Unchanged(request, tag, time))
+					{
+						response.Status = 304;
+						response.Headers.Remove("Content-Type");
+						return;
+					}
+					if (length <= 1048576 && !request.Headers.Contains("Range"))
+					{
+						// Small enough to keep: it can go compressed.
+						u8[] all = new u8[(i32)length];
+						i32 at = 0;
+						loop (at < all.Length)
+						{
+							i32 n = file.Read(all, at, all.Length - at);
+							if (n <= 0)
+								throw new IOError("the file changed while it was read: " + path);
+							at += n;
+						}
+						response.Write(all);
+						return;
+					}
+					i64 start = 0;
+					i64 count = length;
+					response.Headers.Set("Accept-Ranges", "bytes");
+					if (request.Headers.Get("Range") is str range && request.Headers.Get("If-Range", tag) == tag)
+					{
+						i64[] part = Part(range, length);
+						if (part[0] == -2)
+						{
+							response.Headers.Set("Content-Range", "bytes */" + length.ToString());
+							response.Headers.Remove("Content-Type");
+							response.Status = 416;
+							return;
+						}
+						if (part[0] >= 0)
+						{
+							start = part[0];
+							count = part[1];
+							response.Status = 206;
+							response.Headers.Set("Content-Range", "bytes " + start.ToString() + "-" + (start + count - 1).ToString() + "/" + length.ToString());
+						}
+					}
+					response.Start(count);
+					if (request.Method == "HEAD")
+						return;
+					file.Seek(start, SeekOrigin.Begin);
+					u8[] buffer = new u8[65536];
+					loop (count > 0)
+					{
+						i32 n = file.Read(buffer, 0, count < buffer.Length ? (i32)count : buffer.Length);
+						if (n <= 0)
+							throw new IOError("the file changed while it was read: " + path);
+						response.Write(buffer, 0, n);
+						count -= n;
+					}
+				}
+				finally
+				{
+					file.Close();
+				}
+			}
+
+			/// Whether the browser's copy is still good (If-None-Match, or If-Modified-Since when it has no tag).
+			static Unchanged(WebRequest request, str tag, i64 time) : bool
+			{
+				if (request.Headers.Get("If-None-Match") is str known)
+				{
+					loop (str one in known.Split(','))
+					{
+						str t = one.Trim();
+						if (t == "*" || t == tag || t == "W/" + tag)
+							return true;
+					}
+					return false;
+				}
+				return time > 0 && request.Headers.Get("If-Modified-Since", "") == DateTime.FromUnixTimeSeconds(time).ToString("R");
+			}
+
+		private:
+			/// `bytes=a-b`, `bytes=a-`, `bytes=-n`: where and how much; -1 when it is not one part (all of it goes), -2 when there is
+			/// nothing there.
+			static Part(str range, i64 length) : i64[]
+			{
+				if (!range.StartsWith("bytes=") || range.IndexOf(",") >= 0)
+					return [-1, 0];
+				str spec = range.Substring(6).Trim();
+				i32 dash = spec.IndexOf("-");
+				if (dash < 0)
+					return [-1, 0];
+				i64? from = Int64.TryParse(spec.Substring(0, dash));
+				i64? to = Int64.TryParse(spec.Substring(dash + 1));
+				if (from is i64 first)
+				{
+					if (first >= length)
+						return [-2, 0];
+					i64 last = to is i64 t && t < length ? t : length - 1;
+					return last < first ? [-1, 0] : [first, last - first + 1];
+				}
+				if (to is i64 n)
+					return n == 0 ? [-2, 0] : n >= length ? [0, length] : [length - n, n];
+				return [-1, 0];
+			}
+	}
+
+	/// Another server behind this one.
+	public static class Proxy
+	{
+		static OfTheHop(HttpHeaders headers, str name) : bool
+		{
+			str lower = name.ToLower();
+			return lower == "connection" || lower == "keep-alive" || lower == "transfer-encoding" || lower == "te" || lower == "trailer"
+				|| lower == "upgrade" || lower == "proxy-connection" || lower == "proxy-authorization" || lower == "proxy-authenticate"
+				|| lower == "content-length" || lower == "expect" || headers.HasToken("Connection", name);
+		}
+
+		/// Copies what one end writes to the other, until it ends.
+		static Pump(Stream from, Stream to)
+		{
+			u8[] buffer = new u8[16384];
+			try
+			{
+				loop (true)
+				{
+					i32 n = from.Read(buffer, 0, buffer.Length);
+					if (n <= 0)
+						return;
+					to.Write(buffer, 0, n);
+					to.Flush();
+				}
+			}
+			catch (IOError e)
+			{
+				// One end left: the other is closed by who called.
+			}
+		}
+
+		public:
+			/// Asks the server at `origin` (`http://127.0.0.1:5081`) for what was asked here, and answers what it answers. The
+			/// host goes as the visitor wrote it, with X-Forwarded-For, -Proto and -Host. A WebSocket goes through. A server that
+			/// does not answer is a 502.
+			static Forward(WebContext context, str origin)
+			{
+				WebRequest asked = context.Request;
+				WebResponse response = context.Response;
+				bool upgrade = asked.Headers.HasToken("Connection", "upgrade") && asked.Headers.Contains("Upgrade");
+				HttpRequest request = new HttpRequest(asked.Method, origin + asked.Target);
+				loop (i32 i = 0..asked.Headers.Count)
+				{
+					str name = asked.Headers.NameAt(i);
+					str lower = name.ToLower();
+					if (!OfTheHop(asked.Headers, name) && lower != "x-forwarded-for" && lower != "x-forwarded-proto" && lower != "x-forwarded-host")
+						request.Headers.Add(name, asked.Headers.ValueAt(i));
+				}
+				request.Headers.Set("X-Forwarded-For", asked.RemoteAddress);
+				request.Headers.Set("X-Forwarded-Proto", asked.Scheme);
+				request.Headers.Set("X-Forwarded-Host", asked.Host);
+				if (upgrade)
+				{
+					request.Headers.Set("Connection", "Upgrade");
+					request.Headers.Set("Upgrade", asked.Headers.Get("Upgrade", ""));
+				}
+				u8[] body = asked.ReadBytes();
+				if (body.Length > 0 || asked.Headers.Contains("Content-Length") || asked.Headers.Contains("Transfer-Encoding"))
+					request.Body = body;
+				HttpExchange exchange = Ask(request);
+				try
+				{
+					response.Status = exchange.Status;
+					response.Compress = false;
+					loop (i32 i = 0..exchange.Headers.Count)
+						if (!OfTheHop(exchange.Headers, exchange.Headers.NameAt(i)) && exchange.Headers.NameAt(i).ToLower() != "date")
+							response.Headers.Add(exchange.Headers.NameAt(i), exchange.Headers.ValueAt(i));
+					if (exchange.Status == 101)
+					{
+						response.Headers.Set("Connection", "Upgrade");
+						response.Headers.Set("Upgrade", exchange.Headers.Get("Upgrade", ""));
+						Stream visitor = response.Detach();
+						exchange.Client.ReceiveTimeout = 0;
+						Stream server = exchange.Connection;
+						Thread back = new Thread(() =>
+						{
+							// What came with the answer's head, then the rest.
+							u8[] first = new u8[16384];
+							try
+							{
+								loop (exchange.Reader.HasBuffered)
+								{
+									i32 n = exchange.Reader.Read(first, 0, first.Length);
+									visitor.Write(first, 0, n);
+								}
+							}
+							catch (IOError e)
+							{
+								// The visitor left: the pump ends by itself.
+							}
+							Pump(server, visitor);
+							exchange.Client.Shutdown();
+							// The other thread may be waiting for a visitor who has nothing to say.
+							if (asked.Visitor is TcpClient client)
+								client.Shutdown();
+						});
+						back.Start();
+						Pump(visitor, server);
+						exchange.Client.Shutdown();
+						back.Join();
+						return;
+					}
+					i64 length = HttpReader.BodyLength(exchange.Headers);
+					if (asked.Method == "HEAD")
+					{
+						if (length >= 0)
+							response.Start(length);
+						return;
+					}
+					response.Start(length >= 0 ? length : -1);
+					u8[] buffer = new u8[16384];
+					loop (true)
+					{
+						i32 n = exchange.Body.Read(buffer, 0, buffer.Length);
+						if (n <= 0)
+							break;
+						response.Write(buffer, 0, n);
+						response.Flush();
+					}
+				}
+				finally
+				{
+					exchange.Close();
+				}
+			}
+
+		private:
+			static Ask(HttpRequest request) : HttpExchange
+			{
+				try
+				{
+					return HttpClient.Open(request);
+				}
+				catch (IOError e)
+				{
+					throw new HttpError(502, "the server behind this one does not answer");
+				}
+			}
+	}
+}

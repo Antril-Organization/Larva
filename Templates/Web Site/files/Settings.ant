@@ -1,0 +1,33 @@
+import System;
+import System.IO;
+import System.Text;
+
+into namespace {{Name}}
+{
+	/// What settings.json says. A value of the environment wins: `mail.password` is SITE_MAIL_PASSWORD.
+	public final class Settings
+	{
+		JsonValue read;
+
+		public:
+			new(str path)
+			{
+				read = File.Exists(path) ? JsonValue.Parse(File.ReadAllText(path)) : JsonValue.NewObject();
+			}
+
+			Get(str name, str fallback) : str
+			{
+				str? outside = Environment.GetEnvironmentVariable("SITE_" + name.ToUpper().Replace(".", "_"));
+				if (outside is str set && set.Length > 0)
+					return set;
+				JsonValue? at = read;
+				loop (str part in name.Split('.'))
+					at = at is JsonValue inner ? inner.Get(part) : null;
+				if (at is not JsonValue value || value.IsNull)
+					return fallback;
+				return value.Kind == JsonKind.String ? value.AsString : value.ToString();
+			}
+
+			Get(str name) : str => Get(name, "");
+	}
+}

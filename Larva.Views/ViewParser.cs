@@ -309,6 +309,9 @@ namespace Larva.Views
 
         // ── Markup ─────────────────────────────────────
 
+        /// <summary>How many <c>pre</c> elements are open here: inside one every space is the page's.</summary>
+        private int preformatted;
+
         /// <summary>
         /// Nodes up to <paramref name="closingTag"/>'s end tag (its name), the <c>}</c> of a block (<c>"}"</c>), or the end
         /// of the file (null).
@@ -321,8 +324,8 @@ namespace Larva.Views
             {
                 string written = pending.ToString();
                 pending.Clear();
-                // Space between lines of markup is layout, not text.
-                if (written.Length > 0 && !(string.IsNullOrWhiteSpace(written) && written.Contains('\n')))
+                // Space between lines of markup is layout, not text (in a `<pre>` it is text: its lines are the page's).
+                if (written.Length > 0 && (preformatted > 0 || !(string.IsNullOrWhiteSpace(written) && written.Contains('\n'))))
                     nodes.Add((JsonNode)new JsonObject { ["t"] = "text", ["v"] = written });
             }
             while (pos < text.Length)
@@ -644,7 +647,12 @@ namespace Larva.Views
                 kids = raw.Length > 0 ? [(JsonNode)new JsonObject { ["t"] = "text", ["v"] = raw }] : [];
             }
             else
+            {
+                bool pre = tag.Equals("pre", StringComparison.OrdinalIgnoreCase);
+                preformatted += pre ? 1 : 0;
                 kids = Nodes(tag);
+                preformatted -= pre ? 1 : 0;
+            }
             if (component)
                 return new JsonObject { ["t"] = "comp", ["f"] = create, ["props"] = props, ["events"] = events, ["kids"] = kids };
             var element = new JsonObject { ["t"] = "el", ["v"] = tag };

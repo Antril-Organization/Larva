@@ -51,6 +51,7 @@ export async function run(options = {}) {
     let line = null, formatted = "";
     // System.IO: Node's file system (a page has none: reading fails, nothing is written).
     const files = node ? await import("node:fs") : null;
+    const paths = node ? await import("node:path") : null;
     const shell = node ? await import("node:child_process") : null;
     let fileBuffer = new Uint8Array(0), folderEntries = [], environmentValue = null;
     const positions = new Map(); // stream handle → position
@@ -567,6 +568,16 @@ export async function run(options = {}) {
             // No processes in WebAssembly.
             larva_proc_start: () => -1n,
             larva_proc_wait: () => -1n,
+            larva_net_listen_at: () => -1n,
+            larva_net_option: () => -1n,
+            larva_net_peer: () => -1n,
+            larva_proc_spawn: () => -1n,
+            larva_proc_pipe: () => -1n,
+            larva_proc_poll: () => -1n,
+            larva_proc_kill: () => -1n,
+            larva_host_start: () => 0n,
+            larva_host_wait: () => 1n,
+            larva_host_end: () => 0n,
             // Handles (objects another language holds): a slot's index + 1 and its generation; each slot is a root.
             larva_handle_new: at => {
                 at = N(at);
@@ -811,8 +822,28 @@ export async function run(options = {}) {
             },
             larva_file_delete: at => attempt(() => {
                 const name = text(N(at));
-                if (files.statSync(name).isDirectory()) files.rmdirSync(name); else files.unlinkSync(name);
+                if (files.lstatSync(name).isDirectory()) files.rmdirSync(name); else files.unlinkSync(name);
             }),
+            larva_file_more: (what, at, other) => {
+                const path = text(N(at)), to = text(N(other));
+                const said = value => { environmentValue = value; return BigInt(value.length); };
+                try {
+                    switch (Number(what)) {
+                        case 1:
+                            if (files.lstatSync(to, { throwIfNoEntry: false })) return -1n;
+                        case 2: files.renameSync(path, to); return 0n;
+                        case 3: files.copyFileSync(path, to, files.constants.COPYFILE_EXCL); return 0n;
+                        case 4: files.copyFileSync(path, to); return 0n;
+                        case 5: return files.lstatSync(path).isSymbolicLink() ? 1n : 0n;
+                        case 6: { const s = files.statSync(path); return s.isFile() ? BigInt(s.size) : -1n; }
+                        case 7: process.chdir(path); return 0n;
+                        case 8: return said(paths.resolve(path));
+                        case 9: return said(process.cwd());
+                        case 10: return said(process.argv[1] ?? "");
+                    }
+                } catch { }
+                return -1n;
+            },
             larva_file_time: at => { try { return BigInt(Math.floor(files.statSync(text(N(at))).mtimeMs)); } catch { return -1n; } },
             larva_dir_create: at => attempt(() => files.mkdirSync(text(N(at)), { recursive: true })),
             larva_dir_list: at => {

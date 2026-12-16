@@ -135,6 +135,19 @@ test('a .weave in another language: Antril keeps out of it', () => {
     assert.ok(!scopes.includes('meta.weave.language.other'), scopes.join(' '));
 });
 
+test('a .queen file: a `/*` inside a path opens no comment', () => {
+    const has = checker(tokenize(queen, [
+        'chunk RESOURCES:',
+        '   embed: data/**',
+        '   exclude: drafts/**, **/*.tmp',
+        '   into: config /* here */',
+    ].join('\n')));
+    has('exclude', 'variable.other.property');
+    has('into', 'variable.other.property');
+    has('config', null);
+    has('/* here */', 'comment.block');
+});
+
 test('a .tqueen file: the profile, its chunks, keys, value types and conditions', () => {
     const has = checker(tokenize(tqueen, [
         'tqueen 1.0;',

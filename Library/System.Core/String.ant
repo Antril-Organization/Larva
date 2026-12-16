@@ -212,6 +212,32 @@ into namespace System
 				return -1;
 			}
 
+			/// Where `part` first appears at `start` or after, or -1.
+			IndexOf(String<T> part, i32 start) : i32
+			{
+				if (start < 0 || start > units.Length)
+					throw new ArgumentError("IndexOf: the start is outside the string");
+				loop (i32 i = start..units.Length - part.units.Length + 1)
+				{
+					if (MatchesAt(i, part))
+						return i;
+				}
+				return -1;
+			}
+
+			/// Where `unit` first appears at `start` or after, or -1.
+			IndexOf(T unit, i32 start) : i32
+			{
+				if (start < 0 || start > units.Length)
+					throw new ArgumentError("IndexOf: the start is outside the string");
+				loop (i32 i = start..units.Length)
+				{
+					if (units[i] == unit)
+						return i;
+				}
+				return -1;
+			}
+
 			Contains(String<T> part) : bool => IndexOf(part) >= 0;
 
 			StartsWith(String<T> prefix) : bool => prefix.units.Length <= units.Length && MatchesAt(0, prefix);

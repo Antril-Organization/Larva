@@ -1,0 +1,1230 @@
+// The text inside a paragraph, a heading or a cell: emphasis, code, links, images, addresses, line ends; and the whole
+// tree written as HTML.
+
+import System;
+import System.Collections;
+import System.Net;
+import System.Text;
+
+into namespace System.Text.Markdown
+{
+	/// A run of `*`, `_`, `~`… that may open or close an emphasis, or a `[`.
+	public final class MarkdownMark
+	{
+		public:
+			MarkdownNode Node;
+			u8 Unit;
+			i32 Count;
+			i32 Whole;
+			bool Opens;
+			bool Closes;
+			bool Active;
+			/// Where the text after a `[` starts.
+			i32 At;
+			MarkdownMark? Previous;
+			MarkdownMark? Next;
+			/// The last emphasis mark before a `[`.
+			MarkdownMark? Before;
+
+			new(MarkdownNode node, u8 unit, i32 count)
+			{
+				Node = node;
+				Unit = unit;
+				Count = count;
+				Whole = count;
+				Active = true;
+			}
+	}
+
+	/// Reads the text of a block into the parts inside it.
+	public final class InlineReader
+	{
+		MarkdownOptions options;
+		Dictionary<str, MarkdownReference> references;
+		str text;
+		i32 at;
+		i32 lastAngle; // the last `>`: no `<` after it is closed
+		MarkdownMark? marks;
+		MarkdownMark? brackets;
+
+		static IsSpace(u8 c) : bool => c == ' ' || c == '\t' || c == '\n';
+
+		static IsPunctuation(u8 c) : bool => c >= 33 && c <= 47 || c >= 58 && c <= 64 || c >= 91 && c <= 96 || c >= 123 && c <= 126;
+
+		/// The character before or after a place: 0 a space or an end, 1 punctuation, 2 another.
+		Class(i32 i, bool before) : i32
+		{
+			if (before)
+			{
+				i--;
+				loop (i > 0 && (text[i] & 0xC0) == 0x80)
+					i--;
+			}
+			return i < 0 || i >= text.Length ? 0 : ClassOf(text, i);
+		}
+
+		/// 0 a space, 1 punctuation or a symbol, 2 a letter or another.
+		public static ClassOf(str text, i32 i) : i32
+		{
+			u8 c = text[i];
+			if (c < 128)
+				return IsSpace(c) ? 0 : IsPunctuation(c) ? 1 : 2;
+			u32 point = 0;
+			if (c < 0xE0 && i + 1 < text.Length)
+				point = ((u32)c & 0x1F) << 6 | (u32)text[i + 1] & 0x3F;
+			else if (c < 0xF0 && i + 2 < text.Length)
+				point = ((u32)c & 0x0F) << 12 | ((u32)text[i + 1] & 0x3F) << 6 | (u32)text[i + 2] & 0x3F;
+			else
+				return 2;
+			if (point == 0xA0 || point >= 0x2000 && point <= 0x200A || point == 0x202F || point == 0x205F || point == 0x3000)
+				return 0;
+			if (point >= 0xA1 && point <= 0xBF && point != 0xAA && point != 0xB2 && point != 0xB3 && point != 0xB5 && point != 0xB9 && point != 0xBA && point < 0xBC || point == 0xBF
+				|| point == 0xD7 || point == 0xF7 || point >= 0x2010 && point <= 0x205E || point >= 0x20A0 && point <= 0x20CF || point >= 0x2190 && point <= 0x2BFF
+				|| point >= 0x3001 && point <= 0x3003 || point >= 0x3008 && point <= 0x3011)
+				return 1;
+			return 2;
+		}
+
+		Add(MarkdownNode block, str piece) : MarkdownNode
+		{
+			MarkdownNode node = new MarkdownNode(MarkdownKind.Text, piece);
+			block.Append(node);
+			return node;
+		}
+
+		Forget(MarkdownMark mark)
+		{
+			if (mark.Previous is MarkdownMark previous)
+				previous.Next = mark.Next;
+			if (mark.Next is MarkdownMark next)
+				next.Previous = mark.Previous;
+			else
+				marks = mark.Previous;
+		}
+
+		Run(MarkdownNode block, u8 c)
+		{
+			i32 start = at;
+			loop (at < text.Length && text[at] == c)
+				at++;
+			i32 count = at - start;
+			i32 before = Class(start, true);
+			i32 after = Class(at, false);
+			bool left = after != 0 && (after != 1 || before != 2);
+			bool right = before != 0 && (before != 1 || after != 2);
+			MarkdownNode node = Add(block, text.Substring(start, count));
+			if (c != '*' && c != '_' && (c == '=' || c == '+') && count < 2)
+				return;
+			MarkdownMark mark = new MarkdownMark(node, c, count);
+			mark.Opens = c == '_' ? left && (!right || before == 1) : left;
+			mark.Closes = c == '_' ? right && (!left || after == 1) : right;
+			mark.Previous = marks;
+			if (marks is MarkdownMark last)
+				last.Next = mark;
+			marks = mark;
+		}
+
+		/// Pairs the marks after `bottom`.
+		/// How many marks go one inside another at most: what walks the tree calls itself for each.
+		const i32 MostDeep = 100;
+
+		/// Whether some did: from there on they are text.
+		bool full;
+
+		Pair(MarkdownMark? bottom)
+		{
+			MarkdownMark? closer = marks;
+			loop (closer is MarkdownMark c && c.Previous != bottom)
+				closer = c.Previous;
+			if (marks == bottom)
+				closer = null;
+			loop (closer is MarkdownMark close)
+			{
+				if (full)
+					break;
+				if (!close.Closes)
+				{
+					closer = close.Next;
+					continue;
+				}
+				MarkdownMark? found = null;
+				MarkdownMark? candidate = close.Previous;
+				i32 tries = 0;
+				loop (candidate is MarkdownMark open && candidate != bottom && tries < 1000)
+				{
+					tries++;
+					if (open.Unit == close.Unit && open.Opens && Fits(open, close))
+					{
+						found = open;
+						break;
+					}
+					candidate = open.Previous;
+				}
+				MarkdownMark? next = close.Next;
+				if (found is not MarkdownMark opener)
+				{
+					if (!close.Opens)
+						Forget(close);
+					closer = next;
+					continue;
+				}
+				u8 unit = close.Unit;
+				i32 used = opener.Count >= 2 && close.Count >= 2 ? 2 : 1;
+				MarkdownKind kind = unit == '~' ? (used == 2 ? MarkdownKind.Strike : MarkdownKind.Subscript)
+					: unit == '^' ? MarkdownKind.Superscript : unit == '+' ? MarkdownKind.Inserted : unit == '=' ? MarkdownKind.Marked
+					: used == 2 ? MarkdownKind.Strong : MarkdownKind.Emphasis;
+				if (unit == '^')
+					used = 1;
+				MarkdownNode made = new MarkdownNode(kind, "");
+				// What is between them goes inside.
+				MarkdownNode? inside = opener.Node.Next;
+				loop (inside is MarkdownNode node && node != close.Node)
+				{
+					inside = node.Next;
+					if (node.Depth >= made.Depth)
+						made.Depth = node.Depth + 1;
+					made.Append(node);
+				}
+				if (made.Depth >= MostDeep)
+					full = true;
+				opener.Node.InsertAfter(made);
+				loop (close.Previous is MarkdownMark middle && middle != opener)
+					Forget(middle);
+				opener.Count -= used;
+				close.Count -= used;
+				opener.Node.Text = opener.Node.Text.Substring(0, opener.Count);
+				close.Node.Text = close.Node.Text.Substring(0, close.Count);
+				if (opener.Count == 0)
+				{
+					opener.Node.Remove();
+					Forget(opener);
+				}
+				if (close.Count == 0)
+				{
+					close.Node.Remove();
+					Forget(close);
+					closer = next;
+				}
+			}
+			loop (marks is MarkdownMark last && marks != bottom)
+				Forget(last);
+		}
+
+		static Fits(MarkdownMark open, MarkdownMark close) : bool
+		{
+			if (open.Unit == '=' || open.Unit == '+')
+				return open.Count >= 2 && close.Count >= 2;
+			if (open.Unit != '*' && open.Unit != '_')
+				return true;
+			return !((close.Opens || open.Closes) && (open.Whole + close.Whole) % 3 == 0 && (open.Whole % 3 != 0 || close.Whole % 3 != 0));
+		}
+
+		/// `](address "title")`, `][name]`, `[]`, or the name alone: a link or an image, or a `]`.
+		CloseBracket(MarkdownNode block)
+		{
+			i32 start = at;
+			at++;
+			if (brackets is not MarkdownMark open)
+			{
+				Add(block, "]");
+				return;
+			}
+			brackets = open.Previous;
+			if (!open.Active)
+			{
+				Add(block, "]");
+				return;
+			}
+			bool image = open.Unit == '!';
+			str url = "";
+			str title = "";
+			bool matched = false;
+			if (at < text.Length && text[at] == '(')
+			{
+				i32[] ends = [0];
+				str?[] parts = new str?[2];
+				if (Destination(text, at + 1, true, ends, parts))
+				{
+					url = parts[0] ?? "";
+					title = parts[1] ?? "";
+					at = ends[0];
+					matched = true;
+				}
+			}
+			if (!matched)
+			{
+				str name = start - open.At < 1000 ? text.Substring(open.At, start - open.At) : "";
+				i32 after = at;
+				if (at < text.Length && text[at] == '[')
+				{
+					i32 close = LabelEnd(text, at);
+					if (close > 0)
+					{
+						if (close - at > 2)
+							name = text.Substring(at + 1, close - at - 2);
+						after = close;
+					}
+				}
+				str key = name.Length < 1000 ? Key(name) : "";
+				if (key.Length > 0 && references.ContainsKey(key))
+				{
+					MarkdownReference reference = references.Get(key);
+					url = reference.Url;
+					title = reference.Title;
+					at = after;
+					matched = true;
+				}
+			}
+			if (!matched)
+			{
+				Add(block, "]");
+				return;
+			}
+			MarkdownNode made = new MarkdownNode(image ? MarkdownKind.Image : MarkdownKind.Link, "");
+			made.Url = url;
+			made.Title = title;
+			Pair(open.Before);
+			MarkdownNode? inside = open.Node.Next;
+			loop (inside is MarkdownNode node)
+			{
+				inside = node.Next;
+				if (node.Depth >= made.Depth)
+					made.Depth = node.Depth + 1;
+				made.Append(node);
+			}
+			open.Node.Remove();
+			if (made.Depth > MostDeep || !options.AnyAddress && !Safe(url))
+			{
+				// Only what it says is left.
+				MarkdownNode? kept = made.First;
+				loop (kept is MarkdownNode left)
+				{
+					kept = left.Next;
+					block.Append(left);
+				}
+			}
+			else
+				block.Append(made);
+			if (!image)
+			{
+				// No link inside a link.
+				MarkdownMark? earlier = brackets;
+				loop (earlier is MarkdownMark b)
+				{
+					if (b.Unit != '!')
+						b.Active = false;
+					earlier = b.Previous;
+				}
+			}
+		}
+
+		/// `<a@b.c>`, `<https://…>`, or a tag when HTML goes through.
+		Angle(MarkdownNode block) : bool
+		{
+			if (at > lastAngle)
+				return false;
+			i32 end = at + 1;
+			loop (text[end] > 32 && text[end] != '<' && text[end] != '>')
+				end++;
+			bool plain = text[end] == '>' && end > at + 1;
+			str inside = plain ? text.Substring(at + 1, end - at - 1) : "";
+			i32 scheme = SchemeEnd(inside);
+			if (plain && scheme > 2 && scheme <= 33)
+			{
+				Address(block, inside, inside);
+				at = end + 1;
+				return true;
+			}
+			if (plain && IsMail(inside))
+			{
+				Address(block, "mailto:" + inside, inside);
+				at = end + 1;
+				return true;
+			}
+			if (!options.Html)
+				return false;
+			end = TagEnd(text, at);
+			if (end <= 0)
+				return false;
+			block.Append(new MarkdownNode(MarkdownKind.HtmlText, text.Substring(at, end - at)));
+			at = end;
+			return true;
+		}
+
+		Address(MarkdownNode block, str url, str shown)
+		{
+			if (!options.AnyAddress && !Safe(url))
+			{
+				Add(block, shown);
+				return;
+			}
+			MarkdownNode link = new MarkdownNode(MarkdownKind.Link, "");
+			link.Url = url;
+			link.Flag = true;
+			link.Append(new MarkdownNode(MarkdownKind.Text, shown));
+			block.Append(link);
+		}
+
+		static IsMail(str value) : bool
+		{
+			i32 sign = value.IndexOf("@");
+			if (sign <= 0 || sign == value.Length - 1)
+				return false;
+			loop (i32 i = 0..value.Length)
+			{
+				u8 c = value[i];
+				if (i == sign)
+					continue;
+				if (Char.IsAsciiLetter(c) || Char.IsDigit(c) || c == '.' || c == '-')
+					continue;
+				if (i > sign || ".!#$%&'*+/=?^_`{|}~-".IndexOf(value.Substring(i, 1)) < 0)
+					return false;
+			}
+			return !value.EndsWith(".") && !value.EndsWith("-") && value[sign + 1] != '.' && value[sign + 1] != '-' && value.IndexOf("..", sign) < 0;
+		}
+
+		/// Where a scheme's `:` is (`https:`), or -1.
+		static SchemeEnd(str value) : i32
+		{
+			i32 i = 0;
+			loop (i < value.Length && (Char.IsAsciiLetter(value[i]) || i > 0 && (Char.IsDigit(value[i]) || value[i] == '+' || value[i] == '.' || value[i] == '-')))
+				i++;
+			return i > 0 && i < value.Length && value[i] == ':' ? i + 1 : -1;
+		}
+
+		/// An address written as it is: `https://…`, `http://…`, `www.…`.
+		Bare(MarkdownNode block) : bool
+		{
+			if (at > 0)
+			{
+				u8 before = text[at - 1];
+				if (!IsSpace(before) && before != '*' && before != '_' && before != '~' && before != '(')
+					return false;
+			}
+			str rest = text.Substring(at, at + 8 < text.Length ? 8 : text.Length - at);
+			bool www = rest.StartsWith("www.");
+			if (!www && !rest.StartsWith("https://") && !rest.StartsWith("http://"))
+				return false;
+			// Inside a link's text it is only text.
+			MarkdownMark? open = brackets;
+			i32 looked = 0;
+			loop (open is MarkdownMark b && looked < 8)
+			{
+				looked++;
+				if (b.Unit != '!' && b.Active && LinkFollows(b.At))
+					return false;
+				open = b.Previous;
+			}
+			i32 end = at;
+			loop (end < text.Length && !IsSpace(text[end]) && text[end] != '<')
+				end++;
+			i32 balance = 0;
+			loop (i32 i = at..end)
+				balance += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
+			loop (end > at)
+			{
+				u8 c = text[end - 1];
+				if (c == '?' || c == '!' || c == '.' || c == ',' || c == ':' || c == ';' || c == '*' || c == '_' || c == '~' || c == '\'' || c == '"')
+					end--;
+				else if (c == ')')
+				{
+					if (balance >= 0)
+						break;
+					balance++;
+					end--;
+				}
+				else
+					break;
+			}
+			str shown = text.Substring(at, end - at);
+			i32 host = www ? 0 : shown.IndexOf("//") + 2;
+			if (host >= shown.Length || !Char.IsAsciiLetter(shown[host]) && !Char.IsDigit(shown[host]) && shown[host] < 128)
+				return false;
+			i32 hostEnd = host;
+			loop (hostEnd < shown.Length && shown[hostEnd] != '/' && shown[hostEnd] != '?' && shown[hostEnd] != '#')
+				hostEnd++;
+			if (www && shown.Substring(4, hostEnd > 4 ? hostEnd - 4 : 0).IndexOf(".") < 0)
+				return false;
+			Address(block, www ? "http://" + shown : shown, shown);
+			at = end;
+			return true;
+		}
+
+		/// Whether the `[` whose text starts there is closed by a `](`.
+		LinkFollows(i32 start) : bool
+		{
+			i32 depth = 0;
+			loop (i32 i = start; i < text.Length && i < start + 2000; i++)
+			{
+				u8 c = text[i];
+				if (c == '\\')
+					i++;
+				else if (c == '[')
+					depth++;
+				else if (c == ']')
+				{
+					if (depth == 0)
+						return i + 1 < text.Length && (text[i + 1] == '(' || text[i + 1] == '[');
+					depth--;
+				}
+			}
+			return false;
+		}
+
+		Break(MarkdownNode block)
+		{
+			at++;
+			bool hard = false;
+			if (block.Last is MarkdownNode last && last.Kind == MarkdownKind.Text)
+			{
+				str said = last.Text;
+				hard = said.EndsWith("  ");
+				i32 end = said.Length;
+				loop (end > 0 && said[end - 1] == ' ')
+					end--;
+				last.Text = said.Substring(0, end);
+			}
+			block.Append(new MarkdownNode(hard || options.KeepLines ? MarkdownKind.HardBreak : MarkdownKind.SoftBreak, ""));
+			loop (at < text.Length && text[at] == ' ')
+				at++;
+		}
+
+		Special(u8 c) : bool => c == '\n' || c == '\\' || c == '`' || c == '*' || c == '_' || c == '~' || c == '^' || c == '+' || c == '=' || c == '[' || c == ']' || c == '!' || c == '<' || c == '&'
+			|| options.AutoLinks && (c == 'h' || c == 'w');
+
+		/// Where the last run of ``` of each length starts (LastRuns), once one is found.
+		Dictionary<i32, i32>? ticks;
+
+		public:
+			new(MarkdownOptions options, Dictionary<str, MarkdownReference> references)
+			{
+				this.options = options;
+				this.references = references;
+				text = "";
+			}
+
+			Read(str source, MarkdownNode block)
+			{
+				text = source;
+				at = 0;
+				lastAngle = source.LastIndexOf('>');
+				marks = null;
+				brackets = null;
+				ticks = null;
+				full = false;
+				loop (at < text.Length)
+				{
+					u8 c = text[at];
+					i32 start = at;
+					if (c == '\n')
+						Break(block);
+					else if (c == '\\')
+					{
+						at++;
+						if (at < text.Length && text[at] == '\n')
+						{
+							block.Append(new MarkdownNode(MarkdownKind.HardBreak, ""));
+							at++;
+							loop (at < text.Length && text[at] == ' ')
+								at++;
+						}
+						else if (at < text.Length && IsPunctuation(text[at]))
+						{
+							Add(block, text.Substring(at, 1));
+							at++;
+						}
+						else
+							Add(block, "\\");
+					}
+					else if (c == '`')
+					{
+						loop (at < text.Length && text[at] == '`')
+							at++;
+						if (ticks == null)
+							ticks = LastRuns(text);
+						i32 end = ticks is Dictionary<i32, i32> last && last.ContainsKey(at - start) && last.Get(at - start) >= at ? CodeEnd(text, at, at - start) : -1;
+						if (end < 0)
+							Add(block, text.Substring(start, at - start));
+						else
+						{
+							str code = text.Substring(at, end - (at - start) - at).Replace("\n", " ");
+							if (code.Length > 1 && code[0] == ' ' && code[code.Length - 1] == ' ' && code.Trim().Length > 0)
+								code = code.Substring(1, code.Length - 2);
+							block.Append(new MarkdownNode(MarkdownKind.CodeText, code));
+							at = end;
+						}
+					}
+					else if (c == '*' || c == '_' || c == '~' || c == '^' || c == '+' || c == '=')
+						Run(block, c);
+					else if (c == '[' || c == '!' && at + 1 < text.Length && text[at + 1] == '[')
+					{
+						at += c == '[' ? 1 : 2;
+						MarkdownMark mark = new MarkdownMark(Add(block, c == '[' ? "[" : "!["), c, 1);
+						mark.At = at;
+						mark.Before = marks;
+						mark.Previous = brackets;
+						brackets = mark;
+					}
+					else if (c == ']')
+						CloseBracket(block);
+					else if (c == '<' && Angle(block))
+						continue;
+					else if (c == '&')
+					{
+						i32 end = EntityEnd(text, at);
+						str piece = end > 0 ? WebUtility.HtmlDecode(text.Substring(at, end - at)) : "&";
+						Add(block, piece);
+						at = end > 0 ? end : at + 1;
+					}
+					else if ((c == 'h' || c == 'w') && options.AutoLinks && Bare(block))
+						continue;
+					else
+					{
+						at++;
+						loop (at < text.Length && !Special(text[at]))
+							at++;
+						Add(block, text.Substring(start, at - start));
+					}
+				}
+				Pair(null);
+				// Texts in a row are one.
+				Join(block);
+			}
+
+			static Join(MarkdownNode block)
+			{
+				MarkdownNode? at = block.First;
+				loop (at is MarkdownNode node)
+				{
+					if (node.Kind == MarkdownKind.Text)
+					{
+						if (node.Next is MarkdownNode second && second.Kind == MarkdownKind.Text)
+						{
+							StringBuilder joined = new StringBuilder();
+							joined.Append(node.Text);
+							loop (node.Next is MarkdownNode next && next.Kind == MarkdownKind.Text)
+							{
+								joined.Append(next.Text);
+								next.Remove();
+							}
+							node.Text = joined.ToString();
+						}
+					}
+					else
+						Join(node);
+					at = node.Next;
+				}
+			}
+
+			/// Whether an address may be shown to anyone: relative, http, https or mailto. Spaces and control characters do not
+			/// count, as browsers do not count them (`java<tab>script:`).
+			static Safe(str url) : bool
+			{
+				StringBuilder clean = new StringBuilder();
+				str decoded = WebUtility.HtmlDecode(url);
+				loop (i32 i = 0..decoded.Length)
+					if (decoded[i] > 32 && decoded[i] != 127)
+						clean.Append(decoded, i, 1);
+				str address = clean.ToString();
+				i32 end = SchemeEnd(address);
+				if (end < 0)
+					return true;
+				str scheme = address.Substring(0, end - 1).ToLower();
+				return scheme == "http" || scheme == "https" || scheme == "mailto";
+			}
+
+			/// Where code that starts with `count` backquotes ends (after its own), or -1.
+			/// Where the last run of backticks of each length starts: past it there is no use looking for another.
+			static LastRuns(str text) : Dictionary<i32, i32>
+			{
+				Dictionary<i32, i32> last = new Dictionary<i32, i32>();
+				i32 i = 0;
+				loop (i < text.Length)
+				{
+					i32 start = i;
+					loop (i < text.Length && text[i] == '`')
+						i++;
+					if (i > start)
+						last.Set(i - start, start);
+					else
+						i++;
+				}
+				return last;
+			}
+
+			static CodeEnd(str text, i32 from, i32 count) : i32
+			{
+				i32 i = from;
+				loop (i < text.Length)
+				{
+					if (text[i] != '`')
+					{
+						i++;
+						continue;
+					}
+					i32 start = i;
+					loop (i < text.Length && text[i] == '`')
+						i++;
+					if (i - start == count)
+						return i;
+				}
+				return -1;
+			}
+
+			/// Where the entity at `from` ends (`&amp;`, `&#39;`), or -1.
+			static EntityEnd(str text, i32 from) : i32
+			{
+				i32 i = from + 1;
+				loop (i < text.Length && i - from < 32 && (Char.IsAsciiLetter(text[i]) || Char.IsDigit(text[i]) || text[i] == '#' && i == from + 1))
+					i++;
+				return i < text.Length && text[i] == ';' && i > from + 1 ? i + 1 : -1;
+			}
+
+			/// The text without its escapes (`\*`) and with its entities as characters.
+			static Unescape(str value) : str
+			{
+				if (value.IndexOf("\\") < 0 && value.IndexOf("&") < 0)
+					return value;
+				StringBuilder made = new StringBuilder();
+				i32 i = 0;
+				loop (i < value.Length)
+				{
+					if (value[i] == '\\' && i + 1 < value.Length && IsPunctuation(value[i + 1]))
+					{
+						made.Append(value, i + 1, 1);
+						i += 2;
+						continue;
+					}
+					i32 end = value[i] == '&' ? EntityEnd(value, i) : -1;
+					if (end > 0)
+					{
+						made.Append(WebUtility.HtmlDecode(value.Substring(i, end - i)));
+						i = end;
+						continue;
+					}
+					made.Append(value, i, 1);
+					i++;
+				}
+				return made.ToString();
+			}
+
+			/// A reference's name as it is compared: lower case, its spaces as one.
+			static Key(str name) : str
+			{
+				StringBuilder made = new StringBuilder();
+				bool space = false;
+				str lower = name.Trim().ToLower();
+				loop (i32 i = 0..lower.Length)
+				{
+					u8 c = lower[i];
+					if (IsSpace(c))
+					{
+						space = true;
+						continue;
+					}
+					if (space)
+						made.Append(" ");
+					space = false;
+					made.Append(lower, i, 1);
+				}
+				return made.ToString();
+			}
+
+			/// Where the `[name]` at `from` ends (after its `]`), or -1.
+			static LabelEnd(str text, i32 from) : i32
+			{
+				loop (i32 i = from + 1; i < text.Length && i - from < 1000; i++)
+				{
+					u8 c = text[i];
+					if (c == '\\')
+						i++;
+					else if (c == '[')
+						return -1;
+					else if (c == ']')
+						return i + 1;
+				}
+				return -1;
+			}
+
+			static SkipSpaces(str text, i32 i, bool lines) : i32
+			{
+				i32 ends = 0;
+				loop (i < text.Length && IsSpace(text[i]))
+				{
+					if (text[i] == '\n')
+					{
+						ends++;
+						if (!lines || ends > 1)
+							break;
+					}
+					i++;
+				}
+				return i;
+			}
+
+			/// An address and perhaps a title, from `i` on: into `parts`, and where they end into `ends`. `closed`: a `)` ends them.
+			static Destination(str text, i32 i, bool closed, i32[] ends, str?[] parts) : bool
+			{
+				i = SkipSpaces(text, i, true);
+				i32 start = i;
+				if (i < text.Length && text[i] == '<')
+				{
+					i++;
+					loop (i < text.Length && text[i] != '>')
+					{
+						if (text[i] == '\n' || text[i] == '<')
+							return false;
+						i += text[i] == '\\' ? 2 : 1;
+					}
+					if (i >= text.Length)
+						return false;
+					parts[0] = Unescape(text.Substring(start + 1, i - start - 1));
+					i++;
+				}
+				else
+				{
+					i32 depth = 0;
+					loop (i < text.Length)
+					{
+						u8 c = text[i];
+						if (c == '\\' && i + 1 < text.Length && IsPunctuation(text[i + 1]))
+						{
+							i += 2;
+							continue;
+						}
+						if (c <= 32)
+							break;
+						if (c == '(')
+						{
+							depth++;
+							if (depth > 32)
+								return false;
+						}
+						else if (c == ')')
+						{
+							if (depth == 0)
+								break;
+							depth--;
+						}
+						i++;
+					}
+					if (depth != 0 || i == start && !closed)
+						return false;
+					parts[0] = Unescape(text.Substring(start, i - start));
+				}
+				i32 afterAddress = i;
+				i = SkipSpaces(text, i, true);
+				if (i > afterAddress && i < text.Length && (text[i] == '"' || text[i] == '\'' || text[i] == '('))
+				{
+					u8 close = text[i] == '(' ? (u8)')' : text[i];
+					i32 j = i + 1;
+					loop (j < text.Length && text[j] != close)
+						j += text[j] == '\\' ? 2 : 1;
+					if (j < text.Length)
+					{
+						str title = Unescape(text.Substring(i + 1, j - i - 1));
+						i32 rest = SkipSpaces(text, j + 1, closed);
+						if (closed && rest < text.Length && text[rest] == ')')
+						{
+							parts[1] = title;
+							ends[0] = rest + 1;
+							return true;
+						}
+						if (!closed && (rest >= text.Length || text[rest] == '\n'))
+						{
+							parts[1] = title;
+							ends[0] = rest < text.Length ? rest + 1 : rest;
+							return true;
+						}
+					}
+					if (closed)
+						return false;
+				}
+				if (closed)
+				{
+					ends[0] = i + 1;
+					return i < text.Length && text[i] == ')';
+				}
+				i = SkipSpaces(text, afterAddress, false);
+				ends[0] = i < text.Length ? i + 1 : i;
+				return i >= text.Length || text[i] == '\n';
+			}
+
+			/// Reads the `[name]: address "title"` lines a paragraph starts with: where they end (0: there is none).
+			static References(str text, Dictionary<str, MarkdownReference> to) : i32
+			{
+				i32 at = 0;
+				loop (at < text.Length && text[at] == '[')
+				{
+					i32 next = Reference(text, at, to);
+					if (next == 0)
+						break;
+					at = next;
+				}
+				return at;
+			}
+
+			/// One of them, at `from`: where it ends (0: it is not one).
+			static Reference(str text, i32 from, Dictionary<str, MarkdownReference> to) : i32
+			{
+				i32 end = LabelEnd(text, from);
+				if (end < 0 || end >= text.Length || text[end] != ':')
+					return 0;
+				str key = Key(text.Substring(from + 1, end - from - 2));
+				i32[] ends = [0];
+				str?[] parts = new str?[2];
+				if (key.Length == 0 || !Destination(text, end + 1, false, ends, parts))
+					return 0;
+				if (!to.ContainsKey(key))
+					to.Set(key, new MarkdownReference(parts[0] ?? "", parts[1] ?? ""));
+				return ends[0];
+			}
+
+			/// Where the tag (or comment…) at `from` ends, or -1.
+			static TagEnd(str text, i32 from) : i32
+			{
+				i32 i = from + 1;
+				if (i >= text.Length)
+					return -1;
+				str rest = text.Substring(from, text.Length - from < 10 ? text.Length - from : 10);
+				if (rest.StartsWith("<!--"))
+				{
+					if (rest.StartsWith("<!-->"))
+						return from + 5;
+					if (rest.StartsWith("<!--->"))
+						return from + 6;
+					i32 end = text.IndexOf("-->", from + 4);
+					return end < 0 ? -1 : end + 3;
+				}
+				if (rest.StartsWith("<?"))
+				{
+					i32 end = text.IndexOf("?>", from + 2);
+					return end < 0 ? -1 : end + 2;
+				}
+				if (rest.StartsWith("<![CDATA["))
+				{
+					i32 end = text.IndexOf("]]>", from + 9);
+					return end < 0 ? -1 : end + 3;
+				}
+				if (text[i] == '!')
+				{
+					i32 end = text.IndexOf(">", i);
+					return end < 0 || i + 1 >= text.Length || !Char.IsAsciiLetter(text[i + 1]) ? -1 : end + 1;
+				}
+				bool closing = text[i] == '/';
+				if (closing)
+					i++;
+				if (i >= text.Length || !Char.IsAsciiLetter(text[i]))
+					return -1;
+				loop (i < text.Length && (Char.IsAsciiLetter(text[i]) || Char.IsDigit(text[i]) || text[i] == '-'))
+					i++;
+				loop (true)
+				{
+					i32 before = i;
+					loop (i < text.Length && IsSpace(text[i]))
+						i++;
+					if (i >= text.Length)
+						return -1;
+					if (text[i] == '>')
+						return i + 1;
+					if (closing)
+						return -1;
+					if (text[i] == '/')
+						return i + 1 < text.Length && text[i + 1] == '>' ? i + 2 : -1;
+					if (i == before || !Char.IsAsciiLetter(text[i]) && text[i] != '_' && text[i] != ':')
+						return -1;
+					loop (i < text.Length && (Char.IsAsciiLetter(text[i]) || Char.IsDigit(text[i]) || text[i] == '_' || text[i] == ':' || text[i] == '.' || text[i] == '-'))
+						i++;
+					i32 name = i;
+					loop (i < text.Length && IsSpace(text[i]))
+						i++;
+					if (i >= text.Length)
+						return -1;
+					if (text[i] != '=')
+					{
+						i = name;
+						continue;
+					}
+					i++;
+					loop (i < text.Length && IsSpace(text[i]))
+						i++;
+					if (i >= text.Length)
+						return -1;
+					if (text[i] == '"' || text[i] == '\'')
+					{
+						u8 quote = text[i];
+						i++;
+						loop (i < text.Length && text[i] != quote)
+							i++;
+						i++;
+					}
+					else
+					{
+						i32 start = i;
+						loop (i < text.Length && !IsSpace(text[i]) && text[i] != '"' && text[i] != '\'' && text[i] != '=' && text[i] != '<' && text[i] != '>' && text[i] != '`')
+							i++;
+						if (i == start)
+							return -1;
+					}
+				}
+				return -1;
+			}
+	}
+
+	/// Writes a tree as HTML.
+	public final class MarkdownWriter
+	{
+		MarkdownOptions options;
+
+		static Escape(str value) : str
+		{
+			if (value.IndexOf("&") < 0 && value.IndexOf("<") < 0 && value.IndexOf(">") < 0 && value.IndexOf("\"") < 0)
+				return value;
+			return value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+		}
+
+		/// An address as an attribute: what an address cannot have, as `%XX`.
+		static EscapeUrl(str value) : str
+		{
+			StringBuilder made = new StringBuilder();
+			loop (i32 i = 0..value.Length)
+			{
+				u8 c = value[i];
+				bool escaped = c == '%' && i + 2 < value.Length && IsHex(value[i + 1]) && IsHex(value[i + 2]);
+				if (c == '&')
+					made.Append("&amp;");
+				else if (c == '\'')
+					made.Append("&#39;");
+				else if (c <= 32 || c >= 127 || c == '"' || c == '<' || c == '>' || c == '\\' || c == '`' || c == '[' || c == ']' || c == '{' || c == '}' || c == '|' || c == '^' || c == '%' && !escaped)
+				{
+					made.Append("%");
+					made.Append((u16)"0123456789ABCDEF"[c >> 4]);
+					made.Append((u16)"0123456789ABCDEF"[c & 15]);
+				}
+				else
+					made.Append((u16)c);
+			}
+			return made.ToString();
+		}
+
+		static IsHex(u8 c) : bool => Char.IsDigit(c) || (c | 32) >= 'a' && (c | 32) <= 'f';
+
+		Inside(MarkdownNode node, StringBuilder to, bool tight)
+		{
+			MarkdownNode? at = node.First;
+			loop (at is MarkdownNode child)
+			{
+				Node(child, to, tight);
+				at = child.Next;
+			}
+		}
+
+		Wrap(MarkdownNode node, StringBuilder to, str tag)
+		{
+			to.Append("<" + tag + ">");
+			Inside(node, to, false);
+			to.Append("</" + tag + ">");
+		}
+
+		Node(MarkdownNode node, StringBuilder to, bool tight)
+		{
+			MarkdownKind kind = node.Kind;
+			if (kind == MarkdownKind.Text)
+				to.Append(Escape(node.Text));
+			else if (kind == MarkdownKind.SoftBreak)
+				to.Append("\n");
+			else if (kind == MarkdownKind.HardBreak)
+				to.Append("<br />\n");
+			else if (kind == MarkdownKind.Emphasis)
+				Wrap(node, to, "em");
+			else if (kind == MarkdownKind.Strong)
+				Wrap(node, to, "strong");
+			else if (kind == MarkdownKind.Strike)
+				Wrap(node, to, "del");
+			else if (kind == MarkdownKind.Subscript)
+				Wrap(node, to, "sub");
+			else if (kind == MarkdownKind.Superscript)
+				Wrap(node, to, "sup");
+			else if (kind == MarkdownKind.Inserted)
+				Wrap(node, to, "ins");
+			else if (kind == MarkdownKind.Marked)
+				Wrap(node, to, "mark");
+			else if (kind == MarkdownKind.CodeText)
+				to.Append("<code>" + Escape(node.Text) + "</code>");
+			else if (kind == MarkdownKind.HtmlText)
+				to.Append(node.Text);
+			else if (kind == MarkdownKind.Link || kind == MarkdownKind.Image)
+				Address(node, to);
+			else if (kind == MarkdownKind.Paragraph)
+			{
+				if (tight)
+				{
+					Inside(node, to, false);
+					if (node.Next != null)
+						to.Append("\n");
+				}
+				else
+				{
+					Wrap(node, to, "p");
+					to.Append("\n");
+				}
+			}
+			else if (kind == MarkdownKind.Heading)
+			{
+				StringBuilder inside = new StringBuilder();
+				Inside(node, inside, false);
+				func<MarkdownNode, str> : str? own = options.Heading;
+				if (own(node, inside.ToString()) is str written)
+					to.Append(written);
+				else
+				{
+					to.Append("<h" + node.Level + (node.Info.Length > 0 ? " id=\"" + Escape(node.Info) + "\"" : "") + ">");
+					to.Append(inside.ToString());
+					to.Append("</h" + node.Level + ">\n");
+				}
+			}
+			else if (kind == MarkdownKind.Code)
+			{
+				func<MarkdownNode> : str? own = options.Code;
+				if (own(node) is str written)
+					to.Append(written);
+				else
+				{
+					i32 space = 0;
+					loop (space < node.Info.Length && node.Info[space] != ' ' && node.Info[space] != 9)
+						space++;
+					str language = node.Info.Substring(0, space);
+					to.Append("<pre><code" + (language.Length > 0 ? " class=\"language-" + Escape(language) + "\"" : "") + ">");
+					to.Append(Escape(node.Text));
+					to.Append("</code></pre>\n");
+				}
+			}
+			else if (kind == MarkdownKind.Html)
+				to.Append(node.Text + "\n");
+			else if (kind == MarkdownKind.Rule)
+				to.Append("<hr />\n");
+			else if (kind == MarkdownKind.Quote)
+			{
+				to.Append("<blockquote>\n");
+				Inside(node, to, false);
+				to.Append("</blockquote>\n");
+			}
+			else if (kind == MarkdownKind.Alert)
+			{
+				StringBuilder inside = new StringBuilder();
+				Inside(node, inside, false);
+				func<MarkdownNode, str> : str? own = options.Alert;
+				if (own(node, inside.ToString()) is str written)
+					to.Append(written);
+				else
+				{
+					str title = node.Info.Substring(0, 1).ToUpper() + node.Info.Substring(1);
+					to.Append("<div class=\"markdown-alert markdown-alert-" + Escape(node.Info) + "\">\n<p class=\"markdown-alert-title\">" + Escape(title) + "</p>\n");
+					to.Append(inside.ToString());
+					to.Append("</div>\n");
+				}
+			}
+			else if (kind == MarkdownKind.List)
+			{
+				to.Append(!node.Flag ? "<ul>\n" : node.Level == 1 ? "<ol>\n" : "<ol start=\"" + node.Level + "\">\n");
+				MarkdownNode? at = node.First;
+				loop (at is MarkdownNode item)
+				{
+					Item(item, to, node.Tight);
+					at = item.Next;
+				}
+				to.Append(node.Flag ? "</ol>\n" : "</ul>\n");
+			}
+			else if (kind == MarkdownKind.Table)
+				Table(node, to);
+			else
+				Inside(node, to, tight);
+		}
+
+		Item(MarkdownNode item, StringBuilder to, bool tight)
+		{
+			str box = item.Task == 0 ? "" : "<input disabled=\"disabled\" type=\"checkbox\"" + (item.Task == 2 ? " checked=\"checked\"" : "") + " /> ";
+			to.Append(item.Task == 0 ? "<li>" : "<li class=\"task-list-item\">");
+			if (item.First is MarkdownNode first)
+			{
+				if (first.Kind == MarkdownKind.Paragraph && !tight)
+				{
+					to.Append("<p>" + box);
+					Inside(first, to, false);
+					to.Append("</p>\n");
+					MarkdownNode? rest = first.Next;
+					loop (rest is MarkdownNode node)
+					{
+						Node(node, to, false);
+						rest = node.Next;
+					}
+				}
+				else
+				{
+					to.Append(box);
+					if (first.Kind != MarkdownKind.Paragraph)
+						to.Append("\n");
+					Inside(item, to, tight);
+				}
+			}
+			to.Append("</li>\n");
+		}
+
+		Table(MarkdownNode table, StringBuilder to)
+		{
+			to.Append("<table>\n");
+			bool body = false;
+			MarkdownNode? at = table.First;
+			loop (at is MarkdownNode row)
+			{
+				if (row.Flag)
+					to.Append("<thead>\n");
+				else if (!body)
+				{
+					to.Append("<tbody>\n");
+					body = true;
+				}
+				to.Append("<tr>\n");
+				str tag = row.Flag ? "th" : "td";
+				MarkdownNode? next = row.First;
+				loop (next is MarkdownNode cell)
+				{
+					to.Append("<" + tag + (cell.Level == 0 ? "" : " style=\"text-align: " + (cell.Level == 1 ? "left" : cell.Level == 2 ? "center" : "right") + ";\"") + ">");
+					Inside(cell, to, false);
+					to.Append("</" + tag + ">\n");
+					next = cell.Next;
+				}
+				to.Append("</tr>\n");
+				if (row.Flag)
+					to.Append("</thead>\n");
+				at = row.Next;
+			}
+			to.Append(body ? "</tbody>\n</table>\n" : "</table>\n");
+		}
+
+		Address(MarkdownNode node, StringBuilder to)
+		{
+			func<str> : str change = options.Address;
+			str url = change(node.Url);
+			str title = node.Title.Length > 0 ? " title=\"" + Escape(node.Title) + "\"" : "";
+			if (node.Kind == MarkdownKind.Image)
+			{
+				to.Append("<img src=\"" + EscapeUrl(url) + "\" alt=\"" + Escape(node.PlainText()) + "\"" + title + " />");
+				return;
+			}
+			to.Append("<a href=\"" + EscapeUrl(url) + "\"" + title + (options.Rel.Length > 0 && !url.StartsWith("mailto:") ? " rel=\"" + Escape(options.Rel) + "\"" : "") + ">");
+			Inside(node, to, false);
+			to.Append("</a>");
+		}
+
+		public:
+			new(MarkdownOptions options) { this.options = options; }
+
+			Write(MarkdownNode node) : str
+			{
+				StringBuilder made = new StringBuilder();
+				Node(node, made, false);
+				return made.ToString();
+			}
+	}
+}

@@ -1,0 +1,176 @@
+import System;
+import System.Collections;
+import System.Data;
+import System.Data.Sqlite;
+import System.IO;
+import System.Text.Markdown;
+
+into namespace {{Name}}
+{
+	public final class Account
+	{
+		public:
+			i64 Id;
+			str Name;
+			str Email;
+			str Password;
+			bool Confirmed;
+
+			new(i64 id, str name, str email, str password, bool confirmed)
+			{
+				Id = id;
+				Name = name;
+				Email = email;
+				Password = password;
+				Confirmed = confirmed;
+			}
+	}
+
+	public final class Note
+	{
+		i64 made;
+
+		public:
+			i64 Id;
+			str Author;
+			str Text;
+
+			new(i64 id, str author, str text, i64 made)
+			{
+				Id = id;
+				Author = author;
+				Text = text;
+				this.made = made;
+			}
+
+			When() : str => DateTime.FromUnixTimeSeconds(made).ToString("yyyy-MM-dd HH:mm") + " UTC";
+
+			/// The note as HTML that is safe to show: no HTML of the visitor's, and links without credit.
+			Html() : str => MarkdownText.ToHtml(Text, MarkdownOptions.ForVisitors());
+	}
+
+	/// The database: a pool of connections, one for each request that needs it.
+	public final class Store
+	{
+		ConnectionPool pool;
+
+		/// The changes of the tables, in order: each runs once, so add at the end and change none.
+		static Migrations() : str[] =>
+		[
+			"CREATE TABLE account (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0)",
+			"CREATE TABLE note (id INTEGER PRIMARY KEY, account INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE, text TEXT NOT NULL, made INTEGER NOT NULL)"
+		];
+
+		static OpenAt(str path) : Connection
+		{
+			SqliteConnection db = SqliteConnection.Open(path);
+			db.Execute("PRAGMA foreign_keys = ON");
+			db.Execute("PRAGMA busy_timeout = 5000");
+			return db;
+		}
+
+		public:
+			new(str folder)
+			{
+				Directory.CreateDirectory(folder);
+				str path = Path.Combine(folder, "site.db");
+				pool = new ConnectionPool(() => OpenAt(path), 8);
+				pool.Use(db =>
+				{
+					db.Execute("PRAGMA journal_mode = WAL");
+					str[] all = Migrations();
+					loop (i32 i = (i32)db.QueryI64("PRAGMA user_version", 0)..all.Length)
+					{
+						db.Execute("BEGIN");
+						db.Execute(all[i]);
+						db.Execute("PRAGMA user_version = " + (i + 1));
+						db.Execute("COMMIT");
+					}
+				});
+			}
+
+			/// The account with that mail, or null.
+			Find(str email) : Account?
+			{
+				Account? found = null;
+				pool.Use(db =>
+				{
+					Command find = db.Prepare("SELECT id, name, email, password, confirmed FROM account WHERE email = ?");
+					find.Bind(1, email.ToLower());
+					if (find.Step())
+						found = new Account(find.GetI64(0), find.GetText(1), find.GetText(2), find.GetText(3), find.GetBool(4));
+					find.Close();
+				});
+				return found;
+			}
+
+			/// Adds an account: false when there is one with that mail.
+			Add(str name, str email, str password, bool confirmed) : bool
+			{
+				bool added = false;
+				pool.Use(db =>
+				{
+					Command add = db.Prepare("INSERT INTO account (name, email, password, confirmed) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
+					add.Bind(1, name);
+					add.Bind(2, email.ToLower());
+					add.Bind(3, password);
+					add.Bind(4, confirmed);
+					add.Step();
+					add.Close();
+					added = db.QueryI64("SELECT changes()", 0) == 1;
+				});
+				return added;
+			}
+
+			/// Confirms the account with the name and the password it was asked for with. One already confirmed stays as it is.
+			Confirm(str email, str name, str password)
+			{
+				pool.Use(db =>
+				{
+					Command set = db.Prepare("UPDATE account SET confirmed = 1, name = ?, password = ? WHERE email = ? AND confirmed = 0");
+					set.Bind(1, name);
+					set.Bind(2, password);
+					set.Bind(3, email);
+					set.Step();
+					set.Close();
+				});
+			}
+
+			Write(i64 account, str text)
+			{
+				pool.Use(db =>
+				{
+					Command add = db.Prepare("INSERT INTO note (account, text, made) VALUES (?, ?, ?)");
+					add.Bind(1, account);
+					add.Bind(2, text);
+					add.Bind(3, DateTime.UtcNow.ToUnixTimeSeconds());
+					add.Step();
+					add.Close();
+				});
+			}
+
+			/// The last notes, the newest first.
+			Notes(i32 most) : List<Note>
+			{
+				List<Note> notes = new List<Note>();
+				pool.Use(db =>
+				{
+					Command read = db.Prepare("SELECT n.id, a.name, n.text, n.made FROM note n JOIN account a ON a.id = n.account ORDER BY n.id DESC LIMIT ?");
+					read.Bind(1, most);
+					loop (read.Step())
+						notes.Add(new Note(read.GetI64(0), read.GetText(1), read.GetText(2), read.GetI64(3)));
+					read.Close();
+				});
+				return notes;
+			}
+
+			CountNotes() : i64
+			{
+				i64 count = 0;
+				pool.Use(db => { count = db.QueryI64("SELECT count(*) FROM note", 0); });
+				return count;
+			}
+
+			Close() { pool.Close(); }
+	}
+}

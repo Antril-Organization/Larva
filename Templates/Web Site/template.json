@@ -1,0 +1,7 @@
+{
+  "name": "Web Site",
+  "description": "A web site in Antril: pages (.weave), accounts, a database, documents in Markdown, mail, https",
+  "author": "Larva",
+  "version": "1.0.0",
+  "type": "files"
+}

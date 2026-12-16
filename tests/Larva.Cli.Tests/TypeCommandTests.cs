@@ -57,6 +57,34 @@ public sealed class TypeCommandTests
     }
 
     [Fact]
+    public void Types_as_JSON_have_their_members_and_only_what_is_asked()
+    {
+        var (_, larva) = Sources("types-json");
+        var all = System.Text.Json.Nodes.JsonNode.Parse(larva.Ok("types", "--json", "shapes.ant", "Shapes"))!;
+        var types = all["types"]!.AsArray();
+        System.Text.Json.Nodes.JsonNode Point(System.Text.Json.Nodes.JsonArray from) => from.Single(t => t!["fullName"]!.GetValue<string>() == "Shapes.Point")!;
+        Assert.Equal("public class Point", Point(types)["declaration"]!.GetValue<string>());
+        Assert.Contains(Point(types)["members"]!.AsArray(), m => m!["name"]!.GetValue<string>() == "hidden");
+        var sum = Point(types)["members"]!.AsArray().Single(m => m!["name"]!.GetValue<string>() == "Sum")!;
+        Assert.Equal("System.Int32", sum["type"]!["fullName"]!.GetValue<string>());
+        Assert.Contains(types, t => t!["kind"]!.GetValue<string>() == "functions" && t["members"]!.AsArray().Any(m => m!["name"]!.GetValue<string>() == "Twice"));
+
+        var usable = System.Text.Json.Nodes.JsonNode.Parse(larva.Ok("types", "--json", "--public", "shapes.ant", "Shapes"))!["types"]!.AsArray();
+        Assert.DoesNotContain(Point(usable)["members"]!.AsArray(), m => m!["name"]!.GetValue<string>() == "hidden");
+    }
+
+    [Fact]
+    public void Tokens_give_a_texts_parts_by_their_place_in_UTF8()
+    {
+        var (_, larva) = Sources("tokens", "// ñ\nreturn \"é\" ~~ // unfinished {");
+        Assert.SkipWhen(larva.Run("tokens", "shapes.ant").Output.Contains("no request `tokens`"), "the Antril pack beside this repository is older than `larva tokens`");
+        var tokens = System.Text.Json.Nodes.JsonNode.Parse(larva.Ok("tokens", "shapes.ant"))![0]!["tokens"]!.AsArray();
+        string[] seen = [.. tokens.Select(t => $"{t!["start"]}+{t["length"]} {t["class"]?.ToString() ?? "-"}")];
+        Assert.Equal(["0+5 comment", "6+6 keyword", "13+4 string", "18+1 -", "19+1 -", "21+15 comment"], seen);
+        Assert.Contains("which file?", larva.Run("tokens").Output);
+    }
+
+    [Fact]
     public void Show_decompiles_a_type_to_the_language_of_the_sources()
     {
         var (_, larva) = Sources("show");
