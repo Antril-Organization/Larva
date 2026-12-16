@@ -74,6 +74,30 @@ jobs:
           name: test-reports-${{ runner.os }}
           path: ${{ runner.temp }}/test-reports
           if-no-files-found: ignore
+      # The phases of `larva build` on a large program, against the last measure on prod: relative to a fixed piece of
+      # work timed on the same runner, so a slower runner is not a slower compiler (tools/bench.ps1).
+      - name: Last measure of the build phases on prod
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bench
+          key: bench-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: bench-${{ runner.os }}-
+      - name: Build phases against prod's
+        env:
+          LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
+        working-directory: Larva
+        shell: pwsh
+        run: ./tools/bench.ps1 -Larva "Larva.Cli/bin/Debug/net10.0/larva$(if ($IsWindows) { '.exe' })" -Out "${{ runner.temp }}/bench/now.json" -Baseline "${{ runner.temp }}/bench/prod.json"
+      - name: Keep the measure as prod's
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        shell: pwsh
+        run: Copy-Item "${{ runner.temp }}/bench/now.json" "${{ runner.temp }}/bench/prod.json" -Force
+      - name: Save the measure
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/bench
+          key: bench-${{ runner.os }}-${{ github.run_id }}
 
   # The same tests on Linux: larva builds and runs Linux programs there (LLVM, linked by cc). Tests that run Windows code in
   # their own process (the JIT, the x64 back end, the in-process runtime) skip themselves.
@@ -139,3 +163,27 @@ jobs:
           name: test-reports-${{ runner.os }}
           path: ${{ runner.temp }}/test-reports
           if-no-files-found: ignore
+      # The phases of `larva build` on a large program, against the last measure on prod: relative to a fixed piece of
+      # work timed on the same runner, so a slower runner is not a slower compiler (tools/bench.ps1).
+      - name: Last measure of the build phases on prod
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bench
+          key: bench-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: bench-${{ runner.os }}-
+      - name: Build phases against prod's
+        env:
+          LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
+        working-directory: Larva
+        shell: pwsh
+        run: ./tools/bench.ps1 -Larva "Larva.Cli/bin/Debug/net10.0/larva$(if ($IsWindows) { '.exe' })" -Out "${{ runner.temp }}/bench/now.json" -Baseline "${{ runner.temp }}/bench/prod.json"
+      - name: Keep the measure as prod's
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        shell: pwsh
+        run: Copy-Item "${{ runner.temp }}/bench/now.json" "${{ runner.temp }}/bench/prod.json" -Force
+      - name: Save the measure
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/bench
+          key: bench-${{ runner.os }}-${{ github.run_id }}
