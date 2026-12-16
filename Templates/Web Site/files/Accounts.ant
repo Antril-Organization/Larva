@@ -1,5 +1,4 @@
 import System;
-import System.Collections;
 import System.IO;
 import System.Net;
 import System.Net.Mail;
@@ -31,7 +30,7 @@ into namespace {{Name}}
 				nobody = PasswordHasher.Hash("nobody has this one");
 			}
 
-			/// Whether the site can send mail: without it, accounts need no confirmation.
+			/// Whether the site can send mail: without it, an address is taken as it is written.
 			bool HasMail { get => settings.Get("mail.host").Length > 0; }
 
 			/// Reads who a request comes from.
@@ -53,52 +52,52 @@ into namespace {{Name}}
 				bool good = PasswordHasher.Verify(account is Account known ? known.Password : nobody, password);
 				if (account is not Account found || !good)
 					return "The mail or the password is not right.";
-				if (!found.Confirmed)
-					return "Open the link of the mail we sent you first.";
 				session.In(context, new WebUser(found.Id.ToString(), found.Name), true);
 				return "";
 			}
 
-			/// Makes an account: an error to show, or "".
+			/// Makes an account: an error to show, or "". Only for a site without mail: with it, see Ask.
 			Join(str name, str email, str password) : str
 			{
-				if (name.Trim().Length == 0 || name.Length > 60)
-					return "The name has to have 1 to 60 letters.";
 				if (!MailAddress.IsAddress(email))
 					return "That is not a mail address.";
-				if (password.Length < 10 || password.Length > 200)
-					return "The password has to have 10 letters or more.";
-				str hash = PasswordHasher.Hash(password);
-				bool added = store.Add(name.Trim(), email, hash, !HasMail);
-				// Whether somebody has an account is not told: with mail, the answer is the same.
-				if (!HasMail)
-					return added ? "" : "There is an account with that mail.";
-				// One that was never confirmed gets its link again: the mail may have been lost. Not so many that it bothers.
-				if (added || store.Find(email) is Account known && !known.Confirmed)
-					if (mails.Take(email.ToLower()))
-						Try(email, name.Trim(), hash);
+				return Make(name, email, password);
+			}
+
+			/// Sends a link to finish signing up: an error to show, or "". Nothing is kept until whoever reads that mail opens it
+			/// and chooses the name and the password: nobody can leave one waiting for a mail that is not theirs.
+			Ask(str email) : str
+			{
+				if (!MailAddress.IsAddress(email))
+					return "That is not a mail address.";
+				// Whether somebody has an account is not told: the answer is the same. Not so many that it bothers.
+				if (store.Find(email) == null && mails.Take(email.ToLower()))
+					Try(email);
 				return "";
 			}
 
-			/// The link of the mail was opened: whether it was good.
-			Confirm(str code) : bool
-			{
-				if (confirmations.Unprotect(code) is not str said)
-					return false;
-				List<str> parts = said.Split('\n');
-				if (parts.Count != 3)
-					return false;
-				store.Confirm(parts[0], parts[2], parts[1]);
-				return true;
-			}
+			/// The mail a link was sent to, or null when the link is not good (or a day old).
+			AddressOf(str code) : str? => confirmations.Unprotect(code);
+
+			/// Makes the account of a link: an error to show, or "".
+			Finish(str email, str name, str password) : str => Make(name, email, password);
 
 		private:
+			Make(str name, str email, str password) : str
+			{
+				if (name.Trim().Length == 0 || name.Length > 60)
+					return "The name has to have 1 to 60 letters.";
+				if (password.Length < 10 || password.Length > 200)
+					return "The password has to have 10 letters or more.";
+				return store.Add(name.Trim(), email, PasswordHasher.Hash(password)) ? "" : "There is an account with that mail.";
+			}
+
 			/// Sends the link. A failure is for the site's log: told to the visitor, it would say that the account is new.
-			Try(str email, str name, str hash)
+			Try(str email)
 			{
 				try
 				{
-					Send(email, name, hash);
+					Send(email);
 				}
 				catch (Exception e)
 				{
@@ -106,15 +105,17 @@ into namespace {{Name}}
 				}
 			}
 
-			/// The link has the password (its hash, encrypted) it was asked for with: somebody else who asked first with this
-			/// mail does not get to choose it.
-			Send(str email, str name, str hash)
+			Send(str email)
 			{
-				str said = email.ToLower() + "\n" + hash + "\n" + name.Replace("\n", " ");
-				str link = settings.Get("address") + "/confirm?code=" + WebUtility.UrlEncode(confirmations.Protect(said, 86400));
-				MailMessage message = new MailMessage(settings.Get("mail.from"), email, "Confirm your account",
-					"Open this link to confirm your account (it lasts a day):\n\n" + link + "\n\nIf you did not ask for it, ignore this mail.\n");
+				str link = settings.Get("address") + "/confirm?code=" + WebUtility.UrlEncode(confirmations.Protect(email.ToLower(), 86400));
+				MailMessage message = new MailMessage(settings.Get("mail.from"), email, "Finish signing up",
+					"Open this link to choose your name and your password (it lasts a day):\n\n" + link + "\n\nIf you did not ask for it, ignore this mail.\n");
 				SmtpClient client = new SmtpClient(settings.Get("mail.host"), Int32.Parse(settings.Get("mail.port", "587")));
+				str security = settings.Get("mail.security");
+				if (security == "tls")
+					client.Security = SmtpSecurity.Tls;
+				else if (security == "none")
+					client.Security = SmtpSecurity.None; // a server on this machine: the client sends no password this way
 				client.User = settings.Get("mail.user");
 				client.Password = settings.Get("mail.password");
 				client.Send(message);

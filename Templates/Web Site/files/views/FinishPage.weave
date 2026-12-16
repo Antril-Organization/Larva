@@ -1,0 +1,20 @@
+@namespace {{Name}}.Views
+@code {
+	public:
+		str Token = "";
+		str Error = "";
+		str Email = "";
+		str Code = "";
+}
+<Layout Title="Finish signing up" Token={Token}>
+  <h1>Finish signing up</h1>
+  <p>For {Email}</p>
+  @if {Error.Length > 0} { <p class="error">{Error}</p> }
+  <form class="stack" method="post" action="/confirm">
+    <input type="hidden" name="_token" value={Token}>
+    <input type="hidden" name="code" value={Code}>
+    <label>Name <input name="name" maxlength="60" required></label>
+    <label>Password <input type="password" name="password" minlength="10" autocomplete="new-password" required></label>
+    <button>Sign up</button>
+  </form>
+</Layout>
