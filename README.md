@@ -49,6 +49,8 @@ cd Hello
 larva run
 ```
 
+A web page of Weave components (`.weave`) comes from `larva new Web-App Shop --lang <language>`: `larva run` serves it live from a server at `http://localhost:5000/`, and `larva build --target wasm-llvm --entry Shop.Browser.Start -o wwwroot/app.js` makes it run in the browser from `wwwroot/` (any web server).
+
 Build the same project for other targets:
 
 ```shell

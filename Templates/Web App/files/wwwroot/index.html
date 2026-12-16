@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{Name}}</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { run } from "./app.js";
+    const result = await run();
+    if (result.error)
+      document.body.append(result.error);
+  </script>
+</body>
+</html>
