@@ -60,7 +60,7 @@ public sealed class BuildTargetsTests
         var (folder, larva) = Sources((Path.Combine("core", "Core.ant"), "into namespace System { public class Broken { \n"));
         var (code, output) = larva.Run("build", "--check", "--core", "core", "Program.ant");
         Assert.Equal(1, code);
-        Assert.Contains($"{Path.Combine(folder, "core", "Core.ant")}(2,1): error AN0010: expected '}}', found end of file", output);
+        Assert.Contains($"{Path.Combine(folder, "core", "Core.ant")}(2,1): error AN0010: expected `}}`, found end of file", output);
         Assert.DoesNotContain("no errors", output);
     }
 
@@ -171,7 +171,7 @@ public sealed class BuildTargetsTests
         File.WriteAllText(Path.Combine(engine, "Motor.ant"), Motor.Replace("return 7;", "return 7"));
         var (code, output) = larva.Run("build", "--check");
         Assert.Equal(1, code);
-        Assert.Contains($"{Path.Combine(engine, "Motor.ant")}(5,42): error AN0010: expected ';', found '}}'", output);
+        Assert.Contains($"{Path.Combine(engine, "Motor.ant")}(5,42): error AN0010: expected `;`, found `}}`", output);
         Assert.DoesNotContain("no errors", output);
     }
 

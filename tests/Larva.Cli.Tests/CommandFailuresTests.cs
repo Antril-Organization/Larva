@@ -92,7 +92,7 @@ public sealed class CommandFailuresTests
         string folder = Path.GetDirectoryName(queen)!;
         var (code, output) = world.In(folder).Run("run");
         Assert.Equal(1, code);
-        Assert.Contains($"{Path.Combine(folder, "Program.ant")}(2,1): error AN0010: expected '}}', found end of file", output);
+        Assert.Contains($"{Path.Combine(folder, "Program.ant")}(2,1): error AN0010: expected `}}`, found end of file", output);
         Assert.False(File.Exists(Path.Combine(folder, "bin", "Broken.exe")));
     }
 
