@@ -181,14 +181,9 @@ into namespace System.Data.Sqlite
 
 			override IsOpen() : bool => db != 0;
 
-			/// A statement left halfway (a Step without its Reset or Close) is reset first: what it wrote would otherwise wait,
-			/// with the database locked, for who comes next.
-			override IsClean() : bool
+			/// Resets the statements left halfway: whether every one ended well.
+			internal ResetAll() : bool
 			{
-				if (db == 0)
-					return false;
-				if (Native.sqlite3_get_autocommit(db) == 0)
-					return false;
 				// The mutex keeps a command the collector is closing from leaving the list meanwhile.
 				i64 mutex = Native.sqlite3_db_mutex(db);
 				Native.sqlite3_mutex_enter(mutex);
@@ -197,13 +192,32 @@ into namespace System.Data.Sqlite
 					if (Native.sqlite3_stmt_busy(statement) != 0 && Native.sqlite3_reset(statement) != Native.Ok)
 						clean = false;
 				Native.sqlite3_mutex_leave(mutex);
-				return clean && Native.sqlite3_get_autocommit(db) != 0;
+				return clean;
+			}
+
+			/// A statement left halfway (a Step without its Reset or Close) is reset first: what it wrote would otherwise wait,
+			/// with the database locked, for who comes next.
+			override IsClean() : bool
+			{
+				if (db == 0)
+					return false;
+				if (Native.sqlite3_get_autocommit(db) == 0)
+					return false;
+				return ResetAll() && Native.sqlite3_get_autocommit(db) != 0;
 			}
 
 			override Close()
 			{
 				if (db != 0)
+				{
+					// SQLite waits for the statements left open before it undoes a transaction: its locks would stay meanwhile.
+					if (Native.sqlite3_get_autocommit(db) == 0)
+					{
+						ResetAll();
+						Native.sqlite3_exec(db, "ROLLBACK", 0, 0, 0);
+					}
 					Native.sqlite3_close_v2(db);
+				}
 				db = 0;
 			}
 

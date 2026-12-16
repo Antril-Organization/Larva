@@ -570,9 +570,22 @@ into namespace System.Threading
 		[NoInline]
 		static Begin()
 		{
-			workers = Environment.ProcessorCount;
-			loop (i32 i = 0..workers)
-				new Thread(() => Work()).Start();
+			i32 started = 0;
+			try
+			{
+				loop (i32 i = 0..Environment.ProcessorCount)
+				{
+					new Thread(() => Work()).Start();
+					started++;
+				}
+			}
+			catch (InvalidOperationError e)
+			{
+				// Fewer do the work; with none, whoever brought it is told, and the next one tries again.
+				if (started == 0)
+					throw e;
+			}
+			workers = started;
 		}
 
 		public:
@@ -581,7 +594,17 @@ into namespace System.Threading
 			{
 				mutex.Lock();
 				if (workers == 0)
-					Begin();
+				{
+					try
+					{
+						Begin();
+					}
+					catch (InvalidOperationError e)
+					{
+						mutex.Unlock();
+						throw e;
+					}
+				}
 				work.Enqueue(item);
 				bool someone = idle > 0;
 				mutex.Unlock();

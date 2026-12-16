@@ -310,6 +310,22 @@ into namespace System.Diagnostics
 				if (input != null)
 					info.RedirectStandardInput = true;
 				Process process = Start(info);
+				try
+				{
+					return Follow(process, timeoutMilliseconds, input);
+				}
+				catch (InvalidOperationError e)
+				{
+					// No thread for one of its pipes: it would wait for ever on the other end.
+					process.Kill();
+					process.WaitForExit();
+					throw e;
+				}
+			}
+
+			/// Run, once the program has started.
+			internal static Follow(Process process, i32 timeoutMilliseconds, str? input) : ProcessResult
+			{
 				i64 since = Environment.TickCount64;
 				Capture output = new Capture(process.output);
 				Capture? error = process.error is HandleStream stderr ? new Capture(stderr) : null;

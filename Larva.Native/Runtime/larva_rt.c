@@ -6398,6 +6398,8 @@ LARVA_API int64_t larva_net_connect(const int64_t *host, int64_t port) {
 /* A listener on `host` (a numeric address: "" or "0.0.0.0" every IPv4 address, "::" every address, IPv4 and IPv6,
    "127.0.0.1" or "::1" this machine only) at `port` (0: one the system picks): its handle, or -1. */
 static int64_t net_listen_at(const char *host, int64_t port) {
+    if (port > 65535)
+        return -1;
     net_init();
     int six = host[0] && rt_find_char(host, ':') != NULL;
     rt_socket s = socket(six ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -6900,7 +6902,7 @@ LARVA_API int64_t larva_proc_spawn(const int64_t *command, const int64_t *argume
             goto done;
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
         memset(&limits, 0, sizeof limits);
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | ((flags & 8) ? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0);
         if (memory > 0) {
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
             limits.JobMemoryLimit = (SIZE_T)memory;

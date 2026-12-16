@@ -477,11 +477,13 @@ into namespace System.Data.Postgres
 					throw new InvalidOperationError("the connection is closed");
 				PostgresError? error = null;
 				bool whole = false;
+				bool sent = false;
 				try
 				{
 					MemoryStream messages = new MemoryStream();
 					write(messages);
 					u8[] bytes = messages.ToArray();
+					sent = true;
 					stream.Write(bytes, 0, bytes.Length);
 					stream.Flush();
 					loop (true)
@@ -505,8 +507,8 @@ into namespace System.Data.Postgres
 				}
 				catch (ArgumentError e)
 				{
-					// A value that cannot be sent: nothing went.
-					whole = true;
+					// A value that cannot be sent: nothing went. Thrown later, it leaves answers unread.
+					whole = !sent;
 					throw e;
 				}
 				catch (IOError e)
@@ -551,13 +553,24 @@ into namespace System.Data.Postgres
 			override Execute(str sql) : i64
 			{
 				changed = 0;
+				str last = "";
 				Talk(to => new PostgresMessage().Text(sql).WriteTo(to, 'Q'), reply =>
 				{
 					if (reply.Kind == 'C')
-						Count(reply.Text());
+					{
+						last = reply.Text();
+						Count(last);
+					}
 					else if (reply.Kind == 'G')
 						RefuseCopy(false);
 				});
+				// A COMMIT after a statement that failed undoes everything, and the server says so only in its tag.
+				if (last == "ROLLBACK")
+				{
+					str asked = sql.Trim().ToUpper();
+					if (asked.StartsWith("COMMIT") || asked.StartsWith("END"))
+						throw new DataError("the transaction was undone, not kept: a statement in it had failed", 1);
+				}
 				return changed;
 			}
 
@@ -682,8 +695,11 @@ into namespace System.Data.Postgres
 						i32 end = sql.IndexOf(name + "$", i + 1);
 						i = end < 0 ? sql.Length : end + name.Length + 1;
 					}
-					else if (c == '$' && Int32.TryParse(name.Substring(1)) is i32 position)
+					else if (c == '$' && Char.IsDigit(name[1]))
 					{
+						i32 position = Int32.TryParse(name.Substring(1)) ?? 0;
+						if (position < 1 || position > 65535)
+							throw new ArgumentError("a parameter's number is from 1 to 65535");
 						loop (names.Count < position)
 							names.Add("");
 					}

@@ -482,17 +482,17 @@ into namespace System.Net.Mail
 				}
 			}
 
-			/// Sends a line and takes its answer, which has to start with `family` (2 or 3); `what` says it in an error.
-			Ask(str line, i32 family, str what)
+			/// Sends a line and takes its answer, which has to be `wanted` (a code, or 2 for any that says yes); `what` says it in an error.
+			Ask(str line, i32 wanted, str what)
 			{
 				Write(line + "\r\n");
-				Expect(family, what);
+				Expect(wanted, what);
 			}
 
-			Expect(i32 family, str what)
+			Expect(i32 wanted, str what)
 			{
 				i32 code = Answer();
-				if (code / 100 != family)
+				if (wanted < 100 ? code / 100 != wanted : code != wanted)
 					throw new SmtpError(code, "the mail server refused " + what + ": " + code + " " + String.Join(" ", Said));
 			}
 
@@ -522,14 +522,14 @@ into namespace System.Net.Mail
 			offered = offered + " ";
 			if (offered.Contains(" PLAIN "))
 			{
-				connection.Ask("AUTH PLAIN " + Convert.ToBase64String(("\0" + User + "\0" + Password).Units()), 2, "the user or the password");
+				connection.Ask("AUTH PLAIN " + Convert.ToBase64String(("\0" + User + "\0" + Password).Units()), 235, "the user or the password");
 				return;
 			}
 			if (!offered.Contains(" LOGIN "))
 				throw new SmtpError(0, "the mail server takes no password in a way this client knows (PLAIN, LOGIN)");
-			connection.Ask("AUTH LOGIN", 3, "the sign-in");
-			connection.Ask(Convert.ToBase64String(User.Units()), 3, "the user");
-			connection.Ask(Convert.ToBase64String(Password.Units()), 2, "the user or the password");
+			connection.Ask("AUTH LOGIN", 334, "the sign-in");
+			connection.Ask(Convert.ToBase64String(User.Units()), 334, "the user");
+			connection.Ask(Convert.ToBase64String(Password.Units()), 235, "the user or the password");
 		}
 
 		static Deliver(SmtpConnection connection, MailMessage message)
@@ -543,15 +543,15 @@ into namespace System.Net.Mail
 			if (recipients.Count == 0)
 				throw new ArgumentError("the message is for nobody");
 			str text = message.ToString();
-			connection.Ask("MAIL FROM:<" + message.From.Address + ">", 2, "the sender " + message.From.Address);
+			connection.Ask("MAIL FROM:<" + message.From.Address + ">", 250, "the sender " + message.From.Address);
 			loop (str recipient in recipients)
 				connection.Ask("RCPT TO:<" + recipient + ">", 2, "the recipient " + recipient);
-			connection.Ask("DATA", 3, "the message");
+			connection.Ask("DATA", 354, "the message");
 			// A line with only a point ends the message: one that starts with a point gets another.
 			if (text.StartsWith("."))
 				text = "." + text;
 			connection.Write(text.Replace("\r\n.", "\r\n..") + ".\r\n");
-			connection.Expect(2, "the message");
+			connection.Expect(250, "the message");
 		}
 
 		public:
@@ -599,15 +599,15 @@ into namespace System.Net.Mail
 					client.SendTimeout = Timeout;
 					if (Security == SmtpSecurity.Tls)
 						connection.Secure(Host, Trusted);
-					connection.Expect(2, "the connection");
-					connection.Ask("EHLO " + hello, 2, "the greeting");
+					connection.Expect(220, "the connection");
+					connection.Ask("EHLO " + hello, 250, "the greeting");
 					if (Security == SmtpSecurity.StartTls)
 					{
 						if (!Has(connection, "STARTTLS"))
 							throw new SmtpError(0, "the mail server does not offer TLS (STARTTLS): " + Host + ":" + Port);
-						connection.Ask("STARTTLS", 2, "to start the encryption");
+						connection.Ask("STARTTLS", 220, "to start the encryption");
 						connection.Secure(Host, Trusted);
-						connection.Ask("EHLO " + hello, 2, "the greeting");
+						connection.Ask("EHLO " + hello, 250, "the greeting");
 					}
 					if (User.Length > 0)
 						SignIn(connection);

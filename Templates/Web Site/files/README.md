@@ -2,6 +2,8 @@
 
 A web site: `larva build project.queen`, then run the program from this folder and open http://localhost:8080.
 
+It runs on Windows: the sessions and https use the system's cryptography there.
+
 | File | What it has |
 | --- | --- |
 | `Program.ant` | The routes, the server, how it starts |

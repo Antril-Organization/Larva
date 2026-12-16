@@ -68,6 +68,7 @@ into namespace System.Web.Server
 
 		Accept(TcpListener listener, bool tls, func<str> : TlsCertificate? choose)
 		{
+			List<Thread> working = new List<Thread>();
 			loop (!stopping.Load())
 			{
 				TcpClient? client = null;
@@ -96,9 +97,18 @@ into namespace System.Web.Server
 					taken.Close();
 					continue;
 				}
+				// The threads that finished, let go: the system keeps each one until somebody waits for it.
+				loop (i32 i = working.Count - 1; i >= 0; i--)
+					if (!working[i].IsAlive)
+					{
+						working[i].Join();
+						working.RemoveAt(i);
+					}
 				try
 				{
-					new Thread(() => Serve(connection, tls, choose)).Start();
+					Thread thread = new Thread(() => Serve(connection, tls, choose));
+					thread.Start();
+					working.Add(thread);
 				}
 				catch (Exception e)
 				{
@@ -282,7 +292,10 @@ into namespace System.Web.Server
 			if (!whole && !failed && !asked.ExpectsContinue && response.KeepAlive)
 			{
 				connection.Client.ReceiveTimeout = 2000;
+				// The watch cuts a body that comes a byte at a time.
+				connection.Deadline.Store(Environment.TickCount64 + 3000);
 				whole = Drop(asked);
+				connection.Deadline.Store(0);
 				connection.Client.ReceiveTimeout = BodyTimeout;
 			}
 			if (!whole)
@@ -418,16 +431,25 @@ into namespace System.Web.Server
 				started = true;
 				// What the program said so far: a service's output is a file, which would keep it until it ends.
 				Console.Out.Flush();
-				loop (i32 i = 0..listeners.Count)
+				try
 				{
-					TcpListener listener = listeners[i];
-					bool tls = secure[i];
-					func<str> : TlsCertificate? choose = choosers[i];
-					Thread thread = new Thread(() => Accept(listener, tls, choose));
-					thread.Start();
-					accepting.Add(thread);
+					loop (i32 i = 0..listeners.Count)
+					{
+						TcpListener listener = listeners[i];
+						bool tls = secure[i];
+						func<str> : TlsCertificate? choose = choosers[i];
+						Thread thread = new Thread(() => Accept(listener, tls, choose));
+						thread.Start();
+						accepting.Add(thread);
+					}
+					new Thread(() => Watch()).Start();
 				}
-				new Thread(() => Watch()).Start();
+				catch (InvalidOperationError e)
+				{
+					// Half a server is none: what started is stopped, and it cannot be started again.
+					Stop(0);
+					throw e;
+				}
 			}
 
 			/// Starts, and waits until Stop or until the program is told to end (Ctrl+C, SIGTERM): what is being answered is

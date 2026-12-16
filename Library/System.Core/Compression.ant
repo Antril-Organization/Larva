@@ -285,7 +285,12 @@ into namespace System.IO.Compression
 				at = offset;
 				end = offset + count;
 				this.limit = limit;
-				output = new u8[expected < 64 ? 64 : expected];
+				// What is expected is what the data says of itself: no more room than the limit, nor than Deflate can make of it.
+				i64 most = (i64)count * 1032 + 64;
+				i32 room = expected > limit ? limit : expected;
+				if (room > most)
+					room = (i32)most;
+				output = new u8[room < 64 ? 64 : room];
 			}
 
 			/// Where what was read ends.
@@ -936,6 +941,8 @@ into namespace System.IO.Compression
 				u8[] content = new u8[0];
 				if (entry.Method == 0)
 				{
+					if (entry.CompressedLength != entry.Length)
+						Bad("a damaged file: " + entry.Name);
 					content = new u8[(i32)entry.CompressedLength];
 					Array.Copy(data, (i32)start, content, 0, content.Length);
 				}
@@ -956,7 +963,7 @@ into namespace System.IO.Compression
 				loop (ZipEntry entry in entries)
 				{
 					str name = entry.Name;
-					if (name.Length == 0 || name[0] == '/' || name.IndexOf(":") >= 0)
+					if (name.Length == 0 || name[0] == '/' || name.IndexOf(":") >= 0 || name.IndexOf("\0") >= 0)
 						throw new InvalidDataError("a file's name is not a relative one: " + name);
 					loop (str part in name.Split('/'))
 						if (part == "..")

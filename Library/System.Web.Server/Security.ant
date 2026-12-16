@@ -509,6 +509,8 @@ into namespace System.Web.Server
 		Mutex guard;
 		i32 most;
 		i64 length;
+		/// When the windows that ended were last taken out.
+		i64 swept;
 
 		public:
 			/// `most` times in each `seconds`.
@@ -529,8 +531,9 @@ into namespace System.Web.Server
 				try
 				{
 					// The windows that ended, out (when there are many).
-					if (windows.Count >= 10000)
+					if (windows.Count >= 10000 && now - swept >= 1000)
 					{
+						swept = now;
 						loop (str old in windows.Keys())
 							if (now - windows.Get(old) >= length)
 							{

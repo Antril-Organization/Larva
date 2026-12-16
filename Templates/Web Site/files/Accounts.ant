@@ -67,33 +67,37 @@ into namespace {{Name}}
 					return "That is not a mail address.";
 				if (password.Length < 10 || password.Length > 200)
 					return "The password has to have 10 letters or more.";
-				bool added = store.Add(name.Trim(), email, PasswordHasher.Hash(password), !HasMail);
+				str hash = PasswordHasher.Hash(password);
+				bool added = store.Add(name.Trim(), email, hash, !HasMail);
 				// Whether somebody has an account is not told: with mail, the answer is the same.
 				if (!HasMail)
 					return added ? "" : "There is an account with that mail.";
 				// One that was never confirmed gets its link again: the mail may have been lost. Not so many that it bothers.
 				if (added || store.Find(email) is Account known && !known.Confirmed)
 					if (mails.Take(email.ToLower()))
-						Try(email);
+						Try(email, name.Trim(), hash);
 				return "";
 			}
 
 			/// The link of the mail was opened: whether it was good.
 			Confirm(str code) : bool
 			{
-				if (confirmations.Unprotect(code) is not str email)
+				if (confirmations.Unprotect(code) is not str said)
 					return false;
-				store.Confirm(email);
+				str[] parts = said.Split('\n');
+				if (parts.Length != 3)
+					return false;
+				store.Confirm(parts[0], parts[2], parts[1]);
 				return true;
 			}
 
 		private:
 			/// Sends the link. A failure is for the site's log: told to the visitor, it would say that the account is new.
-			Try(str email)
+			Try(str email, str name, str hash)
 			{
 				try
 				{
-					Send(email);
+					Send(email, name, hash);
 				}
 				catch (Exception e)
 				{
@@ -101,9 +105,12 @@ into namespace {{Name}}
 				}
 			}
 
-			Send(str email)
+			/// The link has the password (its hash, encrypted) it was asked for with: somebody else who asked first with this
+			/// mail does not get to choose it.
+			Send(str email, str name, str hash)
 			{
-				str link = settings.Get("address") + "/confirm?code=" + WebUtility.UrlEncode(confirmations.Protect(email.ToLower(), 86400));
+				str said = email.ToLower() + "\n" + hash + "\n" + name.Replace("\n", " ");
+				str link = settings.Get("address") + "/confirm?code=" + WebUtility.UrlEncode(confirmations.Protect(said, 86400));
 				MailMessage message = new MailMessage(settings.Get("mail.from"), email, "Confirm your account",
 					"Open this link to confirm your account (it lasts a day):\n\n" + link + "\n\nIf you did not ask for it, ignore this mail.\n");
 				SmtpClient client = new SmtpClient(settings.Get("mail.host"), Int32.Parse(settings.Get("mail.port", "587")));

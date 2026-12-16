@@ -85,6 +85,9 @@ into namespace System.Text.Markdown
 				}
 			}
 
+			/// How many marks are one inside another in it (of what is written in a line).
+			internal i32 Depth;
+
 			/// Puts `child` after the last one.
 			Append(MarkdownNode child)
 			{
@@ -440,13 +443,7 @@ into namespace System.Text.Markdown
 			if (block.Kind == MarkdownKind.Paragraph)
 			{
 				str text = block.Lines.ToString();
-				loop (text.Length > 0 && text[0] == '[')
-				{
-					i32 taken = InlineReader.Reference(text, document.References);
-					if (taken == 0)
-						break;
-					text = text.Substring(taken);
-				}
+				text = text.Substring(InlineReader.References(text, document.References));
 				if (text.Trim().Length == 0)
 					block.Remove();
 				else
@@ -686,13 +683,7 @@ into namespace System.Text.Markdown
 				{
 					CloseUnmatched();
 					str text = container.Lines.ToString();
-					loop (text.Length > 0 && text[0] == '[')
-					{
-						i32 taken = InlineReader.Reference(text, document.References);
-						if (taken == 0)
-							break;
-						text = text.Substring(taken);
-					}
+					text = text.Substring(InlineReader.References(text, document.References));
 					if (text.Trim().Length > 0)
 					{
 						MarkdownNode heading = new MarkdownNode(MarkdownKind.Heading, container.Line);
@@ -796,6 +787,7 @@ into namespace System.Text.Markdown
 			str row = text.Trim();
 			i32 i = row.StartsWith("|") ? 1 : 0;
 			StringBuilder cell = new StringBuilder();
+			Dictionary<i32, i32>? ticks = null;
 			bool ended = false;
 			loop (i < row.Length)
 			{
@@ -820,13 +812,15 @@ into namespace System.Text.Markdown
 					i32 run = i;
 					loop (run < row.Length && row[run] == '`')
 						run++;
-					i32 close = InlineReader.CodeEnd(row, run, run - i);
+					if (ticks == null)
+						ticks = InlineReader.LastRuns(row);
+					i32 close = ticks is Dictionary<i32, i32> last && last.ContainsKey(run - i) && last.Get(run - i) >= run ? InlineReader.CodeEnd(row, run, run - i) : -1;
 					if (close > 0)
-					{
 						cell.Append(row.Substring(i, close - i).Replace("\\|", "|"));
-						i = close;
-						continue;
-					}
+					else
+						cell.Append(row, i, run - i);
+					i = close > 0 ? close : run;
+					continue;
 				}
 				if (c == '|')
 				{
@@ -868,13 +862,17 @@ into namespace System.Text.Markdown
 		{
 			if (Alignments(line.Substring(nextText)) is not List<i32> alignments)
 				return false;
-			str text = paragraph.Lines.ToString();
-			str above = text.Substring(0, text.Length - 1);
-			i32 start = above.LastIndexOf('\n') + 1;
-			str head = above.Substring(start);
+			// Its last line first: the rest is read only when there is a table.
+			u8[] units = paragraph.Lines.Bytes();
+			i32 last = paragraph.Lines.Length - 1;
+			i32 start = last;
+			loop (start > 0 && units[start - 1] != '\n')
+				start--;
+			str head = new String<u8>(units, start, last - start);
 			List<str> cells = Cells(head);
 			if (cells.Count != alignments.Count || head.IndexOf("|") < 0)
 				return false;
+			str above = new String<u8>(units, 0, last);
 			CloseUnmatched();
 			MarkdownNode table = new MarkdownNode(MarkdownKind.Table, number - 1);
 			loop (i32 a in alignments)
@@ -908,9 +906,13 @@ into namespace System.Text.Markdown
 			i32 columns = alignments.Length;
 			if (cells.Count < columns)
 			{
-				filled += columns - cells.Count;
-				if (filled > 100000)
+				if (columns - cells.Count > 100000 - filled)
+				{
+					filled = 100000;
 					columns = cells.Count;
+				}
+				else
+					filled += columns - cells.Count;
 			}
 			loop (i32 i = 0..columns)
 			{

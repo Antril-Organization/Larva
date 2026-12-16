@@ -89,7 +89,7 @@ namespace Larva.IR
                 HostJob? job = null;
                 if (OperatingSystem.IsWindows() && ((flags & 8) != 0 || memory > 0))
                 {
-                    job = HostJob.Holding(process, memory);
+                    job = HostJob.Holding(process, memory, (flags & 8) != 0);
                     if (job is null && !process.HasExited)
                     {
                         // It cannot be held to what was asked: it does not run without it.
@@ -160,7 +160,7 @@ namespace Larva.IR
         }
 
         /// <summary>The command line as the native runtime runs it: as it is on Windows, through <c>/bin/sh -c</c> elsewhere.</summary>
-        private static System.Diagnostics.ProcessStartInfo CommandLine(string command, string arguments, long memory = 0)
+        private static System.Diagnostics.ProcessStartInfo CommandLine(string command, string arguments, long memory)
         {
             var info = OperatingSystem.IsWindows() ? new System.Diagnostics.ProcessStartInfo(command, arguments) : new System.Diagnostics.ProcessStartInfo("/bin/sh");
             if (!OperatingSystem.IsWindows())
@@ -224,7 +224,7 @@ namespace Larva.IR
             try
             {
                 // The job holds what it started even once it has ended itself.
-                if (job is not null)
+                if (job is not null && tree)
                     return job.Kill() ? 0 : -1;
                 process.Kill(tree);
                 return 0;
@@ -308,7 +308,8 @@ namespace Larva.IR
         {
             try
             {
-                var info = CommandLine(command, arguments);
+                // The program itself, no shell: its name may have spaces.
+                var info = new System.Diagnostics.ProcessStartInfo(command, arguments) { UseShellExecute = false, RedirectStandardOutput = true };
                 var process = System.Diagnostics.Process.Start(info);
                 if (process is null)
                     return -1;
@@ -623,6 +624,7 @@ namespace Larva.IR
             {
                 if (signals is not null)
                     return 0;
+                told.Reset(); // what an earlier run was told is not for this one
                 void Told(System.Runtime.InteropServices.PosixSignalContext context)
                 {
                     context.Cancel = true;
@@ -656,13 +658,28 @@ namespace Larva.IR
         {
             HostEnd();
             told.Reset();
-            foreach (var job in jobs.Values)
-                job.Dispose();
-            jobs.Clear();
-            foreach (var stream in files.Values)
-                stream.Dispose();
-            files.Clear();
-            next = 3;
+            long[] started;
+            lock (sync)
+                started = [.. processes.Keys];
+            // As the program would close them: with their pipes, and their tree when it was asked.
+            foreach (long handle in started)
+                Close(handle);
+            lock (sync)
+            {
+                foreach (var stream in files.Values)
+                    stream.Dispose();
+                files.Clear();
+                foreach (var listener in listeners.Values)
+                    listener.Stop();
+                listeners.Clear();
+                foreach (var job in jobs.Values)
+                    job.Dispose();
+                jobs.Clear();
+                processes.Clear();
+                processPipes.Clear();
+                pipes.Clear();
+                next = 3;
+            }
         }
     }
 
@@ -674,12 +691,12 @@ namespace Larva.IR
         private HostJob(nint handle) => this.handle = handle;
 
         /// <summary>A job holding <paramref name="process"/> (what it started before this is not in it), or null.</summary>
-        public static HostJob? Holding(System.Diagnostics.Process process, long memory)
+        public static HostJob? Holding(System.Diagnostics.Process process, long memory, bool tree)
         {
             nint job = CreateJobObjectW(0, 0);
             if (job == 0)
                 return null;
-            var limits = new Limits { Flags = 0x2000 | 0x400 | (memory > 0 ? 0x200u : 0), JobMemory = memory > 0 ? (nuint)memory : 0 }; // kill on close, die on an unhandled exception, the job's memory
+            var limits = new Limits { Flags = 0x400 | (tree ? 0x2000u : 0) | (memory > 0 ? 0x200u : 0), JobMemory = memory > 0 ? (nuint)memory : 0 }; // die on an unhandled exception, kill on close, the job's memory
             if (SetInformationJobObject(job, 9, ref limits, (uint)System.Runtime.InteropServices.Marshal.SizeOf<Limits>()) && AssignProcessToJobObject(job, process.Handle))
                 return new HostJob(job);
             CloseHandle(job);

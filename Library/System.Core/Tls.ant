@@ -1153,7 +1153,7 @@ into namespace System.Net.Security
 
 			override Read(u8[] buffer, i32 offset, i32 count) : i32
 			{
-				if (offset < 0 || count < 0 || offset + count > buffer.Length)
+				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
 					throw new ArgumentError("TlsStream.Read: the range is outside the buffer");
 				if (count == 0)
 					return 0;
@@ -1175,7 +1175,7 @@ into namespace System.Net.Security
 
 			override Write(u8[] buffer, i32 offset, i32 count)
 			{
-				if (offset < 0 || count < 0 || offset + count > buffer.Length)
+				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
 					throw new ArgumentError("TlsStream.Write: the range is outside the buffer");
 				Enter();
 				try

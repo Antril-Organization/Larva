@@ -120,7 +120,19 @@ into namespace System.IO
 		extern("file.delete") DeleteAt(u16[] path) : i64;
 
 		/// An entry of a folder. Its name is taken as it is: on a system where `c:x` names a file, it is in the folder all the same.
-		static Under(str folder, str name) : str => folder.Length == 0 || Path.IsSeparator(folder[folder.Length - 1]) ? folder + name : folder + "/" + name;
+		static Under(str folder, str name) : str => folder.Length == 0 || Separates(folder[folder.Length - 1]) ? folder + name : folder + "/" + name;
+
+		/// Whether the system takes it as the end of a folder's name (`\` is a letter like any other outside Windows).
+		static Separates(u8 c) : bool => c == '/' || c == '\\' && OperatingSystem.IsWindows();
+
+		/// The folder without what separates it from its entries: `link/` is what the link leads to, `link` the link.
+		static Itself(str path) : str
+		{
+			i32 end = path.Length;
+			loop (end > 1 && Separates(path[end - 1]) && !(path[end - 2] == ':' && OperatingSystem.IsWindows()))
+				end--;
+			return end == path.Length ? path : path.Substring(0, end);
+		}
 
 		public:
 			Exists(str path) : bool => KindOf(Unicode.ToUtf16(path)) == 2;
@@ -200,8 +212,9 @@ into namespace System.IO
 			Move(str path, str to) { File.Move(path, to); }
 
 			/// Takes out the folder, and with `recursive` all it holds first. A link is taken out, not what it leads to.
-			Delete(str path, bool recursive)
+			Delete(str folder, bool recursive)
 			{
+				str path = Itself(folder);
 				if (recursive && !File.IsLink(path))
 				{
 					loop (str name in GetEntries(path))

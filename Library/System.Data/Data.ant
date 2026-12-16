@@ -261,7 +261,7 @@ into namespace System.Data
 			{
 				if (finished)
 					throw new InvalidOperationError("the transaction has already finished");
-				connection.Execute("COMMIT");
+				connection.Execute("COMMIT"); // an error when the database undid it instead
 				finished = true;
 			}
 
@@ -286,10 +286,31 @@ into namespace System.Data
 		SemaphoreSlim places;
 		bool closed;
 
+		/// Closes them all, whatever one says: the first error, or null.
+		static CloseAll(List<Connection> some) : Exception?
+		{
+			Exception? first = null;
+			loop (Connection connection in some)
+			{
+				try
+				{
+					connection.Close();
+				}
+				catch (Exception e)
+				{
+					if (first == null)
+						first = e;
+				}
+			}
+			return first;
+		}
+
 		public:
 			/// `open` opens a connection; at most `most` are open at once (who comes after waits).
 			new(func : Connection open, i32 most)
 			{
+				if (most < 1)
+					throw new ArgumentError("a pool has room for one connection at least");
 				this.open = open;
 				idle = new List<Connection>();
 				guard = new Mutex();
@@ -305,12 +326,15 @@ into namespace System.Data
 				{
 					Connection? taken = null;
 					guard.Lock();
-					if (idle.Count > 0)
+					bool over = closed;
+					if (!over && idle.Count > 0)
 					{
 						taken = idle[idle.Count - 1];
 						idle.RemoveAt(idle.Count - 1);
 					}
 					guard.Unlock();
+					if (over)
+						throw new InvalidOperationError("the pool is closed");
 					func : Connection make = open;
 					Connection connection = taken ?? make();
 					try
@@ -319,21 +343,32 @@ into namespace System.Data
 					}
 					finally
 					{
-						guard.Lock();
-						bool kept = !closed && connection.IsClean();
-						List<Connection> dropped = new List<Connection>();
-						if (kept)
-							idle.Add(connection);
-						else if (!connection.IsOpen())
+						// Asked before the lock: it may take its time, or fail (and then it is not used again).
+						bool clean = false;
+						bool alive = false;
+						try
 						{
-							dropped = idle;
-							idle = new List<Connection>();
+							clean = connection.IsClean();
+							alive = clean || connection.IsOpen();
+						}
+						catch (Exception e)
+						{
+						}
+						List<Connection> dropped = new List<Connection>();
+						guard.Lock();
+						if (!closed && clean)
+							idle.Add(connection);
+						else
+						{
+							if (!alive)
+							{
+								dropped = idle;
+								idle = new List<Connection>();
+							}
+							dropped.Add(connection);
 						}
 						guard.Unlock();
-						if (!kept)
-							connection.Close();
-						loop (Connection other in dropped)
-							other.Close();
+						CloseAll(dropped); // what they say leaving is not the body's error
 					}
 				}
 				finally
@@ -350,8 +385,8 @@ into namespace System.Data
 				List<Connection> left = idle;
 				idle = new List<Connection>();
 				guard.Unlock();
-				loop (Connection connection in left)
-					connection.Close();
+				if (CloseAll(left) is Exception e)
+					throw e;
 			}
 	}
 }

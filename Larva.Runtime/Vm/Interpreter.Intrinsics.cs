@@ -242,9 +242,10 @@ namespace Larva.Runtime.Vm
         private HostStreams Streams => streams ??= new HostStreams(() => options.Input ?? Console.In, () => options.Output ?? Console.Out, () => Console.Error);
         private HostStreams? streams;
         // Each thread's own: what it listed or asked for, read a piece at a time while the others run.
-        [ThreadStatic] private static string[]? folderEntriesOfThread;
-        [ThreadStatic] private static string? environmentValue;
-        private static string[] folderEntries { get => folderEntriesOfThread ?? []; set => folderEntriesOfThread = value; }
+        private readonly ThreadLocal<string[]?> folderEntriesOfThread = new();
+        private readonly ThreadLocal<string?> environmentValueOfThread = new();
+        private string[] folderEntries { get => folderEntriesOfThread.Value ?? []; set => folderEntriesOfThread.Value = value; }
+        private string? environmentValue { get => environmentValueOfThread.Value; set => environmentValueOfThread.Value = value; }
 
         /// <summary>A <c>str</c>'s text, from its units in memory.</summary>
         private string TextAt(Address text) =>

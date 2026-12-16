@@ -125,6 +125,12 @@ into namespace System.Text.Markdown
 		}
 
 		/// Pairs the marks after `bottom`.
+		/// How many marks go one inside another at most: what walks the tree calls itself for each.
+		const i32 MostDeep = 100;
+
+		/// Whether some did: from there on they are text.
+		bool full;
+
 		Pair(MarkdownMark? bottom)
 		{
 			MarkdownMark? closer = marks;
@@ -134,6 +140,8 @@ into namespace System.Text.Markdown
 				closer = null;
 			loop (closer is MarkdownMark close)
 			{
+				if (full)
+					break;
 				if (!close.Closes)
 				{
 					closer = close.Next;
@@ -173,8 +181,12 @@ into namespace System.Text.Markdown
 				loop (inside is MarkdownNode node && node != close.Node)
 				{
 					inside = node.Next;
+					if (node.Depth >= made.Depth)
+						made.Depth = node.Depth + 1;
 					made.Append(node);
 				}
+				if (made.Depth >= MostDeep)
+					full = true;
 				opener.Node.InsertAfter(made);
 				loop (close.Previous is MarkdownMark middle && middle != opener)
 					Forget(middle);
@@ -276,10 +288,12 @@ into namespace System.Text.Markdown
 			loop (inside is MarkdownNode node)
 			{
 				inside = node.Next;
+				if (node.Depth >= made.Depth)
+					made.Depth = node.Depth + 1;
 				made.Append(node);
 			}
 			open.Node.Remove();
-			if (!options.AnyAddress && !Safe(url))
+			if (made.Depth > MostDeep || !options.AnyAddress && !Safe(url))
 			{
 				// Only what it says is left.
 				MarkdownNode? kept = made.First;
@@ -478,6 +492,9 @@ into namespace System.Text.Markdown
 		Special(u8 c) : bool => c == '\n' || c == '\\' || c == '`' || c == '*' || c == '_' || c == '~' || c == '^' || c == '+' || c == '=' || c == '[' || c == ']' || c == '!' || c == '<' || c == '&'
 			|| options.AutoLinks && (c == 'h' || c == 'w');
 
+		/// Where the last run of ``` of each length starts (LastRuns), once one is found.
+		Dictionary<i32, i32>? ticks;
+
 		public:
 			new(MarkdownOptions options, Dictionary<str, MarkdownReference> references)
 			{
@@ -493,6 +510,8 @@ into namespace System.Text.Markdown
 				lastAngle = source.LastIndexOf('>');
 				marks = null;
 				brackets = null;
+				ticks = null;
+				full = false;
 				loop (at < text.Length)
 				{
 					u8 c = text[at];
@@ -521,7 +540,9 @@ into namespace System.Text.Markdown
 					{
 						loop (at < text.Length && text[at] == '`')
 							at++;
-						i32 end = CodeEnd(text, at, at - start);
+						if (ticks == null)
+							ticks = LastRuns(text);
+						i32 end = ticks is Dictionary<i32, i32> last && last.ContainsKey(at - start) && last.Get(at - start) >= at ? CodeEnd(text, at, at - start) : -1;
 						if (end < 0)
 							Add(block, text.Substring(start, at - start));
 						else
@@ -613,6 +634,24 @@ into namespace System.Text.Markdown
 			}
 
 			/// Where code that starts with `count` backquotes ends (after its own), or -1.
+			/// Where the last run of backticks of each length starts: past it there is no use looking for another.
+			static LastRuns(str text) : Dictionary<i32, i32>
+			{
+				Dictionary<i32, i32> last = new Dictionary<i32, i32>();
+				i32 i = 0;
+				loop (i < text.Length)
+				{
+					i32 start = i;
+					loop (i < text.Length && text[i] == '`')
+						i++;
+					if (i > start)
+						last.Set(i - start, start);
+					else
+						i++;
+				}
+				return last;
+			}
+
 			static CodeEnd(str text, i32 from, i32 count) : i32
 			{
 				i32 i = from;
@@ -811,13 +850,27 @@ into namespace System.Text.Markdown
 				return i >= text.Length || text[i] == '\n';
 			}
 
-			/// Reads a `[name]: address "title"` at the start of a paragraph: how much it takes (0: it is not one).
-			static Reference(str text, Dictionary<str, MarkdownReference> to) : i32
+			/// Reads the `[name]: address "title"` lines a paragraph starts with: where they end (0: there is none).
+			static References(str text, Dictionary<str, MarkdownReference> to) : i32
 			{
-				i32 end = LabelEnd(text, 0);
+				i32 at = 0;
+				loop (at < text.Length && text[at] == '[')
+				{
+					i32 next = Reference(text, at, to);
+					if (next == 0)
+						break;
+					at = next;
+				}
+				return at;
+			}
+
+			/// One of them, at `from`: where it ends (0: it is not one).
+			static Reference(str text, i32 from, Dictionary<str, MarkdownReference> to) : i32
+			{
+				i32 end = LabelEnd(text, from);
 				if (end < 0 || end >= text.Length || text[end] != ':')
 					return 0;
-				str key = Key(text.Substring(1, end - 2));
+				str key = Key(text.Substring(from + 1, end - from - 2));
 				i32[] ends = [0];
 				str?[] parts = new str?[2];
 				if (key.Length == 0 || !Destination(text, end + 1, false, ends, parts))

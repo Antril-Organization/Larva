@@ -122,12 +122,15 @@ into namespace {{Name}}
 				return added;
 			}
 
-			Confirm(str email)
+			/// Confirms the account with the name and the password it was asked for with. One already confirmed stays as it is.
+			Confirm(str email, str name, str password)
 			{
 				pool.Use(db =>
 				{
-					Command set = db.Prepare("UPDATE account SET confirmed = 1 WHERE email = ?");
-					set.Bind(1, email);
+					Command set = db.Prepare("UPDATE account SET confirmed = 1, name = ?, password = ? WHERE email = ? AND confirmed = 0");
+					set.Bind(1, name);
+					set.Bind(2, password);
+					set.Bind(3, email);
 					set.Step();
 					set.Close();
 				});

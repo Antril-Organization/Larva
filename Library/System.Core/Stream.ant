@@ -582,7 +582,7 @@ into namespace System.IO
 			override Read(u8[] buffer, i32 offset, i32 count) : i32
 			{
 				Check();
-				if (offset < 0 || count < 0 || offset + count > buffer.Length)
+				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
 					throw new ArgumentError("Stream.Read: the range is outside the buffer");
 				i64 read = ReadRange(handle, buffer, offset, count);
 				if (read < 0)
@@ -593,7 +593,7 @@ into namespace System.IO
 			override Write(u8[] buffer, i32 offset, i32 count)
 			{
 				Check();
-				if (offset < 0 || count < 0 || offset + count > buffer.Length)
+				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
 					throw new ArgumentError("Stream.Write: the range is outside the buffer");
 				if (WriteRange(handle, buffer, offset, count) != count)
 					throw new IOError("cannot write " + name);

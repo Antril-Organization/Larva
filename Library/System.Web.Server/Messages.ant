@@ -31,8 +31,14 @@ into namespace System.Web.Server
 				WebFields fields = new WebFields();
 				if (text.Length == 0)
 					return fields;
-				loop (str pair in text.Split('&'))
+				i32 next = 0;
+				loop (next < text.Length)
 				{
+					i32 start = next;
+					loop (next < text.Length && text[next] != '&')
+						next++;
+					str pair = text.Substring(start, next - start);
+					next++;
 					if (pair.Length == 0)
 						continue;
 					if (fields.Count >= 4096)
@@ -208,6 +214,8 @@ into namespace System.Web.Server
 					i32 head = Find(body, blank, at);
 					if (head < 0)
 						throw new HttpError(400, "a part of the form has no end to its head");
+					if (head - at > 16384)
+						throw new HttpError(400, "the head of a part of the form is too long");
 					i32 end = Find(body, mark, head + 2);
 					if (end < 0)
 						throw new HttpError(400, "a part of the form has no end");
@@ -429,7 +437,8 @@ into namespace System.Web.Server
 			{
 				get
 				{
-					if (ExpectsContinue)
+					// Once the answer has started it is late to ask for the body: what would say so would be taken as the answer's.
+					if (ExpectsContinue && !Answered)
 					{
 						ExpectsContinue = false;
 						connection.Write("HTTP/1.1 100 Continue\r\n\r\n".Units());
@@ -441,6 +450,9 @@ into namespace System.Web.Server
 
 			/// Whether all of the body was read.
 			bool BodyEnded { get => body.Ended; }
+
+			/// Whether the answer's head was sent.
+			internal bool Answered;
 
 			/// The whole body (read once, and kept).
 			ReadBytes() : u8[]
@@ -539,9 +551,15 @@ into namespace System.Web.Server
 
 		static Bodiless(i32 status) : bool => status == 204 || status == 304 || status < 200;
 
+		/// What is left to send of the length the head says (-1: it says none).
+		i64 owed = -1;
+
 		WriteHead(i64 length)
 		{
 			started = true;
+			request.Answered = true;
+			if (length >= 0 && !headOnly && !Bodiless(Status))
+				owed = length;
 			StringBuilder head = new StringBuilder();
 			head.Append("HTTP/1.1 ").Append((i64)Status).Append(" ").Append(Reason(Status)).Append("\r\n");
 			head.Append("Date: ").Append(DateTime.UtcNow.ToString("R")).Append("\r\n");
@@ -628,7 +646,15 @@ into namespace System.Web.Server
 					connection.Write("\r\n".Units());
 				}
 				else
+				{
+					if (owed >= 0)
+					{
+						if (count > owed)
+							throw new InvalidOperationError("the response is longer than Start said");
+						owed -= count;
+					}
 					connection.Write(bytes, offset, count);
+				}
 			}
 
 			Write(u8[] bytes) { Write(bytes, 0, bytes.Length); }
@@ -695,6 +721,8 @@ into namespace System.Web.Server
 				}
 				else if (chunked && !headOnly)
 					connection.Write("0\r\n\r\n".Units());
+				else if (owed > 0)
+					KeepAlive = false; // short of what it said: the next answer would be taken as its end
 				ended = true;
 				connection.Flush();
 			}
