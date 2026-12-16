@@ -46,10 +46,10 @@ internal static class NewCommand
             Console.Error.WriteLine($"larva new: {existing} exists (--force writes over it)");
             return 1;
         }
-        foreach (var (target, text) in copies)
+        foreach (var (target, bytes) in copies)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllText(target, text);
+            File.WriteAllBytes(target, bytes);
         }
         Console.WriteLine($"{folder}: {template.Name} ({string.Join(", ", copies.Select(c => Path.GetRelativePath(folder, c.Target).Replace('\\', '/')))})");
         Next(template, name, folder, $"larva build {Path.GetRelativePath(Directory.GetCurrentDirectory(), Path.Combine(folder, Larva.Build.QueenProject.ProjectFile))}");
@@ -58,13 +58,34 @@ internal static class NewCommand
 
     /// <summary>
     /// The template's <c>files/</c> as they go into the project: each one's path in <paramref name="folder"/> and its
-    /// text, <c>{{Name}}</c> the project's name and <c>{{name}}</c> its profile name in both.
+    /// bytes, <c>{{Name}}</c> the project's name and <c>{{name}}</c> its profile name in its path and, when it is text
+    /// (UTF-8 without NUL), in its text; any other file (an image, a font) as it is.
     /// </summary>
-    private static List<(string Target, string Text)> Copies(Template template, string name, string folder)
+    private static List<(string Target, byte[] Bytes)> Copies(Template template, string name, string folder)
     {
         string files = Path.Combine(template.Folder, FilesName);
         return (Directory.Exists(files) ? Directory.GetFiles(files, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal) : Enumerable.Empty<string>())
-            .Select(f => (Path.Combine(folder, Fill(Path.GetRelativePath(files, f), name)), Fill(File.ReadAllText(f), name))).ToList();
+            .Select(f => (Path.Combine(folder, Fill(Path.GetRelativePath(files, f), name)), Filled(File.ReadAllBytes(f), name))).ToList();
+    }
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>A file's bytes with the names filled in when it is text; as they are when it is not.</summary>
+    private static byte[] Filled(byte[] bytes, string name)
+    {
+        if (Array.IndexOf(bytes, (byte)0) >= 0)
+            return bytes;
+        string text;
+        try
+        {
+            text = StrictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return bytes;
+        }
+        string filled = Fill(text, name);
+        return filled == text ? bytes : StrictUtf8.GetBytes(filled);
     }
 
     private static string Fill(string text, string name) => text.Replace("{{Name}}", name).Replace("{{name}}", ProfileName(name));
@@ -81,9 +102,12 @@ internal static class NewCommand
         {
             if (here == "." && line.Trim() == "cd {{Folder}}")
                 continue;
-            Console.WriteLine("  " + Fill(line, name).Replace("{{Folder}}", here));
+            Console.WriteLine("  " + Fill(line, name).Replace("{{Folder}}", Quoted(here)));
         }
     }
+
+    /// <summary>A path as a shell reads it as one word: in double quotes when it has a space or a quote of its own.</summary>
+    private static string Quoted(string path) => path.Any(c => char.IsWhiteSpace(c) || c is '"' or '\'' or '&' or ';' or '|') ? "\"" + path.Replace("\"", "\\\"") + "\"" : path;
 
     /// <summary>The template's views (<c>src/**/*.weave</c>), by their path under <c>src/</c>.</summary>
     private static List<string> Views(Template template)
@@ -336,7 +360,7 @@ internal static class NewCommand
             return 1;
         sources.Remove(Viewed);
         string src = Path.Combine(template.Folder, "src");
-        var others = views.Select(v => (Target: Path.Combine(folder, Path.GetRelativePath(src, v.Path)), v.View.Text))
+        var others = views.Select(v => (Target: Path.Combine(folder, Path.GetRelativePath(src, v.Path)), Bytes: StrictUtf8.GetBytes(v.View.Text)))
             .Concat(Copies(template, name, folder)).ToList();
         string queen = Path.Combine(folder, Larva.Build.QueenProject.ProjectFile);
         var written = sources.Keys.Select(f => Path.Combine(folder, f)).Concat(others.Select(o => o.Target)).Append(queen).ToList();
@@ -348,10 +372,10 @@ internal static class NewCommand
         Directory.CreateDirectory(folder);
         foreach (var (file, text) in sources)
             File.WriteAllText(Path.Combine(folder, file), text);
-        foreach (var (target, text) in others)
+        foreach (var (target, bytes) in others)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllText(target, text);
+            File.WriteAllBytes(target, bytes);
         }
         // BUILD says what this machine's defaults are now (`larva config`), so the project builds the same elsewhere.
         var build = new Dictionary<string, string>(Larva.Build.LarvaDefaults.ForNewProjects);

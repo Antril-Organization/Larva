@@ -172,19 +172,25 @@ public sealed class NewCommandTests : IDisposable
             (Path.Combine("src", "Program.ant"), "into namespace Web\n{\n\tMain() { System.Console.WriteLine(new Hello().Greeting); }\n}\n"),
             (Path.Combine("src", "Hello.weave"), "<!--\n@namespace Other\n-->\n@namespace Web\n\n<p>{Greeting}</p>\n\n@code {\n\tpublic:\n\t\tstr Greeting = \"hi\";\n}\n"),
             (Path.Combine("files", "www", "{{name}}.html"), "<title>{{Name}}</title>\n"));
+        // A file that is not text ({{Name}} in it, a NUL, bytes that are not UTF-8) goes as it is.
+        byte[] logo = [.. "{{Name}}"u8, 0, 0xFF, 0xFE, 0x80];
+        File.WriteAllBytes(Path.Combine(templates, "Tiny Web", "files", "www", "logo.bin"), logo);
         var larva = bench.In("work");
         string folder = Path.Combine(bench.Folder("work"), "My_Site");
         string output = larva.Ok("new", "Tiny-Web", "My_Site", "--lang", "antril").ReplaceLineEndings("\n");
-        Assert.Contains($"{folder}: Tiny Web in Antril (Program.ant, Hello.weave, www/my-site.html, project.queen)\n  cd My_Site\n  larva run\n", output);
+        Assert.Contains($"{folder}: Tiny Web in Antril (Program.ant, Hello.weave, www/logo.bin, www/my-site.html, project.queen)\n  cd My_Site\n  larva run\n", output);
+        Assert.Equal(logo, File.ReadAllBytes(Path.Combine(folder, "www", "logo.bin")));
         // The view as it is, in the project's namespace (not one in a comment); its class is not written as code.
         Assert.Equal("<!--\n@namespace Other\n-->\n@namespace My_Site\n\n<p>{Greeting}</p>\n\n@code {\n\tpublic:\n\t\tstr Greeting = \"hi\";\n}\n", File.ReadAllText(Path.Combine(folder, "Hello.weave")));
         string program = File.ReadAllText(Path.Combine(folder, "Program.ant"));
         Assert.Contains("into namespace My_Site", program);
         Assert.DoesNotContain("Hello\n", program.Replace("new Hello()", ""));
         Assert.Equal("<title>My_Site</title>\n", File.ReadAllText(Path.Combine(folder, "www", "my-site.html")));
-        // `cd` goes to where the project is: the folder -o names, from here.
+        // `cd` goes to where the project is: the folder -o names, from here (in quotes, with a space in it).
         output = larva.Ok("new", "Tiny-Web", "Other_Site", "-o", Path.Combine("sites", "other"), "--lang", "antril").ReplaceLineEndings("\n");
         Assert.Contains($"\n  cd {Path.Combine("sites", "other")}\n  larva run\n", output);
+        output = larva.Ok("new", "Tiny-Web", "Spaced_Site", "-o", Path.Combine("sites", "my site"), "--lang", "antril").ReplaceLineEndings("\n");
+        Assert.Contains($"\n  cd \"{Path.Combine("sites", "my site")}\"\n  larva run\n", output);
         if (OperatingSystem.IsWindows())
             Assert.Contains("\nhi\n", "\n" + bench.In(Path.Combine("work", "My_Site")).Ok("run").ReplaceLineEndings("\n"));
 
@@ -201,6 +207,7 @@ public sealed class NewCommandTests : IDisposable
         string shipped = Path.Combine(bench.Folder("work"), "Shipped_Site");
         Assert.Contains("\n@namespace Shipped_Site\n", File.ReadAllText(Path.Combine(shipped, "Hello.weave")));
         Assert.Equal("<title>Shipped_Site</title>\n", File.ReadAllText(Path.Combine(shipped, "www", "shipped-site.html")));
+        Assert.Equal(logo, File.ReadAllBytes(Path.Combine(shipped, "www", "logo.bin")));
     }
 
     [Fact]
