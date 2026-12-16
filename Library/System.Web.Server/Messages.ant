@@ -317,6 +317,8 @@ into namespace System.Web.Server
 	{
 		HttpBodyStream body;
 		Stream connection;
+		/// Who asks, to cut the connection from another thread.
+		internal TcpClient? Visitor;
 		u8[]? whole;
 		WebFields? query;
 		WebForm? form;

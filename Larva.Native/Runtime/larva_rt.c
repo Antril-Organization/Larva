@@ -5925,6 +5925,9 @@ LARVA_API int64_t larva_env_unit(int64_t index) {
 
 #ifndef _WIN32
 #include <fcntl.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -5932,11 +5935,11 @@ LARVA_API int64_t larva_env_unit(int64_t index) {
 /* Copies a file's bytes and permissions into a new one beside `to`, then puts it there: a reader never sees half of it. */
 static int64_t copy_file(const char *from, const char *to, int replace) {
     struct stat info;
-    int in = open(from, O_RDONLY);
+    int in = open(from, O_RDONLY | O_NONBLOCK | O_CLOEXEC); /* a pipe with nobody at its other end is not waited for */
     if (in < 0)
         return -1;
     char *made = (char *)malloc(strlen(to) + 16);
-    if (!made || fstat(in, &info) != 0 || S_ISDIR(info.st_mode)) {
+    if (!made || fstat(in, &info) != 0 || !S_ISREG(info.st_mode)) {
         free(made);
         close(in);
         return -1;
@@ -5971,6 +5974,30 @@ static int64_t copy_file(const char *from, const char *to, int replace) {
     }
     free(made);
     return failed ? -1 : 0;
+}
+
+/* Moves a file or a folder where there is nothing: -1 when there is something. */
+static int64_t move_to_nothing(const char *from, const char *to) {
+#if defined(__linux__) && defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1u) == 0) /* 1: RENAME_NOREPLACE */
+        return 0;
+    if (errno != ENOSYS && errno != EINVAL)
+        return -1;
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+    if (renamex_np(from, to, RENAME_EXCL) == 0)
+        return 0;
+    if (errno != ENOTSUP && errno != EINVAL)
+        return -1;
+#endif
+    /* A file system without it: a second name is made only where there is none. A folder has no second name: it is looked at first. */
+    struct stat info;
+    if (lstat(from, &info) != 0)
+        return -1;
+    if (!S_ISDIR(info.st_mode) && link(from, to) == 0)
+        return unlink(from) == 0 ? 0 : -1;
+    if (!S_ISDIR(info.st_mode) && errno == EEXIST)
+        return -1;
+    return lstat(to, &info) == 0 || rename(from, to) != 0 ? -1 : 0;
 }
 #endif
 
@@ -6014,11 +6041,15 @@ LARVA_API int64_t larva_file_more(int64_t what, const int64_t *path, const int64
     if (from && to) {
         DWORD attributes = what == 5 || what == 6 ? GetFileAttributesW(from) : 0;
         if (what == 1 || what == 2) {
+            BLOCKING_ENTER();  /* to another drive it is a copy */
             result = MoveFileExW(from, to, MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH | (what == 2 ? MOVEFILE_REPLACE_EXISTING : 0)) ? 0 : -1;
             if (result != 0 && what == 2 && (GetLastError() == ERROR_ACCESS_DENIED || GetLastError() == ERROR_SHARING_VIOLATION))
                 result = replace_open_file(from, to);
+            blocking_leave();
         } else if (what == 3 || what == 4) {
+            BLOCKING_ENTER();  /* as long as the file takes */
             result = CopyFileW(from, to, what == 3) ? 0 : -1;
+            blocking_leave();
         } else if (what == 5) {
             result = attributes == INVALID_FILE_ATTRIBUTES ? -1 : attributes & FILE_ATTRIBUTE_REPARSE_POINT ? 1 : 0;
         } else if (what == 6) {
@@ -6046,12 +6077,13 @@ LARVA_API int64_t larva_file_more(int64_t what, const int64_t *path, const int64
     if (from && to) {
         struct stat info;
         if (what == 1) {
-            /* No call that every system has moves without replacing: it is looked at first. */
-            result = lstat(to, &info) == 0 || rename(from, to) != 0 ? -1 : 0;
+            result = move_to_nothing(from, to);
         } else if (what == 2) {
             result = rename(from, to) == 0 ? 0 : -1;
         } else if (what == 3 || what == 4) {
+            BLOCKING_ENTER();  /* as long as the file takes */
             result = copy_file(from, to, what == 4);
+            blocking_leave();
         } else if (what == 5) {
             result = lstat(from, &info) != 0 ? -1 : S_ISLNK(info.st_mode) ? 1 : 0;
         } else if (what == 6) {
@@ -6417,8 +6449,13 @@ LARVA_API int64_t larva_net_listen_at(const int64_t *host, int64_t port) {
     char address[64];
     const uint16_t *units = (const uint16_t *)(host + 1);
     int64_t length = host[0] < 63 ? host[0] : 63;
-    for (int64_t i = 0; i < length; i++)
-        address[i] = units[i] < 128 ? (char)units[i] : '?';
+    for (int64_t i = 0; i < length; i++) {
+        if (units[i] == 0 || units[i] >= 128)
+            return -1; /* no address: cut short at a 0 it would be another, or every one */
+        address[i] = (char)units[i];
+    }
+    if (host[0] != length)
+        return -1;
     address[length] = 0;
     return net_listen_at(address, port);
 }
@@ -6536,28 +6573,67 @@ typedef struct {
     HANDLE process;
     HANDLE job;      /* the job holding it and what it starts (a memory limit or a whole tree), or NULL */
 #else
-    int process;     /* the pid */
-    int exited;      /* waited for already: `status` holds how it ended */
-    int status;
+    int process;     /* the pid: the system keeps it (and how it ended) until the handle is closed, so it is never another's */
+    int group;       /* it leads a process group of its own, killed whole */
 #endif
-    rt_pipe output;  /* the read end of its standard output, or none */
-    rt_pipe error;   /* the read end of its standard error (when it has its own pipe), or none */
-    rt_pipe input;   /* the write end of its standard input (when it has a pipe), or none */
+    rt_pipe pipes[3]; /* the write end of its standard input, the read ends of its output and its error, or none */
+    int users[3];    /* threads reading or writing each one: it is closed once they are out */
+    int holders;     /* threads using the slot: it is given back once they are out */
     int open;
+    int64_t generation; /* how many programs had the slot before: an old handle is not the new one's */
 } RtProcess;
 static RtProcess *proc_chunks[IO_CHUNKS];
 static volatile int64_t proc_count;
 static int64_t *proc_free;
 static int64_t proc_free_count, proc_free_capacity;
 
+/* A handle's slot is its low bits; the ones above them say which of the programs that had the slot it is. */
+#define PROC_SLOT (((int64_t)1 << 22) - 1)
+#define PROC_GENERATIONS (((int64_t)1 << 16) - 1)
+
 static RtProcess *proc_of(int64_t handle) {
     if (!(handle & PROC_TAG))
         return NULL;
-    int64_t i = handle & ~(PROC_TAG | PROC_ERROR | PROC_INPUT);
-    if (i < 0 || i >= proc_count)
+    int64_t i = handle & PROC_SLOT;
+    if (i >= proc_count)
         return NULL;
     RtProcess *p = &proc_chunks[i / IO_CHUNK][i % IO_CHUNK];
-    return p->open ? p : NULL;
+    return p->open && p->generation == ((handle >> 22) & PROC_GENERATIONS) ? p : NULL;
+}
+
+/* A handle's program, kept until proc_leave, or NULL when it was closed. */
+static RtProcess *proc_enter(int64_t handle) {
+    HANDLE_LOCK();
+    RtProcess *p = proc_of(handle);
+    if (p)
+        p->holders++;
+    HANDLE_UNLOCK();
+    return p;
+}
+
+static void proc_leave(RtProcess *p) {
+    HANDLE_LOCK();
+    p->holders--;
+    HANDLE_UNLOCK();
+}
+
+static void proc_pause(int milliseconds) {
+#ifdef _WIN32
+    Sleep((DWORD)milliseconds);
+#else
+    struct timespec pause = { 0, (long)milliseconds * 1000 * 1000 };
+    nanosleep(&pause, NULL);
+#endif
+}
+
+static int64_t proc_clock(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+#endif
 }
 
 static int64_t proc_add(RtProcess record) {
@@ -6581,12 +6657,14 @@ static int64_t proc_add(RtProcess record) {
             proc_chunks[chunk] = made;
         }
     }
+    RtProcess *slot = &proc_chunks[index / IO_CHUNK][index % IO_CHUNK];
     record.open = 1;
-    proc_chunks[index / IO_CHUNK][index % IO_CHUNK] = record;
+    record.generation = slot->generation;
+    *slot = record;
     if (index == proc_count)
         proc_count = index + 1;
     HANDLE_UNLOCK();
-    return PROC_TAG | index;
+    return PROC_TAG | record.generation << 22 | index;
 }
 
 static void pipe_close(rt_pipe *end) {
@@ -6636,10 +6714,9 @@ static void quote_program(const wchar_t *program, wchar_t *out) {
 }
 
 /* This process's environment with `changes` applied (lines `NAME=value`; `NAME=` removes it), as CreateProcess takes
-   it (sorted by name, case ignored, each `NAME=value\0`, then a \0); NULL when `changes` is empty (inherit). */
+   it (sorted by name, case ignored, each `NAME=value\0`, then a \0); NULL when there is no memory for it. */
 static wchar_t *environment_block(const wchar_t *changes) {
-    if (!changes[0])
-        return NULL;
+    int failed = 0;
     /* The entries: this process's first, then the changes, a later one replacing an earlier one of the same name. */
     size_t capacity = 64, count = 0;
     wchar_t **entries = (wchar_t **)malloc(capacity * sizeof(wchar_t *));
@@ -6648,17 +6725,22 @@ static wchar_t *environment_block(const wchar_t *changes) {
     wchar_t *current = GetEnvironmentStringsW();
     for (wchar_t *e = current; e && *e; e += wcslen(e) + 1) {
         if (count == capacity) {
-            capacity *= 2;
-            wchar_t **grown = (wchar_t **)realloc(entries, capacity * sizeof(wchar_t *));
-            if (!grown) break;
+            wchar_t **grown = (wchar_t **)realloc(entries, capacity * 2 * sizeof(wchar_t *));
+            if (!grown) {
+                failed = 1;
+                break;
+            }
             entries = grown;
+            capacity *= 2;
         }
-        entries[count++] = rt_wdup(e);
+        entries[count] = rt_wdup(e);
+        failed |= !entries[count++];
     }
+    failed |= !current;
     if (current)
         FreeEnvironmentStringsW(current);
     const wchar_t *line = changes;
-    while (*line) {
+    while (*line && !failed) {
         const wchar_t *end = rt_wfind(line, wcslen(line), L'\n');
         size_t length = end ? (size_t)(end - line) : wcslen(line);
         const wchar_t *equals = rt_wfind(line, length, L'=');
@@ -6673,16 +6755,20 @@ static wchar_t *environment_block(const wchar_t *changes) {
             }
             if (length > name + 1) {
                 if (count == capacity) {
-                    capacity *= 2;
-                    wchar_t **grown = (wchar_t **)realloc(entries, capacity * sizeof(wchar_t *));
-                    if (!grown) break;
+                    wchar_t **grown = (wchar_t **)realloc(entries, capacity * 2 * sizeof(wchar_t *));
+                    if (!grown) {
+                        failed = 1;
+                        break;
+                    }
                     entries = grown;
+                    capacity *= 2;
                 }
                 wchar_t *entry = (wchar_t *)malloc((length + 1) * sizeof(wchar_t));
                 if (entry) {
                     memcpy(entry, line, length * sizeof(wchar_t));
                     entry[length] = 0;
                 }
+                failed |= !entry;
                 entries[count++] = entry;
             }
         }
@@ -6705,7 +6791,7 @@ static wchar_t *environment_block(const wchar_t *changes) {
     size_t total = 1;
     for (size_t i = 0; i < count; i++)
         if (entries[i]) total += wcslen(entries[i]) + 1;
-    wchar_t *block = (wchar_t *)malloc(total * sizeof(wchar_t)), *out = block;
+    wchar_t *block = failed ? NULL : (wchar_t *)malloc(total * sizeof(wchar_t)), *out = block;
     for (size_t i = 0; i < count; i++) {
         if (!entries[i]) continue;
         size_t n = wcslen(entries[i]) + 1;
@@ -6716,6 +6802,53 @@ static wchar_t *environment_block(const wchar_t *changes) {
     if (block)
         *out = 0;
     return block;
+}
+
+/* A standard handle of this program as one the started program gets, or NULL when there is none. */
+static HANDLE handed_down(DWORD which) {
+    HANDLE own = GetStdHandle(which), given = NULL;
+    if (!own || own == INVALID_HANDLE_VALUE || !DuplicateHandle(GetCurrentProcess(), own, GetCurrentProcess(), &given, 0, TRUE, DUPLICATE_SAME_ACCESS))
+        return NULL;
+    return given;
+}
+
+/* A pipe whose end `theirs` (0 the read end, 1 the write end) the started program gets. */
+static int child_pipe(HANDLE *read, HANDLE *write, int theirs) {
+    return CreatePipe(read, write, NULL, 0) && SetHandleInformation(theirs ? *write : *read, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+}
+#else
+/* A pipe no other program started meanwhile gets, its ends out of the way of the standard ones. */
+static int child_pipe(int ends[2]) {
+#ifdef __linux__
+    if (pipe2(ends, O_CLOEXEC) != 0)
+        return 0;
+#else
+    if (pipe(ends) != 0)
+        return 0;
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+#endif
+    int good = 1;
+    for (int i = 0; i < 2; i++) {
+        if (ends[i] <= 2) {
+            int moved = fcntl(ends[i], F_DUPFD_CLOEXEC, 3);
+            close(ends[i]);
+            ends[i] = moved;
+            good &= moved >= 0;
+        }
+    }
+    return good;
+}
+
+/* In the started program: everything this one had open is closed but the standard three. */
+static void close_the_rest(void) {
+#if defined(__linux__) && defined(SYS_close_range)
+    if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0)
+        return;
+#endif
+    long most = sysconf(_SC_OPEN_MAX);
+    for (int i = 3; i < (most < 0 || most > 65536 ? 65536 : most); i++)
+        close(i);
 }
 #endif
 
@@ -6730,11 +6863,13 @@ LARVA_API int64_t larva_proc_spawn(const int64_t *command, const int64_t *argume
                                    const int64_t *environment, int64_t flags, int64_t memory) {
     RtProcess record;
     memset(&record, 0, sizeof record);
-    record.output = record.error = record.input = RT_NO_PIPE;
+    record.pipes[0] = record.pipes[1] = record.pipes[2] = RT_NO_PIPE;
 #ifdef _WIN32
     wchar_t *program = io_text(command), *args = io_text(arguments), *folder = io_text(directory), *changes = io_text(environment);
     wchar_t *line = NULL, *block = NULL;
     HANDLE out_read = NULL, out_write = NULL, err_read = NULL, err_write = NULL, in_read = NULL, in_write = NULL, job = NULL;
+    HANDLE std_in = NULL, std_err = NULL;
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = NULL;
     int64_t result = -1;
     if (!program || !args || !folder || !changes)
         goto done;
@@ -6748,21 +6883,17 @@ LARVA_API int64_t larva_proc_spawn(const int64_t *command, const int64_t *argume
         line[at] = L' ';
         memcpy(line + at + 1, args, (an + 1) * sizeof(wchar_t));
     }
-    SECURITY_ATTRIBUTES inherit = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
-    if (!CreatePipe(&out_read, &out_write, &inherit, 0))
+    if (!child_pipe(&out_read, &out_write, 1))
         goto done;
-    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
-    if ((flags & 2) && !(flags & 4)) {
-        if (!CreatePipe(&err_read, &err_write, &inherit, 0))
+    if ((flags & 2) && !(flags & 4) && !child_pipe(&err_read, &err_write, 1))
+        goto done;
+    if ((flags & 1) && !child_pipe(&in_read, &in_write, 0))
+        goto done;
+    if (changes[0]) {
+        block = environment_block(changes);
+        if (!block)
             goto done;
-        SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
     }
-    if (flags & 1) {
-        if (!CreatePipe(&in_read, &in_write, &inherit, 0))
-            goto done;
-        SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
-    }
-    block = environment_block(changes);
     if ((flags & 8) || memory > 0) {
         job = CreateJobObjectW(NULL, NULL);
         if (!job)
@@ -6777,18 +6908,43 @@ LARVA_API int64_t larva_proc_spawn(const int64_t *command, const int64_t *argume
         if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits))
             goto done;
     }
-    STARTUPINFOW startup;
+    if (!in_read)
+        std_in = handed_down(STD_INPUT_HANDLE);
+    if (!(flags & 4) && !err_write)
+        std_err = handed_down(STD_ERROR_HANDLE);
+    STARTUPINFOEXW startup;
     memset(&startup, 0, sizeof startup);
-    startup.cb = sizeof startup;
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = in_read ? in_read : GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = out_write;
-    startup.hStdError = (flags & 4) ? out_write : err_write ? err_write : GetStdHandle(STD_ERROR_HANDLE);
+    startup.StartupInfo.cb = sizeof startup;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = in_read ? in_read : std_in;
+    startup.StartupInfo.hStdOutput = out_write;
+    startup.StartupInfo.hStdError = (flags & 4) ? out_write : err_write ? err_write : std_err;
+    /* It gets these and nothing else of this program: another one's pipe kept open would never end. */
+    HANDLE given[3];
+    DWORD givens = 0;
+    given[givens++] = out_write;
+    if (startup.StartupInfo.hStdInput)
+        given[givens++] = startup.StartupInfo.hStdInput;
+    if (startup.StartupInfo.hStdError && startup.StartupInfo.hStdError != out_write)
+        given[givens++] = startup.StartupInfo.hStdError;
+    SIZE_T attributes_size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attributes_size);
+    attributes = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attributes_size);
+    if (!attributes)
+        goto done;
+    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributes_size)) {
+        free(attributes);
+        attributes = NULL;
+        goto done;
+    }
+    if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, givens * sizeof(HANDLE), NULL, NULL))
+        goto done;
+    startup.lpAttributeList = attributes;
     PROCESS_INFORMATION info;
     memset(&info, 0, sizeof info);
     fflush(stdout);
-    DWORD creation = CREATE_UNICODE_ENVIRONMENT | (job ? CREATE_SUSPENDED : 0);
-    BOOL started = CreateProcessW(NULL, line, NULL, NULL, TRUE, creation, block, folder[0] ? folder : NULL, &startup, &info);
+    DWORD creation = CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | (job ? CREATE_SUSPENDED : 0);
+    BOOL started = CreateProcessW(NULL, line, NULL, NULL, TRUE, creation, block, folder[0] ? folder : NULL, &startup.StartupInfo, &info);
     if (!started)
         goto done;
     if (job) {
@@ -6804,13 +6960,18 @@ LARVA_API int64_t larva_proc_spawn(const int64_t *command, const int64_t *argume
     record.process = info.hProcess;
     record.job = job;
     job = NULL;
-    record.output = out_read;
-    out_read = NULL;
-    record.error = err_read;
-    err_read = NULL;
-    record.input = in_write;
-    in_write = NULL;
+    record.pipes[0] = in_write;
+    record.pipes[1] = out_read;
+    record.pipes[2] = err_read;
     result = proc_add(record);
+    if (result >= 0) {
+        in_write = out_read = err_read = NULL;
+    } else {
+        TerminateProcess(record.process, 1);
+        CloseHandle(record.process);
+        if (record.job)
+            CloseHandle(record.job);
+    }
 done:
     if (out_read) CloseHandle(out_read);
     if (out_write) CloseHandle(out_write);
@@ -6818,7 +6979,13 @@ done:
     if (err_write) CloseHandle(err_write);
     if (in_read) CloseHandle(in_read);
     if (in_write) CloseHandle(in_write);
+    if (std_in) CloseHandle(std_in);
+    if (std_err) CloseHandle(std_err);
     if (job) CloseHandle(job);
+    if (attributes) {
+        DeleteProcThreadAttributeList(attributes);
+        free(attributes);
+    }
     free(program); free(args); free(folder); free(changes); free(line); free(block);
     return result;
 #else
@@ -6831,9 +6998,9 @@ done:
     line[pn] = an ? ' ' : 0;
     if (an) { memcpy(line + pn + 1, args, an); line[pn + 1 + an] = 0; }
     int out[2] = { -1, -1 }, err[2] = { -1, -1 }, in[2] = { -1, -1 };
-    int ok = pipe(out) == 0;
-    if (ok && (flags & 2) && !(flags & 4)) ok = pipe(err) == 0;
-    if (ok && (flags & 1)) ok = pipe(in) == 0;
+    int ok = child_pipe(out);
+    if (ok && (flags & 2) && !(flags & 4)) ok = child_pipe(err);
+    if (ok && (flags & 1)) ok = child_pipe(in);
     pid_t pid = -1;
     if (ok) {
         fflush(stdout);
@@ -6854,9 +7021,7 @@ done:
             dup2(err[1], 2);
         if (in[0] >= 0)
             dup2(in[0], 0);
-        int pipes[6] = { out[0], out[1], err[0], err[1], in[0], in[1] };
-        for (int i = 0; i < 6; i++)
-            if (pipes[i] > 2) close(pipes[i]);
+        close_the_rest();
         if (folder[0] && chdir(folder) != 0)
             _exit(127);
         for (char *change = changes; *change;) {
@@ -6883,11 +7048,27 @@ done:
         if (in[1] >= 0) close(in[1]);
         return -1;
     }
+    if (flags & 8)
+        setpgid(pid, pid); /* here too: whichever comes first, before anything ends it */
+    if (in[1] >= 0) {
+        fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL) | O_NONBLOCK); /* what it does not read is waited for with poll */
+#ifdef F_SETNOSIGPIPE
+        fcntl(in[1], F_SETNOSIGPIPE, 1);
+#endif
+    }
     record.process = pid;
-    record.output = out[0];
-    record.error = err[0];
-    record.input = in[1];
-    return proc_add(record);
+    record.group = (flags & 8) != 0;
+    record.pipes[0] = in[1];
+    record.pipes[1] = out[0];
+    record.pipes[2] = err[0];
+    int64_t handle = proc_add(record);
+    if (handle < 0) {
+        kill(record.group ? -pid : pid, SIGKILL);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+        for (int i = 0; i < 3; i++)
+            pipe_close(&record.pipes[i]);
+    }
+    return handle;
 #endif
 }
 
@@ -6899,28 +7080,110 @@ LARVA_API int64_t larva_proc_start(const int64_t *command, const int64_t *argume
 /* The handle of one of a started program's pipes: 0 its standard input (write to it; closing it ends the program's input),
    2 its standard error (read it); 1 its standard output (the handle itself). -1 when it has no such pipe. */
 LARVA_API int64_t larva_proc_pipe(int64_t handle, int64_t which) {
-    RtProcess *p = proc_of(handle);
-    if (!p || (handle & (PROC_ERROR | PROC_INPUT)))
+    if (handle & (PROC_ERROR | PROC_INPUT))
         return -1;
-    if (which == 1)
-        return handle;
-    if (which == 0)
-        return p->input != RT_NO_PIPE ? handle | PROC_INPUT : -1;
-    if (which == 2)
-        return p->error != RT_NO_PIPE ? handle | PROC_ERROR : -1;
-    return -1;
+    HANDLE_LOCK();
+    RtProcess *p = proc_of(handle);
+    int there = p && which >= 0 && which <= 2 && (which == 1 || p->pipes[which] != RT_NO_PIPE);
+    HANDLE_UNLOCK();
+    return !there ? -1 : which == 0 ? handle | PROC_INPUT : which == 2 ? handle | PROC_ERROR : handle;
 }
 
-static int64_t proc_read(RtProcess *p, int64_t handle, int64_t *bytes, int64_t offset, int64_t count) {
-    if (offset < 0 || count < 0 || offset + count > bytes[0])
+/* One of a program's pipes, kept open until pipe_leave, or none when it was closed. */
+static RtProcess *pipe_enter(int64_t handle, int which, rt_pipe *end) {
+    HANDLE_LOCK();
+    RtProcess *p = proc_of(handle);
+    *end = p ? p->pipes[which] : RT_NO_PIPE;
+    if (p && *end != RT_NO_PIPE) {
+        p->holders++;
+        p->users[which]++;
+    } else {
+        p = NULL;
+    }
+    HANDLE_UNLOCK();
+    return p;
+}
+
+static void pipe_leave(RtProcess *p, int which) {
+    HANDLE_LOCK();
+    p->users[which]--;
+    p->holders--;
+    HANDLE_UNLOCK();
+}
+
+/* Closes one of a program's pipes: whoever reads or writes it on another thread is told it is over first. Called with the
+   slot held and the thread counted as waiting (BLOCKING_ENTER). */
+static void pipe_shut(RtProcess *p, int which) {
+    HANDLE_LOCK();
+    rt_pipe end = p->pipes[which];
+    p->pipes[which] = RT_NO_PIPE;
+    int busy = p->users[which];
+    HANDLE_UNLOCK();
+    if (end == RT_NO_PIPE)
+        return;
+    while (busy) {
+#ifdef _WIN32
+        CancelIoEx(end, NULL);
+#endif
+        proc_pause(1);
+        HANDLE_LOCK();
+        busy = p->users[which];
+        HANDLE_UNLOCK();
+    }
+    pipe_close(&end);
+}
+
+#ifndef _WIN32
+/* Waits until a pipe can be read or written, or was closed by another thread: whether it can. */
+static int pipe_ready(RtProcess *p, int which, rt_pipe end, short what) {
+    for (;;) {
+        struct pollfd entry = { end, what, 0 };
+        int ready = poll(&entry, 1, 50);
+        if (ready > 0)
+            return 1;
+        if (ready < 0 && errno != EINTR)
+            return 0;
+        HANDLE_LOCK();
+        int closed = p->pipes[which] == RT_NO_PIPE;
+        HANDLE_UNLOCK();
+        if (closed)
+            return 0;
+    }
+}
+
+/* write, with no SIGPIPE for this program when the other end is gone (it would end it): EPIPE says so. */
+static ssize_t quiet_write(int end, const char *bytes, size_t count) {
+#ifdef F_SETNOSIGPIPE
+    return write(end, bytes, count);
+#else
+    sigset_t broken, before, waiting;
+    sigemptyset(&broken);
+    sigaddset(&broken, SIGPIPE);
+    sigpending(&waiting);
+    pthread_sigmask(SIG_BLOCK, &broken, &before);
+    ssize_t wrote = write(end, bytes, count);
+    int kept = errno;
+    if (wrote < 0 && kept == EPIPE && !sigismember(&waiting, SIGPIPE)) {
+        struct timespec none = { 0, 0 };
+        while (sigtimedwait(&broken, NULL, &none) < 0 && errno == EINTR) { }
+    }
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    errno = kept;
+    return wrote;
+#endif
+}
+#endif
+
+static int64_t proc_read(int64_t handle, int64_t *bytes, int64_t offset, int64_t count) {
+    if (offset < 0 || count < 0 || offset + count > bytes[0] || (handle & PROC_INPUT))
         return -1;
     if (count == 0)
         return 0;
-    if (handle & PROC_INPUT)
+    int which = (handle & PROC_ERROR) ? 2 : 1;
+    rt_pipe from;
+    RtProcess *p = pipe_enter(handle, which, &from);
+    if (!p)
         return -1;
-    rt_pipe from = (handle & PROC_ERROR) ? p->error : p->output;
-    if (from == RT_NO_PIPE)
-        return 0;
     int64_t got;
     BLOCKING_ENTER();
 #ifdef _WIN32
@@ -6930,34 +7193,45 @@ static int64_t proc_read(RtProcess *p, int64_t handle, int64_t *bytes, int64_t o
     else
         got = GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
 #else
-    got = read(from, (char *)(bytes + 1) + offset, (size_t)count);
+    do
+        got = pipe_ready(p, which, from, POLLIN) ? read(from, (char *)(bytes + 1) + offset, (size_t)count) : -2;
+    while (got == -1 && errno == EINTR);
+    if (got < 0)
+        got = -1;
 #endif
+    pipe_leave(p, which);
     blocking_leave();
     return got;
 }
 
-static int64_t proc_write(RtProcess *p, const int64_t *bytes, int64_t offset, int64_t count) {
-    if (p->input == RT_NO_PIPE || offset < 0 || count < 0 || offset + count > bytes[0])
+static int64_t proc_write(int64_t handle, const int64_t *bytes, int64_t offset, int64_t count) {
+    if (!(handle & PROC_INPUT) || offset < 0 || count < 0 || offset + count > bytes[0])
+        return -1;
+    rt_pipe to;
+    RtProcess *p = pipe_enter(handle, 0, &to);
+    if (!p)
         return -1;
     int64_t done = 0;
     BLOCKING_ENTER();
     while (done < count) {
 #ifdef _WIN32
         DWORD wrote = 0;
-        if (!WriteFile(p->input, (const char *)(bytes + 1) + offset + done, (DWORD)(count - done > 0x7FFFFFFF ? 0x7FFFFFFF : count - done), &wrote, NULL) || wrote == 0) {
+        if (!WriteFile(to, (const char *)(bytes + 1) + offset + done, (DWORD)(count - done > 0x7FFFFFFF ? 0x7FFFFFFF : count - done), &wrote, NULL) || wrote == 0) {
             done = -1;
             break;
         }
         done += wrote;
 #else
-        ssize_t wrote = write(p->input, (const char *)(bytes + 1) + offset + done, (size_t)(count - done));
-        if (wrote <= 0) {
+        ssize_t wrote = quiet_write(to, (const char *)(bytes + 1) + offset + done, (size_t)(count - done));
+        if (wrote > 0) {
+            done += wrote;
+        } else if (wrote < 0 && errno != EINTR && (errno != EAGAIN || !pipe_ready(p, 0, to, POLLOUT))) {
             done = -1;
             break;
         }
-        done += wrote;
 #endif
     }
+    pipe_leave(p, 0);
     blocking_leave();
     return done;
 }
@@ -6969,102 +7243,118 @@ static int64_t proc_close(int64_t handle) {
         HANDLE_UNLOCK();
         return -1;
     }
-    if (handle & PROC_INPUT) {
-        pipe_close(&p->input);
-        HANDLE_UNLOCK();
+    int whole = !(handle & (PROC_INPUT | PROC_ERROR));
+    if (whole)
+        p->open = 0; /* nobody else gets in: the rest is this thread's */
+    else
+        p->holders++;
+    HANDLE_UNLOCK();
+    BLOCKING_ENTER();
+    if (!whole) {
+        pipe_shut(p, (handle & PROC_INPUT) ? 0 : 2);
+        proc_leave(p);
+        blocking_leave();
         return 0;
     }
-    if (handle & PROC_ERROR) {
-        pipe_close(&p->error);
+    for (int i = 0; i < 3; i++)
+        pipe_shut(p, i);
+    for (;;) {
+        HANDLE_LOCK();
+        int held = p->holders;
         HANDLE_UNLOCK();
-        return 0;
+        if (!held)
+            break;
+        proc_pause(1);
     }
-    pipe_close(&p->output);
-    pipe_close(&p->error);
-    pipe_close(&p->input);
 #ifdef _WIN32
     CloseHandle(p->process);
     if (p->job)
         CloseHandle(p->job); /* kills what is left in it */
 #else
-    if (!p->exited)
-        waitpid(p->process, &p->status, WNOHANG); /* reaped if it ended */
+    if (p->group)
+        kill(-p->process, SIGKILL); /* what is left of what it started */
+    while (waitpid(p->process, NULL, p->group ? 0 : WNOHANG) < 0 && errno == EINTR) { } /* only now is its pid given back */
 #endif
-    p->open = 0;
-    int64_t index = handle & ~(PROC_TAG | PROC_ERROR | PROC_INPUT);
-    free_push(&proc_free, &proc_free_count, &proc_free_capacity, index);
+    HANDLE_LOCK();
+    p->generation = (p->generation + 1) & PROC_GENERATIONS;
+    free_push(&proc_free, &proc_free_count, &proc_free_capacity, handle & PROC_SLOT);
     HANDLE_UNLOCK();
+    blocking_leave();
     return 0;
 }
 
-/* How a program that ended ended: its exit code (-1 when unknown). */
-#ifndef _WIN32
-static int64_t proc_code(int status) {
-    return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
-}
-#endif
-
-/* Waits up to `milliseconds` (< 0: as long as it takes) for the program to end: its exit code, or -2 while it runs. The
-   handle stays open. */
+/* Waits up to `milliseconds` (< 0: as long as it takes) for the program to end: its exit code (-1 when unknown, 128 and the
+   signal's number when one ended it), or -2 while it runs. The handle stays open, and any thread may ask. */
 LARVA_API int64_t larva_proc_poll(int64_t handle, int64_t milliseconds) {
-    RtProcess *p = proc_of(handle);
+    RtProcess *p = proc_enter(handle);
     if (!p)
         return -1;
-    int64_t code = -2;
-#ifdef _WIN32
+    int64_t code = -2, since = proc_clock();
     BLOCKING_ENTER();
-    DWORD waited = WaitForSingleObject(p->process, milliseconds < 0 ? INFINITE : (DWORD)milliseconds);
-    blocking_leave();
-    if (waited == WAIT_OBJECT_0) {
-        DWORD exit_code = 0;
-        code = GetExitCodeProcess(p->process, &exit_code) ? (int32_t)exit_code : -1;
-    }
-#else
-    if (p->exited)
-        return proc_code(p->status);
-    int64_t waited_ms = 0;
-    BLOCKING_ENTER();
+#ifndef _WIN32
+    int pause = 1;
+#endif
     for (;;) {
-        int status = 0;
-        pid_t done = waitpid(p->process, &status, milliseconds < 0 ? 0 : WNOHANG);
-        if (done == p->process) {
-            p->exited = 1;
-            p->status = status;
-            code = proc_code(status);
+        int64_t left = milliseconds < 0 ? 50 : milliseconds - (proc_clock() - since);
+        if (left < 0)
+            left = 0;
+#ifdef _WIN32
+        DWORD waited = WaitForSingleObject(p->process, (DWORD)(left > 50 ? 50 : left));
+        if (waited == WAIT_OBJECT_0) {
+            DWORD exit_code = 0;
+            code = GetExitCodeProcess(p->process, &exit_code) ? (int32_t)exit_code : -1;
             break;
         }
-        if (done < 0) {
+        if (waited != WAIT_TIMEOUT) {
             code = -1;
             break;
         }
-        if (milliseconds >= 0 && waited_ms >= milliseconds)
+#else
+        /* Looked at, not taken (WNOWAIT): every thread that asks is told the same, and the pid stays its own. */
+        siginfo_t info;
+        memset(&info, 0, sizeof info);
+        if (waitid(P_PID, (id_t)p->process, &info, WEXITED | WNOWAIT | WNOHANG) != 0) {
+            if (errno == EINTR)
+                continue;
+            code = -1;
             break;
-        struct timespec pause = { 0, 5 * 1000 * 1000 };
-        nanosleep(&pause, NULL);
-        waited_ms += 5;
-    }
-    blocking_leave();
+        }
+        if (info.si_pid != 0) {
+            code = info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status;
+            break;
+        }
+        if (left > 0) {
+            proc_pause(left < pause ? (int)left : pause);
+            pause = pause < 20 ? pause * 2 : 20;
+        }
 #endif
+        HANDLE_LOCK();
+        int closed = !p->open;
+        HANDLE_UNLOCK();
+        if (closed) {
+            code = -1;
+            break;
+        }
+        if (left == 0)
+            break;
+    }
+    proc_leave(p);
+    blocking_leave();
     return code;
 }
 
-/* Ends the program (and, when it was started with flag 8, what it started): 0, or -1. */
+/* Ends the program (and, when it was started with flag 8, what it started, even once it has ended itself): 0, or -1. */
 LARVA_API int64_t larva_proc_kill(int64_t handle) {
-    RtProcess *p = proc_of(handle);
+    RtProcess *p = proc_enter(handle);
     if (!p)
         return -1;
 #ifdef _WIN32
-    if (p->job)
-        return TerminateJobObject(p->job, 137) ? 0 : -1;
-    return TerminateProcess(p->process, 137) ? 0 : -1;
+    int done = p->job ? TerminateJobObject(p->job, 137) : TerminateProcess(p->process, 137);
 #else
-    if (p->exited)
-        return 0;
-    pid_t group = getpgid(p->process);
-    if (group == p->process)
-        return kill(-group, SIGKILL) == 0 ? 0 : -1;
-    return kill(p->process, SIGKILL) == 0 ? 0 : -1;
+    int done = kill(p->group ? -p->process : p->process, SIGKILL) == 0;
 #endif
+    proc_leave(p);
+    return done ? 0 : -1;
 }
 
 /* ── A program that runs until it is told to end ─────────────────────
@@ -7224,8 +7514,6 @@ LARVA_API int64_t larva_host_end(int64_t code) {
 
 /* Waits for the program to end: its exit code (-1 when unknown); the handle is closed. */
 LARVA_API int64_t larva_proc_wait(int64_t handle) {
-    if (!proc_of(handle))
-        return -1;
     int64_t code = larva_proc_poll(handle & ~(PROC_ERROR | PROC_INPUT), -1);
     proc_close(handle & ~(PROC_ERROR | PROC_INPUT));
     return code;
@@ -7332,8 +7620,7 @@ LARVA_API int64_t larva_stream_close(int64_t handle) {
 /* Reads up to `count` bytes into bytes[offset..]: how many (0 at the end), or -1. */
 LARVA_API int64_t larva_stream_read(int64_t handle, int64_t *bytes, int64_t offset, int64_t count) {
     if (handle & PROC_TAG) {
-        RtProcess *p = proc_of(handle);
-        return p ? proc_read(p, handle, bytes, offset, count) : -1;
+        return proc_read(handle, bytes, offset, count);
     }
     if (handle & SOCKET_TAG) {
         rt_socket s = sock_of(handle);
@@ -7365,8 +7652,7 @@ LARVA_API int64_t larva_stream_read(int64_t handle, int64_t *bytes, int64_t offs
 /* Writes bytes[offset..offset+count]: how many, or -1. */
 LARVA_API int64_t larva_stream_write(int64_t handle, const int64_t *bytes, int64_t offset, int64_t count) {
     if (handle & PROC_TAG) {
-        RtProcess *p = (handle & PROC_INPUT) ? proc_of(handle) : NULL;
-        return p ? proc_write(p, bytes, offset, count) : -1;
+        return proc_write(handle, bytes, offset, count);
     }
     if (handle & SOCKET_TAG) {
         rt_socket s = sock_of(handle);
@@ -7857,8 +8143,20 @@ LARVA_API int64_t larva_thread_start(void (*code)(void *), void *env) {
     int made = pthread_create(&thread->os, NULL, thread_main, thread) == 0;
 #endif
     if (!made) {
-        fputs("larva: cannot start a thread\n", stderr);
-        larva_exit(101);
+        /* As if it had never been: the caller says so (Thread.Start throws). */
+        locked = rt_enter();
+        LOCK(world_lock);
+        for (LarvaThread **at = &thread_list; *at; at = &(*at)->next) {
+            if (*at == thread) {
+                *at = thread->next;
+                break;
+            }
+        }
+        threads_alive--;
+        UNLOCK(world_lock);
+        rt_leave(locked);
+        larva_aligned_free(thread);
+        return 0;
     }
     return (int64_t)(uintptr_t)thread;
 }

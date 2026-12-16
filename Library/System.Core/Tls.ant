@@ -161,6 +161,7 @@ into namespace System.Net.Security
 		u8[] der;
 		i64 context;
 		i64 key;
+		str keyName;
 		i64 credential;
 		List<str> names;
 		i64 notAfter;
@@ -299,6 +300,26 @@ into namespace System.Net.Security
 			throw new CryptographicError("TLS: no PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY block in the PEM text");
 		}
 
+		/// How many of this program's certificates use each key the system keeps: the last one takes it out.
+		static Mutex sharing = new Mutex();
+		static Dictionary<str, i32> shared = new Dictionary<str, i32>();
+
+		/// One more (1) or one less (-1) that uses the key: how many there are then.
+		static Share(str name, i32 change) : i32
+		{
+			sharing.Lock();
+			try
+			{
+				i32 count = shared.TryGet(name, 0) + change;
+				shared.Set(name, count);
+				return count;
+			}
+			finally
+			{
+				sharing.Unlock();
+			}
+		}
+
 		/// Gives the certificate its key. Schannel only takes a key the system keeps: it is imported into the user's keys (or
 		/// the machine's, for a service without its own) under a name made from the certificate, and Dispose takes it out.
 		Attach(u8[] pkcs8)
@@ -311,7 +332,14 @@ into namespace System.Net.Security
 				if (made == null)
 					throw new CryptographicError("TLS: not a certificate the system reads");
 				context = (i64)made;
-				str keyName = "larva-tls-" + Convert.ToHexStringLower(SHA256.HashData(der)).Substring(0, 40);
+				// The name says the certificate and the key: the same pair read again is the same entry, and another never writes
+				// over one in use.
+				u8[] both = new u8[der.Length + pkcs8.Length];
+				Array.Copy(der, 0, both, 0, der.Length);
+				Array.Copy(pkcs8, 0, both, der.Length, pkcs8.Length);
+				keyName = "larva-tls-" + Convert.ToHexStringLower(SHA256.HashData(both)).Substring(0, 40);
+				loop (i32 i = 0..both.Length)
+					both[i] = 0;
 				u16* provider = Schannel.Text("Microsoft Software Key Storage Provider");
 				u16* type = Schannel.Text("PKCS8_PRIVATEKEY");
 				u16* name = Schannel.Text(keyName);
@@ -346,6 +374,7 @@ into namespace System.Net.Security
 				if (status == 0)
 				{
 					key = imported;
+					Share(keyName, 1);
 					u8* info = Schannel.Zeroed(48); // CRYPT_KEY_PROV_INFO
 					*(u8**)info = (u8*)name;
 					*(u8**)(info + 8) = (u8*)provider;
@@ -370,11 +399,13 @@ into namespace System.Net.Security
 				i64 store = Schannel.CertOpenSystemStoreW(0, name);
 				Schannel.Release((u8*)name);
 				if (store == 0)
-					return;
+					throw new CryptographicError("TLS: the system's store of intermediate certificates does not open");
 				u8* native = Schannel.Bytes(certificate);
-				Schannel.CertAddEncodedCertificateToStore(store, 1, native, (u32)certificate.Length, 2, null);
+				i32 added = Schannel.CertAddEncodedCertificateToStore(store, 1, native, (u32)certificate.Length, 2, null);
 				Schannel.Release(native);
 				Schannel.CertCloseStore(store, 0);
+				if (added == 0)
+					throw new CryptographicError("TLS: the system does not take an intermediate certificate of the chain");
 			}
 		}
 
@@ -513,7 +544,12 @@ into namespace System.Net.Security
 				}
 				context = 0;
 				if (key != 0)
-					Schannel.NCryptDeleteKey(key, 0);
+				{
+					if (Share(keyName, -1) == 0)
+						Schannel.NCryptDeleteKey(key, 0);
+					else
+						Schannel.NCryptFreeObject(key);
+				}
 				key = 0;
 			}
 	}
@@ -550,6 +586,8 @@ into namespace System.Net.Security
 		bool closed;
 		/// Who is using the native memory: the stream itself, and each call in progress. The last one frees it.
 		AtomicI32 users;
+		/// 1 from the first call that closes it on.
+		AtomicI32 closing;
 		Mutex writing;
 
 		static Mutex clientLock = new Mutex();
@@ -588,6 +626,7 @@ into namespace System.Net.Security
 			plain = new u8[0];
 			wire = new u8[0];
 			users = new AtomicI32(1);
+			closing = new AtomicI32(0);
 			writing = new Mutex();
 			ServerName = "";
 			incomingSize = 34816;
@@ -598,9 +637,24 @@ into namespace System.Net.Security
 			}
 		}
 
+		/// One more user of the native memory, unless it was freed.
+		Take() : bool
+		{
+			loop (true)
+			{
+				i32 now = users.Load();
+				if (now <= 0)
+					return false;
+				if (users.CompareExchange(now + 1, now) == now)
+					return true;
+			}
+		}
+
 		Enter()
 		{
-			if (users.Increment() <= 1 || closed)
+			if (!Take())
+				throw new IOError("the TLS connection is closed");
+			if (closed)
 			{
 				Leave();
 				throw new IOError("the TLS connection is closed");
@@ -799,22 +853,52 @@ into namespace System.Net.Security
 			}
 		}
 
-		/// The length of the record waiting, as its head says.
-		FirstRecord() : i32
+		/// The client's first message (after 5 bytes, as in a record of its own), or null while there is more of it to come.
+		/// What is not one comes back empty: the handshake says what is wrong with it.
+		Hello() : u8[]?
 		{
+			if (incomingCount > 131072)
+				throw new TlsError("TLS: the client's first message is too long");
+			// First how much there is: the records waiting, and the length the message says.
+			i32 at = 0;
+			i32 have = 0;
+			i32 wanted = 0;
+			bool whole = false;
 			unsafe
 			{
 				u8* data = (u8*)incoming;
-				return 5 + ((i32)data[3] << 8 | (i32)data[4]);
+				loop (!whole && at + 5 <= incomingCount)
+				{
+					if (data[at] != 22)
+						return new u8[0];
+					i32 size = (i32)data[at + 3] << 8 | (i32)data[at + 4];
+					if (at + 5 + size > incomingCount)
+						break;
+					loop (i32 i = 0; i < size && have + i < 4; i++)
+						if (have + i > 0)
+							wanted = wanted << 8 | (i32)data[at + 5 + i];
+					have += size;
+					at += 5 + size;
+					whole = have >= 4 && have >= 4 + wanted;
+				}
+				if (wanted > 65536)
+					throw new TlsError("TLS: the client's first message is too long");
+				if (!whole)
+					return null;
+				u8[] message = new u8[5 + have];
+				message[0] = 22;
+				i32 from = 0;
+				i32 to = 5;
+				loop (from < at)
+				{
+					i32 size = (i32)data[from + 3] << 8 | (i32)data[from + 4];
+					loop (i32 i = 0..size)
+						message[to + i] = data[from + 5 + i];
+					to += size;
+					from += 5 + size;
+				}
+				return message;
 			}
-		}
-
-		/// A copy of the bytes waiting.
-		Waiting() : u8[]
-		{
-			u8[] copy = new u8[incomingCount];
-			unsafe { Schannel.Copy(&copy[0], (u8*)incoming, incomingCount); }
-			return copy;
 		}
 
 		static Two(u8[] data, i32 at) : i32 => (i32)data[at] << 8 | (i32)data[at + 1];
@@ -1002,11 +1086,15 @@ into namespace System.Net.Security
 				bool ready = false;
 				try
 				{
-					// The client's first message, whole: it says the name.
-					loop (made.incomingCount < 5 || made.incomingCount < made.FirstRecord())
+					// The client's first message, whole, whatever records it comes in: it says the name.
+					u8[]? hello = made.Hello();
+					loop (hello == null)
+					{
 						if (!made.Receive())
 							throw new TlsError("TLS: the client closed the connection during the handshake");
-					str name = AskedName(made.Waiting());
+						hello = made.Hello();
+					}
+					str name = AskedName(hello ?? new u8[0]);
 					if (choose(name) is not TlsCertificate certificate)
 						throw new TlsError("TLS: no certificate for " + (name.Length > 0 ? name : "a client that names no host"));
 					if (certificate.Credential == 0)
@@ -1055,6 +1143,9 @@ into namespace System.Net.Security
 					}
 				}
 			}
+
+			/// Whether the other end said it will write no more (close_notify): an end without it may be a cut.
+			bool Finished { get => ended; }
 
 			override bool CanRead { get => !closed; }
 
@@ -1143,23 +1234,31 @@ into namespace System.Net.Security
 			/// Tells the other end (when it can) and closes the connection.
 			override Close()
 			{
-				if (closed)
+				if (closed || !Take())
 					return;
-				// Not while another thread writes: the connection is cut under it instead.
-				if (writing.TryLock())
+				try
 				{
-					try
+					// Not while another thread writes: the connection is cut under it instead.
+					if (writing.TryLock())
 					{
-						Goodbye();
+						try
+						{
+							if (!closed)
+								Goodbye();
+						}
+						catch (IOError e)
+						{
+							// The other end is gone already.
+						}
+						finally
+						{
+							writing.Unlock();
+						}
 					}
-					catch (IOError e)
-					{
-						// The other end is gone already.
-					}
-					finally
-					{
-						writing.Unlock();
-					}
+				}
+				finally
+				{
+					Leave();
 				}
 				Abort();
 			}
@@ -1167,11 +1266,17 @@ into namespace System.Net.Security
 			/// Closes the connection without a word.
 			Abort()
 			{
-				if (closed)
+				if (closing.Exchange(1) != 0)
 					return;
 				closed = true;
-				inner.Close();
-				Leave();
+				try
+				{
+					inner.Close();
+				}
+				finally
+				{
+					Leave();
+				}
 			}
 
 			destroy() { Free(); }

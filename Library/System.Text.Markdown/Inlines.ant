@@ -404,6 +404,9 @@ into namespace System.Text.Markdown
 			i32 end = at;
 			loop (end < text.Length && !IsSpace(text[end]) && text[end] != '<')
 				end++;
+			i32 balance = 0;
+			loop (i32 i = at..end)
+				balance += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
 			loop (end > at)
 			{
 				u8 c = text[end - 1];
@@ -411,11 +414,9 @@ into namespace System.Text.Markdown
 					end--;
 				else if (c == ')')
 				{
-					i32 balance = 0;
-					loop (i32 i = at..end)
-						balance += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
 					if (balance >= 0)
 						break;
+					balance++;
 					end--;
 				}
 				else

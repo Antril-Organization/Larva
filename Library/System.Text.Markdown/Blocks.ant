@@ -894,13 +894,25 @@ into namespace System.Text.Markdown
 			return true;
 		}
 
+		/// The cells that rows shorter than their head were given.
+		i32 filled;
+
 		AddRow(MarkdownNode table, List<str> cells, bool head)
 		{
 			str alignments = table.Lines.ToString();
 			MarkdownNode row = new MarkdownNode(MarkdownKind.Row, number);
 			row.Flag = head;
 			row.Open = false;
-			loop (i32 i = 0..alignments.Length)
+			// A row with fewer cells than the head is filled up, as GFM says; past so many in all it stays short, so a wide head
+			// over many short rows does not make a page thousands of times the size of its text.
+			i32 columns = alignments.Length;
+			if (cells.Count < columns)
+			{
+				filled += columns - cells.Count;
+				if (filled > 100000)
+					columns = cells.Count;
+			}
+			loop (i32 i = 0..columns)
 			{
 				MarkdownNode cell = new MarkdownNode(MarkdownKind.Cell, number);
 				cell.Level = alignments[i] - '0';
@@ -1094,7 +1106,7 @@ into namespace System.Text.Markdown
 				return;
 			i32 end = first.Text.IndexOf("]");
 			i32 stop = first.Text.IndexOf("\n");
-			if (end < 3 || stop < 0 || first.Text.Substring(end + 1, stop - end - 1).Trim().Length > 0)
+			if (end < 3 || stop < end || first.Text.Substring(end + 1, stop - end - 1).Trim().Length > 0)
 				return;
 			str kind = first.Text.Substring(2, end - 2);
 			loop (u8 c in kind.Units())

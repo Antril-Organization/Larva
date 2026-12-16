@@ -43,8 +43,9 @@ into namespace System.Data
 			/// Whether it is still open.
 			IsOpen() : bool;
 
-			/// Whether it can go to other hands: open, and with no transaction left halfway.
-			virtual IsClean() : bool => IsOpen();
+			/// Whether it can go to other hands: open, and with no transaction left halfway. A driver that cannot tell keeps this
+			/// answer, and its connections are used once.
+			virtual IsClean() : bool => false;
 
 			/// A transaction: Commit keeps what was done after it, Rollback undoes it.
 			Begin() : Transaction => new Transaction(this);

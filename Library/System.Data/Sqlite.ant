@@ -31,6 +31,11 @@ into namespace System.Data.Sqlite
 			[Import("sqlite3.dll")] static sqlite3_extended_errcode(i64 db) : i32;
 			[Import("sqlite3.dll")] static sqlite3_exec(i64 db, str sql, i64 callback, i64 argument, i64 errors) : i32;
 			[Import("sqlite3.dll")] static sqlite3_get_autocommit(i64 db) : i32;
+			[Import("sqlite3.dll")] static sqlite3_next_stmt(i64 db, i64 statement) : i64;
+			[Import("sqlite3.dll")] static sqlite3_stmt_busy(i64 statement) : i32;
+			[Import("sqlite3.dll")] static sqlite3_db_mutex(i64 db) : i64;
+			[Import("sqlite3.dll")] static sqlite3_mutex_enter(i64 mutex);
+			[Import("sqlite3.dll")] static sqlite3_mutex_leave(i64 mutex);
 			[Import("sqlite3.dll")] static sqlite3_changes64(i64 db) : i64;
 			[Import("sqlite3.dll")] static sqlite3_last_insert_rowid(i64 db) : i64;
 			[Import("sqlite3.dll")] static sqlite3_busy_timeout(i64 db, i32 milliseconds) : i32;
@@ -175,7 +180,25 @@ into namespace System.Data.Sqlite
 			BusyTimeout(i32 milliseconds) { Native.sqlite3_busy_timeout(db, milliseconds); }
 
 			override IsOpen() : bool => db != 0;
-			override IsClean() : bool => db != 0 && Native.sqlite3_get_autocommit(db) != 0;
+
+			/// A statement left halfway (a Step without its Reset or Close) is reset first: what it wrote would otherwise wait,
+			/// with the database locked, for who comes next.
+			override IsClean() : bool
+			{
+				if (db == 0)
+					return false;
+				if (Native.sqlite3_get_autocommit(db) == 0)
+					return false;
+				// The mutex keeps a command the collector is closing from leaving the list meanwhile.
+				i64 mutex = Native.sqlite3_db_mutex(db);
+				Native.sqlite3_mutex_enter(mutex);
+				bool clean = true;
+				loop (i64 statement = Native.sqlite3_next_stmt(db, 0); statement != 0; statement = Native.sqlite3_next_stmt(db, statement))
+					if (Native.sqlite3_stmt_busy(statement) != 0 && Native.sqlite3_reset(statement) != Native.Ok)
+						clean = false;
+				Native.sqlite3_mutex_leave(mutex);
+				return clean && Native.sqlite3_get_autocommit(db) != 0;
+			}
 
 			override Close()
 			{

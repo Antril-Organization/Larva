@@ -269,8 +269,10 @@ namespace Larva.Native
         // ── System.IO ──────────────────────────────────────────────
 
         private static byte[] fileBuffer = [];
-        private static string[] folderEntries = [];
-        private static string? environmentValue;
+        // Each thread's own: what it listed or asked for, read a piece at a time while the others run.
+        [ThreadStatic] private static string[]? folderEntriesOfThread;
+        [ThreadStatic] private static string? environmentValue;
+        private static string[] folderEntries { get => folderEntriesOfThread ?? []; set => folderEntriesOfThread = value; }
 
         private static string Text(long* text) => new((char*)(text + 1), 0, (int)text[0]);
 
@@ -576,8 +578,17 @@ namespace Larva.Native
         }
 
         [UnmanagedCallersOnly]
-        private static long StreamWrite(long handle, long* bytes, long offset, long count) =>
-            offset < 0 || count < 0 || offset + count > bytes[0] ? -1 : streams.Write(handle, new ReadOnlySpan<byte>((byte*)(bytes + 1) + offset, (int)count));
+        private static long StreamWrite(long handle, long* bytes, long offset, long count)
+        {
+            if (offset < 0 || count < 0 || offset + count > bytes[0])
+                return -1;
+            nint at = (nint)((byte*)(bytes + 1) + offset);
+            int n = (int)count;
+            // So does a write to one that does not read.
+            return streams.IsSocket(handle)
+                ? Blocking(() => streams.Write(handle, new ReadOnlySpan<byte>((void*)at, n)))
+                : streams.Write(handle, new ReadOnlySpan<byte>((void*)at, n));
+        }
 
         [UnmanagedCallersOnly]
         private static long StreamSeek(long handle, long offset, long origin) => streams.Seek(handle, offset, origin);
@@ -648,19 +659,14 @@ namespace Larva.Native
         [UnmanagedCallersOnly]
         private static long ProcKill(long handle) => streams.Kill(handle);
 
-        // A program run in here is told to end with the process that runs it.
         [UnmanagedCallersOnly]
-        private static long HostStart(long* name) => 0;
+        private static long HostStart(long* name) => streams.HostStart();
 
         [UnmanagedCallersOnly]
-        private static long HostWait(long milliseconds) => Blocking(() =>
-        {
-            Thread.Sleep(milliseconds < 0 ? Timeout.Infinite : (int)Math.Min(milliseconds, int.MaxValue));
-            return 0L;
-        });
+        private static long HostWait(long milliseconds) => Blocking(() => streams.HostWait(milliseconds));
 
         [UnmanagedCallersOnly]
-        private static long HostEnd(long code) => 0;
+        private static long HostEnd(long code) => streams.HostEnd();
 
         // System.Math: floats as their bits.
         [UnmanagedCallersOnly]

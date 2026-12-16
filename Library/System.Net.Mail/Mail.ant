@@ -143,8 +143,12 @@ into namespace System.Net.Mail
 				{
 					// 39 bytes are 52 Base64 letters: with `=?utf-8?B?` and `?=` the word fits in a line after `Subject:`.
 					i32 end = start + 39 < text.Length ? start + 39 : text.Length;
-					loop (end < text.Length && (text[end] & 0xC0) == 0x80)
+					i32 whole = end;
+					loop (end < text.Length && end > whole - 4 && (text[end] & 0xC0) == 0x80)
 						end--;
+					// Four in a row belong to no character: it is not UTF-8, and is cut where it falls.
+					if (end == whole - 4)
+						end = whole;
 					if (start > 0)
 						made.Append(" ");
 					made.Append("=?utf-8?B?" + Convert.ToBase64String(text.Substring(start, end - start).Units()) + "?=");

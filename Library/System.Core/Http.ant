@@ -303,6 +303,8 @@ into namespace System.Net
 		bool chunked;
 		bool ended;
 		i64 total;
+		/// The TLS the body comes over, when only the end of the connection says where it ends.
+		internal TlsStream? Secure;
 
 		NextChunk()
 		{
@@ -368,6 +370,9 @@ into namespace System.Net
 				{
 					if (left >= 0)
 						throw new HttpError(400, "the connection closed in the middle of the body");
+					// Only close_notify says the other end finished: without it, anybody on the way may have cut the answer.
+					if (Secure is TlsStream tls && !tls.Finished)
+						throw new HttpError(502, "the connection was cut before the end of the body");
 					ended = true;
 					return 0;
 				}
@@ -517,11 +522,18 @@ into namespace System.Net
 			throw new ArgumentError("HttpClient: not an http or https address: " + url);
 		}
 
+		/// Whether a header says nothing of who asks.
+		static Plain(str lower) : bool => lower == "accept" || lower == "accept-language" || lower == "accept-encoding" || lower == "user-agent"
+			|| lower == "content-type" || lower == "content-language" || lower == "cache-control" || lower == "range" || lower == "connection";
+
 		/// Sends the request to `uri` and reads the head of what it answers.
 		static Exchange(HttpRequest request, Uri uri, str method, u8[]? body, bool sameOrigin) : HttpExchange
 		{
 			if (!HttpHeaders.IsName(method))
 				throw new ArgumentError("HttpClient: not a method: " + method);
+			// The certificate asked for is checked by TLS only: without it, nobody would look.
+			if (request.Trusted != null && uri.Scheme != "https")
+				throw new ArgumentError("HttpClient: Trusted needs an https address: " + uri.Origin);
 			StringBuilder head = new StringBuilder();
 			head.Append(method).Append(" ").Append(uri.PathAndQuery).Append(" HTTP/1.1\r\n");
 			if (!request.Headers.Contains("Host"))
@@ -540,8 +552,9 @@ into namespace System.Net
 					continue;
 				if (body == null && lower == "content-type")
 					continue;
-				// What says who you are goes only to the server it was written for.
-				if (!sameOrigin && (lower == "authorization" || lower == "cookie" || lower == "host"))
+				// What says who you are (Authorization, Cookie, a key in a header of its own) goes only to the server it was
+				// written for: another one a redirect leads to gets what any visitor says.
+				if (!sameOrigin && !Plain(lower))
 					continue;
 				head.Append(name).Append(": ").Append(request.Headers.ValueAt(i)).Append("\r\n");
 			}
@@ -584,8 +597,11 @@ into namespace System.Net
 					if (status >= 100 && status < 200 && status != 101)
 						continue;
 					i64 length = method == "HEAD" || status == 204 || status == 304 || status == 101 ? 0 : HttpReader.BodyLength(headers);
+					HttpBodyStream answer = new HttpBodyStream(reader, length);
+					if (length == -2 && connection is TlsStream tls)
+						answer.Secure = tls;
 					opened = true;
-					return new HttpExchange(status, reason, headers, new HttpBodyStream(reader, length), connection, reader, client);
+					return new HttpExchange(status, reason, headers, answer, connection, reader, client);
 				}
 			}
 			finally

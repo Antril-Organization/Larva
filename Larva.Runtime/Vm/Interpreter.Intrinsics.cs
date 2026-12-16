@@ -241,8 +241,10 @@ namespace Larva.Runtime.Vm
         /// <summary>Open streams (stream.*): standard output goes where the interpreter prints.</summary>
         private HostStreams Streams => streams ??= new HostStreams(() => options.Input ?? Console.In, () => options.Output ?? Console.Out, () => Console.Error);
         private HostStreams? streams;
-        private string[] folderEntries = [];
-        private string? environmentValue;
+        // Each thread's own: what it listed or asked for, read a piece at a time while the others run.
+        [ThreadStatic] private static string[]? folderEntriesOfThread;
+        [ThreadStatic] private static string? environmentValue;
+        private static string[] folderEntries { get => folderEntriesOfThread ?? []; set => folderEntriesOfThread = value; }
 
         /// <summary>A <c>str</c>'s text, from its units in memory.</summary>
         private string TextAt(Address text) =>
@@ -483,18 +485,17 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt(Streams.Kill(PopLong(stack)), IrType.I64));
                     return true;
                 case 144:
+                    Pop(stack);
+                    stack.Add(Value.FromInt(Streams.HostStart(), IrType.I64));
+                    return true;
                 case 146:
                     Pop(stack);
-                    stack.Add(Value.FromInt(0, IrType.I64));
+                    stack.Add(Value.FromInt(Streams.HostEnd(), IrType.I64));
                     return true;
                 case 145:
                 {
                     long milliseconds = PopLong(stack);
-                    stack.Add(Value.FromInt(Blocking(() =>
-                    {
-                        Thread.Sleep(milliseconds < 0 ? Timeout.Infinite : (int)Math.Min(milliseconds, int.MaxValue));
-                        return 0L;
-                    }), IrType.I64));
+                    stack.Add(Value.FromInt(Blocking(() => Streams.HostWait(milliseconds)), IrType.I64));
                     return true;
                 }
                 case 147:
@@ -532,7 +533,8 @@ namespace Larva.Runtime.Vm
                     else
                     {
                         Heap.ReadableBytes(array.Plus(header + (int)offset * stride), count).CopyTo(buffer);
-                        moved = Streams.Write(handle, buffer);
+                        // So does a write to one that does not read.
+                        moved = Streams.IsSocket(handle) ? Blocking(() => Streams.Write(handle, buffer)) : Streams.Write(handle, buffer);
                     }
                     stack.Add(Value.FromInt(moved, IrType.I64));
                     return true;

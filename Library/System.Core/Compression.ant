@@ -206,7 +206,7 @@ into namespace System.IO.Compression
 				i32 symbol = Symbol(lengths);
 				if (symbol < 256)
 				{
-					if (count >= output.Length)
+					if (count >= output.Length || count >= limit)
 						Room(1);
 					output[count] = (u8)symbol;
 					count++;
@@ -862,6 +862,12 @@ into namespace System.IO.Compression
 		Two(i32 at) : i32 => (i32)data[at] | (i32)data[at + 1] << 8;
 		Four(i32 at) : u32 => (u32)data[at] | (u32)data[at + 1] << 8 | (u32)data[at + 2] << 16 | (u32)data[at + 3] << 24;
 
+		static NoLink(str path, str name)
+		{
+			if (File.IsLink(path))
+				throw new InvalidDataError("a link is in the way of a file of the archive: " + name);
+		}
+
 		static Bad(str why) { throw new InvalidDataError("not a zip archive this reads (" + why + ")"); }
 
 		public:
@@ -871,9 +877,10 @@ into namespace System.IO.Compression
 				entries = new List<ZipEntry>();
 				// The end record, 22 bytes and a comment, from the end.
 				i32 end = data.Length - 22;
-				loop (end >= 0 && end >= data.Length - 65557 && Four(end) != 0x06054B50)
+				// The same four bytes may be in the comment: the record is the one whose comment reaches the end.
+				loop (end >= 0 && end >= data.Length - 65557 && !(Four(end) == 0x06054B50 && end + 22 + Two(end + 20) == data.Length))
 					end--;
-				if (end < 0 || Four(end) != 0x06054B50)
+				if (end < 0 || end < data.Length - 65557)
 					Bad("no directory");
 				i32 count = Two(end + 10);
 				u32 at = Four(end + 16);
@@ -962,6 +969,14 @@ into namespace System.IO.Compression
 				loop (ZipEntry entry in entries)
 				{
 					str path = Path.Combine(folder, entry.Name);
+					// A link that was there already could lead out of the folder too.
+					i32 slash = entry.Name.IndexOf("/");
+					loop (slash >= 0)
+					{
+						NoLink(Path.Combine(folder, entry.Name.Substring(0, slash)), entry.Name);
+						slash = entry.Name.IndexOf("/", slash + 1);
+					}
+					NoLink(path, entry.Name);
 					if (entry.IsFolder)
 					{
 						Directory.CreateDirectory(path);

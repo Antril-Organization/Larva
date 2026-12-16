@@ -3,7 +3,8 @@
 // runs in, changes to its environment, a pipe to its standard input, its standard error apart or with its output, a time
 // limit, and a memory limit with everything it starts ended along with it.
 // The command line is the program and one argument string, quoted as that program expects (Windows passes it as is;
-// elsewhere `/bin/sh -c` splits it); ProcessStartInfo.Quote writes one argument so it is read back whole.
+// elsewhere `/bin/sh -c` splits it); ProcessStartInfo.Quote writes one argument so it is read back whole, for the system
+// the program runs on.
 
 import System.IO;
 import System.Text;
@@ -73,10 +74,30 @@ into namespace System.Diagnostics
 				Environment = new Dictionary<str, str>();
 			}
 
-			/// One argument written so the program reads it back whole: as it is when it has no space, tab or quote;
-			/// otherwise in double quotes, with the backslashes before a quote doubled (how Windows programs read them).
+			/// Whether a shell reads this character as itself, with no quotes.
+			static Plain(u8 c) : bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+				|| c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=' || c == ',' || c == '+' || c == '@' || c == '%' || c >= 128;
+
+			/// An argument as a POSIX shell reads it back whole: in single quotes, where nothing is special, unless every
+			/// character is plain.
+			static ShellQuote(str argument) : str
+			{
+				bool plain = argument.Length > 0;
+				loop (u8 c in argument.Units())
+				{
+					if (!Plain(c))
+						plain = false;
+				}
+				return plain ? argument : "'" + argument.Replace("'", "'\\''") + "'";
+			}
+
+			/// One argument written so the program reads it back whole. On Windows: as it is when it has no space, tab or
+			/// quote; otherwise in double quotes, with the backslashes before a quote doubled (how Windows programs read
+			/// them). Elsewhere: quoted for the shell that splits the command line.
 			static Quote(str argument) : str
 			{
+				if (OperatingSystem.IsPosix())
+					return ShellQuote(argument);
 				if (argument.Length > 0 && argument.IndexOf(" ") < 0 && argument.IndexOf("\t") < 0 && argument.IndexOf("\"") < 0)
 					return argument;
 				StringBuilder quoted = new StringBuilder();
@@ -123,12 +144,67 @@ into namespace System.Diagnostics
 			}
 	}
 
-	/// A value two threads share.
-	internal final class Cell<T>
+	/// What a pipe gives, read on a thread of its own: neither of a program's pipes fills up and stops it, and what came is
+	/// there even when the end never does.
+	internal final class Capture
 	{
+		HandleStream source;
+		MemoryStream all;
+		Mutex guard;
+		Thread reading;
+
+		Read()
+		{
+			u8[] buffer = new u8[8192];
+			try
+			{
+				loop (true)
+				{
+					i32 n = source.Read(buffer, 0, buffer.Length);
+					if (n <= 0)
+						return;
+					guard.Lock();
+					all.Write(buffer, 0, n);
+					guard.Unlock();
+				}
+			}
+			catch (IOError e)
+			{
+				// Closed while it waited: the program ran out of time.
+			}
+		}
+
 		public:
-			T Value;
-			new(T value) { Value = value; }
+			new(HandleStream source)
+			{
+				this.source = source;
+				all = new MemoryStream();
+				guard = new Mutex();
+				reading = new Thread(() => Read());
+				reading.Start();
+			}
+
+			/// Waits until the pipe ends, at most `milliseconds` (below 0: as long as it takes): whether it did.
+			Ended(i64 milliseconds) : bool
+			{
+				if (milliseconds < 0)
+				{
+					reading.Join();
+					return true;
+				}
+				return reading.Join((i32)milliseconds);
+			}
+
+			str Text
+			{
+				get
+				{
+					guard.Lock();
+					u8[] bytes = all.ToArray();
+					guard.Unlock();
+					return Encoding.UTF8.GetString(bytes);
+				}
+			}
 	}
 
 	/// A program started by this one.
@@ -205,7 +281,11 @@ into namespace System.Diagnostics
 					changes.Append(name + "=" + value + "\n");
 				}
 				i64 flags = (info.RedirectStandardInput ? 1 : 0) | (info.RedirectStandardError ? 2 : 0) | (info.MergeStandardError ? 4 : 0) | (info.KillTree ? 8 : 0);
-				i64 handle = SpawnNative(Unicode.ToUtf16(info.FileName), Unicode.ToUtf16(info.Arguments), Unicode.ToUtf16(info.WorkingDirectory),
+				if (info.FileName.Length == 0)
+					throw new ArgumentError("a program to start needs a name (FileName)");
+				// The shell reads the program's name too: a space in it would start another program.
+				str program = OperatingSystem.IsPosix() ? ProcessStartInfo.Quote(info.FileName) : info.FileName;
+				i64 handle = SpawnNative(Unicode.ToUtf16(program), Unicode.ToUtf16(info.Arguments), Unicode.ToUtf16(info.WorkingDirectory),
 					Unicode.ToUtf16(changes.ToString()), flags, info.MemoryLimit);
 				if (handle < 0)
 					throw new IOError("cannot start " + info.FileName);
@@ -220,71 +300,73 @@ into namespace System.Diagnostics
 				return new ProcessResult(process.WaitForExit(), output);
 			}
 
-			/// Runs a program as `info` says, its output and its error read as they come (the error on another thread, so
-			/// neither pipe fills up and stops it), for at most `timeoutMilliseconds` (0: as long as it takes). A program past
-			/// its time is killed (with what it started, when KillTree) and its result says TimedOut. Its standard input, when
-			/// redirected, is closed at once (`input`, when not null, is written to it first).
+			/// Runs a program as `info` says, its input written and its output and its error read at the same time (so no pipe
+			/// fills up and stops it), for at most `timeoutMilliseconds` (0: as long as it takes). A program past its time is
+			/// killed (with what it started, when KillTree) and its result says TimedOut, with what it had written; so is one
+			/// that ended but left another program holding its output. Its standard input, when redirected, is closed at once
+			/// (`input`, when not null, is written to it first).
 			static Run(ProcessStartInfo info, i32 timeoutMilliseconds, str? input) : ProcessResult
 			{
 				if (input != null)
 					info.RedirectStandardInput = true;
 				Process process = Start(info);
+				i64 since = Environment.TickCount64;
+				Capture output = new Capture(process.output);
+				Capture? error = process.error is HandleStream stderr ? new Capture(stderr) : null;
+				Thread? writer = null;
 				if (process.input is HandleStream stdin)
 				{
-					if (input is str text)
+					Thread writing = new Thread(() =>
 					{
-						u8[] bytes = text.Units();
 						try
 						{
-							stdin.Write(bytes, 0, bytes.Length);
+							if (input is str text)
+							{
+								u8[] bytes = text.Units();
+								stdin.Write(bytes, 0, bytes.Length);
+							}
+							stdin.Close();
 						}
 						catch (IOError e)
 						{
 							// It did not read all of it (it ended, or closed its input): what it wrote still counts.
 						}
-					}
-					stdin.Close();
+					});
+					writing.Start();
+					writer = writing;
 				}
-				Cell<str> errorText = new Cell<str>("");
-				Thread? errorReader = null;
-				if (process.error is HandleStream stderr)
-				{
-					Thread reading = new Thread(() => { errorText.Value = ReadAllOf(stderr); });
-					reading.Start();
-					errorReader = reading;
-				}
-				Cell<bool> late = new Cell<bool>(false);
-				Cell<bool> done = new Cell<bool>(false);
-				Thread? watch = null;
+				bool late = false;
 				if (timeoutMilliseconds > 0)
 				{
-					Thread watching = new Thread(() =>
+					bool ended = process.PollExit(timeoutMilliseconds) && output.Ended(Left(since, timeoutMilliseconds))
+						&& (!(error is Capture e) || e.Ended(Left(since, timeoutMilliseconds)));
+					if (!ended)
 					{
-						i32 waited = 0;
-						loop (!done.Value && waited < timeoutMilliseconds)
-						{
-							i32 step = timeoutMilliseconds - waited < 50 ? timeoutMilliseconds - waited : 50;
-							if (process.PollExit(step))
-								return;
-							waited += step;
-						}
-						if (!done.Value)
-						{
-							late.Value = true;
-							process.Kill();
-						}
-					});
-					watching.Start();
-					watch = watching;
+						late = true;
+						process.Kill();
+						// What it wrote before that is still in its pipes.
+						output.Ended(1000);
+						if (error is Capture e2)
+							e2.Ended(1000);
+					}
 				}
-				str output = ReadAllOf(process.output);
-				if (errorReader is Thread reader)
-					reader.Join();
-				i32 code = process.WaitForExit();
-				done.Value = true;
-				if (watch is Thread watcher)
-					watcher.Join();
-				return new ProcessResult(code, output, errorText.Value, late.Value);
+				else
+				{
+					output.Ended(-1);
+					if (error is Capture e3)
+						e3.Ended(-1);
+				}
+				i32 code = process.WaitForExit(); // and its pipes closed: no thread waits for them any more
+				if (writer is Thread w)
+					w.Join(1000);
+				return new ProcessResult(code, output.Text, error is Capture e4 ? e4.Text : "", late);
+			}
+
+			/// What is left of `limit` milliseconds since `since`, 0 when nothing is.
+			internal static Left(i64 since, i32 limit) : i64
+			{
+				i64 left = since + limit - Environment.TickCount64;
+				return left > 0 ? left : 0;
 			}
 
 			static Run(ProcessStartInfo info, i32 timeoutMilliseconds) : ProcessResult => Run(info, timeoutMilliseconds, null);

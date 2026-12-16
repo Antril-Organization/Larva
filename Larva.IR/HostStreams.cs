@@ -42,6 +42,9 @@ namespace Larva.IR
         /// <summary>A started program's other pipes (their handles, -1 when it has none) and whether closing it kills its tree.</summary>
         private readonly Dictionary<long, (long Input, long Error, bool Tree)> processPipes = [];
 
+        /// <summary>The jobs that hold programs with a memory limit or killed with their tree (Windows), by handle.</summary>
+        private readonly Dictionary<long, HostJob> jobs = [];
+
         /// <summary>The handles of programs' pipes other than their standard output (reads and writes wait on the program).</summary>
         private readonly HashSet<long> pipes = [];
 
@@ -56,20 +59,17 @@ namespace Larva.IR
         /// Starts a program (see <c>proc.spawn</c>): in <paramref name="directory"/> ("" this one's), with
         /// <paramref name="environment"/> changed by lines <c>NAME=value</c> (<c>NAME=</c> removes it); flags 1 a pipe to its
         /// standard input, 2 one from its standard error, 4 its standard error into its standard output, 8 its whole tree is
-        /// killed when it is closed. A memory limit is not applied here (the native runtime applies it). Its handle, or -1.
+        /// killed when it is closed. <paramref name="memory"/> (&gt; 0): the most it may commit, in bytes (Windows; elsewhere
+        /// the shell that runs it is given the limit). Its handle, or -1.
         /// </summary>
         public long Spawn(string command, string arguments, string directory, string environment, long flags, long memory)
         {
             try
             {
                 bool input = (flags & 1) != 0, merge = (flags & 4) != 0, error = (flags & 2) != 0 && !merge;
-                var info = new System.Diagnostics.ProcessStartInfo(command, arguments)
-                {
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = error || merge,
-                    RedirectStandardInput = input,
-                };
+                var info = CommandLine(command, arguments, memory);
+                info.RedirectStandardError = error || merge;
+                info.RedirectStandardInput = input;
                 if (directory.Length > 0)
                     info.WorkingDirectory = directory;
                 foreach (string line in environment.Split('\n'))
@@ -86,6 +86,18 @@ namespace Larva.IR
                 var process = System.Diagnostics.Process.Start(info);
                 if (process is null)
                     return -1;
+                HostJob? job = null;
+                if (OperatingSystem.IsWindows() && ((flags & 8) != 0 || memory > 0))
+                {
+                    job = HostJob.Holding(process, memory);
+                    if (job is null && !process.HasExited)
+                    {
+                        // It cannot be held to what was asked: it does not run without it.
+                        process.Kill(entireProcessTree: true);
+                        process.Dispose();
+                        return -1;
+                    }
+                }
                 Stream output = process.StandardOutput.BaseStream;
                 if (merge)
                 {
@@ -136,6 +148,8 @@ namespace Larva.IR
                         pipes.Add(errorHandle);
                     }
                     processPipes[handle] = (inputHandle, errorHandle, (flags & 8) != 0);
+                    if (job is not null)
+                        jobs[handle] = job;
                     return handle;
                 }
             }
@@ -143,6 +157,21 @@ namespace Larva.IR
             {
                 return -1;
             }
+        }
+
+        /// <summary>The command line as the native runtime runs it: as it is on Windows, through <c>/bin/sh -c</c> elsewhere.</summary>
+        private static System.Diagnostics.ProcessStartInfo CommandLine(string command, string arguments, long memory = 0)
+        {
+            var info = OperatingSystem.IsWindows() ? new System.Diagnostics.ProcessStartInfo(command, arguments) : new System.Diagnostics.ProcessStartInfo("/bin/sh");
+            if (!OperatingSystem.IsWindows())
+            {
+                string line = arguments.Length > 0 ? command + " " + arguments : command;
+                info.ArgumentList.Add("-c");
+                info.ArgumentList.Add(memory > 0 ? $"ulimit -v {Math.Max(1, memory / 1024)} || exit 127\n{line}" : line);
+            }
+            info.UseShellExecute = false;
+            info.RedirectStandardOutput = true;
+            return info;
         }
 
         /// <summary>A started program's pipe: 0 its standard input, 1 its output (the handle), 2 its error; -1 when it has none.</summary>
@@ -165,26 +194,38 @@ namespace Larva.IR
                 if (!processes.TryGetValue(handle, out process))
                     return -1;
             }
-            if (milliseconds < 0)
-                process.WaitForExit();
-            else if (!process.WaitForExit((int)Math.Min(milliseconds, int.MaxValue)))
-                return -2;
-            return process.ExitCode;
+            try
+            {
+                if (milliseconds < 0)
+                    process.WaitForExit();
+                else if (!process.WaitForExit((int)Math.Min(milliseconds, int.MaxValue)))
+                    return -2;
+                return process.ExitCode;
+            }
+            catch (InvalidOperationException)
+            {
+                return -1; // closed meanwhile by another thread
+            }
         }
 
         /// <summary>Ends a started program (its tree when it was started so): 0, or -1.</summary>
         public long Kill(long handle)
         {
             System.Diagnostics.Process? process;
+            HostJob? job;
             bool tree;
             lock (sync)
             {
                 if (!processes.TryGetValue(handle, out process))
                     return -1;
                 tree = processPipes.TryGetValue(handle, out var pipesOf) && pipesOf.Tree;
+                jobs.TryGetValue(handle, out job);
             }
             try
             {
+                // The job holds what it started even once it has ended itself.
+                if (job is not null)
+                    return job.Kill() ? 0 : -1;
                 process.Kill(tree);
                 return 0;
             }
@@ -267,7 +308,7 @@ namespace Larva.IR
         {
             try
             {
-                var info = new System.Diagnostics.ProcessStartInfo(command, arguments) { UseShellExecute = false, RedirectStandardOutput = true };
+                var info = CommandLine(command, arguments);
                 var process = System.Diagnostics.Process.Start(info);
                 if (process is null)
                     return -1;
@@ -287,31 +328,9 @@ namespace Larva.IR
         /// <summary>Waits for a started program: its exit code (-1 when it is no program); the handle is closed.</summary>
         public long Wait(long handle)
         {
-            System.Diagnostics.Process? process;
-            Stream? stream;
-            List<Stream> others = [];
-            lock (sync)
-            {
-                if (!processes.Remove(handle, out process))
-                    return -1;
-                files.Remove(handle, out stream);
-                if (processPipes.Remove(handle, out var pipesOf))
-                {
-                    foreach (long pipe in new[] { pipesOf.Input, pipesOf.Error })
-                    {
-                        if (pipe >= 0 && files.Remove(pipe, out var other))
-                            others.Add(other);
-                        pipes.Remove(pipe);
-                    }
-                }
-            }
-            process.WaitForExit();
-            long code = process.ExitCode;
-            stream?.Dispose();
-            foreach (var other in others)
-                other.Dispose();
-            process.Dispose();
-            return code;
+            // Its pipes stay as they are while it runs: another thread may be writing to it or reading it.
+            long code = Poll(handle, -1);
+            return Close(handle) == 0 ? code : -1;
         }
 
         /// <summary>A TCP connection to <paramref name="host"/> at <paramref name="port"/>: its handle, or -1.</summary>
@@ -422,6 +441,7 @@ namespace Larva.IR
                 return 0;
             System.Net.Sockets.TcpListener? listener;
             System.Diagnostics.Process? process;
+            HostJob? job;
             Stream? stream;
             List<Stream> others = [];
             bool tree = false;
@@ -433,6 +453,7 @@ namespace Larva.IR
                     return 0;
                 }
                 processes.Remove(handle, out process);
+                jobs.Remove(handle, out job);
                 pipes.Remove(handle);
                 if (process is not null && processPipes.Remove(handle, out var pipesOf))
                 {
@@ -447,7 +468,8 @@ namespace Larva.IR
                 if (!files.Remove(handle, out stream))
                     return -1;
             }
-            if (process is not null && tree)
+            job?.Dispose(); // ends what is left in it
+            if (process is not null && tree && job is null)
             {
                 try
                 {
@@ -591,13 +613,122 @@ namespace Larva.IR
             return -1;
         }
 
+        private readonly ManualResetEventSlim told = new();
+        private List<System.Runtime.InteropServices.PosixSignalRegistration>? signals;
+
+        /// <summary><c>host.start</c>: from here on Ctrl+C and the system's request to end tell the program (<see cref="HostWait"/>) instead of ending it. 0: it is no service.</summary>
+        public long HostStart()
+        {
+            lock (sync)
+            {
+                if (signals is not null)
+                    return 0;
+                void Told(System.Runtime.InteropServices.PosixSignalContext context)
+                {
+                    context.Cancel = true;
+                    told.Set();
+                }
+                signals =
+                [
+                    System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGINT, Told),
+                    System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, Told),
+                ];
+                return 0;
+            }
+        }
+
+        /// <summary><c>host.wait</c>: waits up to <paramref name="milliseconds"/> (&lt; 0: as long as it takes) to be told to end: 1 when it was, else 0.</summary>
+        public long HostWait(long milliseconds) => told.Wait(milliseconds < 0 ? Timeout.Infinite : (int)Math.Min(milliseconds, int.MaxValue)) ? 1 : 0;
+
+        /// <summary><c>host.end</c>: the program has finished what it had to: the signals are the system's again.</summary>
+        public long HostEnd()
+        {
+            List<System.Runtime.InteropServices.PosixSignalRegistration>? taken;
+            lock (sync)
+                (taken, signals) = (signals, null);
+            foreach (var signal in taken ?? [])
+                signal.Dispose();
+            return 0;
+        }
+
         /// <summary>Closes every file still open (when the program ends).</summary>
         public void CloseAll()
         {
+            HostEnd();
+            told.Reset();
+            foreach (var job in jobs.Values)
+                job.Dispose();
+            jobs.Clear();
             foreach (var stream in files.Values)
                 stream.Dispose();
             files.Clear();
             next = 3;
         }
+    }
+
+    /// <summary>A Windows job: a program and everything it starts, with a memory limit, ended together (also when this process ends).</summary>
+    internal sealed class HostJob : IDisposable
+    {
+        private nint handle;
+
+        private HostJob(nint handle) => this.handle = handle;
+
+        /// <summary>A job holding <paramref name="process"/> (what it started before this is not in it), or null.</summary>
+        public static HostJob? Holding(System.Diagnostics.Process process, long memory)
+        {
+            nint job = CreateJobObjectW(0, 0);
+            if (job == 0)
+                return null;
+            var limits = new Limits { Flags = 0x2000 | 0x400 | (memory > 0 ? 0x200u : 0), JobMemory = memory > 0 ? (nuint)memory : 0 }; // kill on close, die on an unhandled exception, the job's memory
+            if (SetInformationJobObject(job, 9, ref limits, (uint)System.Runtime.InteropServices.Marshal.SizeOf<Limits>()) && AssignProcessToJobObject(job, process.Handle))
+                return new HostJob(job);
+            CloseHandle(job);
+            return null;
+        }
+
+        public bool Kill()
+        {
+            lock (this)
+                return handle != 0 && TerminateJobObject(handle, 137);
+        }
+
+        public void Dispose()
+        {
+            lock (this)
+            {
+                if (handle != 0)
+                    CloseHandle(handle);
+                handle = 0;
+            }
+        }
+
+        /// <summary>JOBOBJECT_EXTENDED_LIMIT_INFORMATION.</summary>
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct Limits
+        {
+            public long ProcessTime, JobTime;
+            public uint Flags;
+            public nuint SmallestSet, LargestSet;
+            public uint Processes;
+            public nuint Affinity;
+            public uint Priority, Scheduling;
+            public ulong Reads, Writes, Others, ReadBytes, WriteBytes, OtherBytes;
+            public nuint ProcessMemory, JobMemory, PeakProcess, PeakJob;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern nint CreateJobObjectW(nint security, nint name);
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern bool SetInformationJobObject(nint job, int kind, ref Limits limits, uint size);
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(nint job, nint process);
+
+        [System.Runtime.InteropServices.DllImport("kernel32", SetLastError = true)]
+        private static extern bool TerminateJobObject(nint job, uint code);
+
+        [System.Runtime.InteropServices.DllImport("kernel32")]
+        private static extern bool CloseHandle(nint handle);
     }
 }

@@ -119,6 +119,9 @@ into namespace System.IO
 		extern("file.kind") KindOf(u16[] path) : i64;
 		extern("file.delete") DeleteAt(u16[] path) : i64;
 
+		/// An entry of a folder. Its name is taken as it is: on a system where `c:x` names a file, it is in the folder all the same.
+		static Under(str folder, str name) : str => folder.Length == 0 || Path.IsSeparator(folder[folder.Length - 1]) ? folder + name : folder + "/" + name;
+
 		public:
 			Exists(str path) : bool => KindOf(Unicode.ToUtf16(path)) == 2;
 
@@ -152,7 +155,7 @@ into namespace System.IO
 				List<str> files = new List<str>();
 				loop (str name in GetEntries(path))
 				{
-					str full = Path.Combine(path, name);
+					str full = Under(path, name);
 					if (KindOf(Unicode.ToUtf16(full)) == 1)
 						files.Add(full);
 				}
@@ -165,7 +168,7 @@ into namespace System.IO
 				List<str> folders = new List<str>();
 				loop (str name in GetEntries(path))
 				{
-					str full = Path.Combine(path, name);
+					str full = Under(path, name);
 					if (KindOf(Unicode.ToUtf16(full)) == 2)
 						folders.Add(full);
 				}
@@ -182,7 +185,7 @@ into namespace System.IO
 				{
 					loop (str name in GetEntries(pending[next]))
 					{
-						str full = Path.Combine(pending[next], name);
+						str full = Under(pending[next], name);
 						i64 kind = KindOf(Unicode.ToUtf16(full));
 						if (kind == 1)
 							files.Add(full);
@@ -203,7 +206,7 @@ into namespace System.IO
 				{
 					loop (str name in GetEntries(path))
 					{
-						str full = Path.Combine(path, name);
+						str full = Under(path, name);
 						if (KindOf(Unicode.ToUtf16(full)) == 2 && !File.IsLink(full))
 							Delete(full, true);
 						else if (DeleteAt(Unicode.ToUtf16(full)) != 0)
@@ -224,7 +227,7 @@ into namespace System.IO
 	/// Paths as text: '/' and '\' both separate folders.
 	public static class Path
 	{
-		static IsSeparator(u8 c) : bool => c == '/' || c == '\\';
+		internal static IsSeparator(u8 c) : bool => c == '/' || c == '\\';
 
 		/// Where the file name starts.
 		static NameStart(str path) : i32

@@ -18,7 +18,16 @@ into namespace {{Name}}
 		Antiforgery forms;
 
 		/// Where a form goes back to: an address of this site, whatever the visitor's browser said.
-		static Local(str to) : str => to.StartsWith("/") && !to.StartsWith("//") && to.IndexOf("\\") < 0 ? to : "/";
+		static Local(str to) : str
+		{
+			if (!to.StartsWith("/") || to.StartsWith("//") || to.IndexOf("\\") >= 0)
+				return "/";
+			// A browser drops tabs and line ends: `/<tab>/other.example` would be another site.
+			loop (u8 c in to.Units())
+				if (c <= 32 || c == 127)
+					return "/";
+			return to;
+		}
 
 		Message(WebContext context, str title, str text)
 		{
@@ -171,6 +180,8 @@ into namespace {{Name}}
 				app.Use((context, next) =>
 				{
 					context.Response.Headers.Set("X-Content-Type-Options", "nosniff");
+					// Pages say who is in: the browser keeps none (Files says its own).
+					context.Response.Headers.Set("Cache-Control", "no-store");
 					context.Response.Headers.Set("Referrer-Policy", "strict-origin-when-cross-origin");
 					context.Response.Headers.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
 					accounts.Read(context);

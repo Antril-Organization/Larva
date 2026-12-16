@@ -15,6 +15,11 @@ A web site: `larva build project.queen`, then run the program from this folder a
 **https.** Set `https` (`0.0.0.0:443`), `certificate` and `key` (PEM files). They are read again when they change, so a
 renewal needs no restart. With https on, what comes over http is sent there.
 
+**Mail.** Fill `mail` so accounts are confirmed, and set `address` to the site's public address: the links in the mails
+start with it.
+
+**Keys.** `data/keys` has what signs the sessions: only the site's account should be able to read that folder.
+
 **As a Windows service**, from a console with administrator rights:
 
     sc create {{Name}} binPath= "C:\sites\{{Name}}.exe" start= auto

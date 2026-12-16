@@ -329,8 +329,11 @@ into namespace System.Net
 						break;
 					}
 					written.Append(text.Substring(i, amp - i));
-					i32 semi = text.IndexOf(";", amp);
-					if (semi < 0 || semi - amp > 10)
+					// The longest name has nine letters: a `;` further on is not its.
+					i32 semi = amp + 1;
+					loop (semi < length && semi - amp <= 10 && text[semi] != ';')
+						semi++;
+					if (semi >= length || semi - amp > 10)
 					{
 						written.Append("&");
 						i = amp + 1;

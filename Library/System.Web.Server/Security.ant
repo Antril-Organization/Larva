@@ -37,11 +37,14 @@ into namespace System.Web.Server
 		str folder;
 		str purpose;
 		Mutex guard;
+		/// When the folder was last read (TickCount64).
+		AtomicI64 looked;
 
 		static Seconds() : i64 => DateTime.UtcNow.ToUnixTimeSeconds();
 
-		new(List<ProtectionKey> keys, str folder, str purpose, Mutex guard)
+		new(List<ProtectionKey> keys, str folder, str purpose, Mutex guard, AtomicI64 looked)
 		{
+			this.looked = looked;
 			this.keys = keys;
 			this.folder = folder;
 			this.purpose = purpose;
@@ -70,25 +73,76 @@ into namespace System.Web.Server
 			}
 		}
 
+		Among(u8[] data) : ProtectionKey?
+		{
+			loop (ProtectionKey key in keys)
+			{
+				bool same = true;
+				loop (i32 i = 0..8)
+					same = same && key.Id[i] == data[1 + i];
+				if (same)
+					return key;
+			}
+			return null;
+		}
+
+		/// The key a value was protected with. One not known may be of another program of the same site, which renewed it: the
+		/// folder is read again, at most once a second (anybody can send a key that does not exist).
 		Known(u8[] data) : ProtectionKey?
 		{
 			guard.Lock();
 			try
 			{
-				loop (ProtectionKey key in keys)
+				if (Among(data) is ProtectionKey known)
+					return known;
+				i64 now = Environment.TickCount64;
+				if (folder.Length == 0 || now - looked.Load() < 1000)
+					return null;
+				looked.Store(now);
+				try
 				{
-					bool same = true;
-					loop (i32 i = 0..8)
-						same = same && key.Id[i] == data[1 + i];
-					if (same)
-						return key;
+					loop (ProtectionKey read in ReadKeys(folder))
+					{
+						u8[] id = new u8[9];
+						Array.Copy(read.Id, 0, id, 1, 8);
+						if (Among(id) == null)
+							keys.Add(read);
+					}
 				}
-				return null;
+				catch (Exception e)
+				{
+					// A folder that does not read now is the one there was before.
+					return null;
+				}
+				return Among(data);
 			}
 			finally
 			{
 				guard.Unlock();
 			}
+		}
+
+		/// The keys in the files of the folder.
+		static ReadKeys(str folder) : List<ProtectionKey>
+		{
+			List<ProtectionKey> keys = new List<ProtectionKey>();
+			if (!Directory.Exists(folder))
+				return keys;
+			loop (str path in Directory.GetFiles(folder))
+			{
+				str name = Path.GetFileName(path);
+				if (!name.StartsWith("key-") || !name.EndsWith(".txt"))
+					continue;
+				List<str> lines = File.ReadAllLines(path);
+				if (lines.Count < 2)
+					throw new FormatError("not a key file: " + path);
+				u8[] secret = Convert.FromBase64String(lines[1].Trim());
+				u8[] id = Convert.FromHexString(name.Substring(4, name.Length - 8));
+				if (secret.Length != 32 || id.Length != 8)
+					throw new FormatError("not a key file: " + path);
+				keys.Add(new ProtectionKey(id, secret, Int64.Parse(lines[0].Trim())));
+			}
+			return keys;
 		}
 
 		static Make(str folder) : ProtectionKey
@@ -97,8 +151,10 @@ into namespace System.Web.Server
 			if (folder.Length > 0)
 			{
 				Directory.CreateDirectory(folder);
-				File.WriteAllText(Path.Combine(folder, "key-" + Convert.ToHexStringLower(key.Id) + ".txt"),
-					key.Made.ToString() + "\n" + Convert.ToBase64String(key.Secret) + "\n");
+				// Under another name until it is whole: half a key file would keep the site from starting.
+				str path = Path.Combine(folder, "key-" + Convert.ToHexStringLower(key.Id) + ".txt");
+				File.WriteAllText(path + ".new", key.Made.ToString() + "\n" + Convert.ToBase64String(key.Secret) + "\n");
+				File.Move(path + ".new", path);
 			}
 			return key;
 		}
@@ -111,25 +167,10 @@ into namespace System.Web.Server
 			/// forge what the site protects: only the site's account should.
 			static FromFolder(str folder) : DataProtector
 			{
-				List<ProtectionKey> keys = new List<ProtectionKey>();
-				if (Directory.Exists(folder))
-					loop (str path in Directory.GetFiles(folder))
-					{
-						str name = Path.GetFileName(path);
-						if (!name.StartsWith("key-") || !name.EndsWith(".txt"))
-							continue;
-						List<str> lines = File.ReadAllLines(path);
-						if (lines.Count < 2)
-							throw new FormatError("not a key file: " + path);
-						u8[] secret = Convert.FromBase64String(lines[1].Trim());
-						u8[] id = Convert.FromHexString(name.Substring(4, name.Length - 8));
-						if (secret.Length != 32 || id.Length != 8)
-							throw new FormatError("not a key file: " + path);
-						keys.Add(new ProtectionKey(id, secret, Int64.Parse(lines[0].Trim())));
-					}
+				List<ProtectionKey> keys = ReadKeys(folder);
 				if (keys.Count == 0)
 					keys.Add(Make(folder));
-				return new DataProtector(keys, folder, "", new Mutex());
+				return new DataProtector(keys, folder, "", new Mutex(), new AtomicI64(Environment.TickCount64));
 			}
 
 			/// One key, kept nowhere: what it protects is lost when the program ends (tests).
@@ -137,11 +178,13 @@ into namespace System.Web.Server
 			{
 				List<ProtectionKey> keys = new List<ProtectionKey>();
 				keys.Add(Make(""));
-				return new DataProtector(keys, "", "", new Mutex());
+				return new DataProtector(keys, "", "", new Mutex(), new AtomicI64());
 			}
 
 			/// The same keys for one purpose (`"confirm-email"`).
-			For(str purpose) : DataProtector => new DataProtector(keys, folder, this.purpose + "/" + purpose, guard);
+			For(str purpose) : DataProtector =>
+				// With its length: `a/b` is one purpose, and `a` then `b` another.
+				new DataProtector(keys, folder, this.purpose + "/" + purpose.Length + ":" + purpose, guard, looked);
 
 			/// The value protected, as text that fits in a cookie or an address; good for `seconds` (0: for ever).
 			Protect(str value, i64 seconds) : str
@@ -323,7 +366,10 @@ into namespace System.Web.Server
 			o.Set("id", JsonValue.Of(user.Id));
 			o.Set("name", JsonValue.Of(user.Name));
 			o.Set("stamp", JsonValue.Of(user.Stamp));
-			o.Set("roles", JsonValue.Of(String<u8>.Join(",", user.Roles)));
+			JsonValue roles = JsonValue.NewArray();
+			loop (str role in user.Roles)
+				roles.Add(JsonValue.Of(role));
+			o.Set("roles", roles);
 			o.Set("at", JsonValue.Of(DateTime.UtcNow.ToUnixTimeSeconds().ToString()));
 			o.Set("keep", JsonValue.Of(remember));
 			WebCookie cookie = new WebCookie(CookieName, protector.Protect(o.ToString(), Lifetime));
@@ -374,13 +420,17 @@ into namespace System.Web.Server
 				JsonValue o = JsonValue.Parse(text);
 				WebUser user = new WebUser(Text(o, "id"), Text(o, "name"));
 				user.Stamp = Text(o, "stamp");
-				loop (str role in Text(o, "roles").Split(','))
-					if (role.Length > 0)
-						user.Roles.Add(role);
+				if (o.Get("roles") is JsonValue roles && roles.Kind == JsonKind.Array)
+					loop (i32 i = 0..roles.Count)
+						if (roles.At(i).Kind == JsonKind.String)
+							user.Roles.Add(roles.At(i).AsString);
 				i64 age = DateTime.UtcNow.ToUnixTimeSeconds() - (Int64.TryParse(Text(o, "at")) ?? 0);
-				if (age >= CheckEvery)
+				// A short session is renewed halfway, before it ends under somebody who is using it.
+				if (age >= (CheckEvery < Lifetime / 2 ? CheckEvery : Lifetime / 2))
 				{
-					if (Check(user) is not WebUser now || now.Stamp != user.Stamp)
+					// Kept apart: Check may change the very user it is given.
+					str stamp = user.Stamp;
+					if (Check(user) is not WebUser now || now.Stamp != stamp)
 					{
 						Out(context);
 						return;

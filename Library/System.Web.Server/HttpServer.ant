@@ -37,11 +37,11 @@ into namespace System.Web.Server
 	{
 		func<WebContext> handler;
 		List<TcpListener> listeners;
+		List<func<str> : TlsCertificate?> choosers;
 		List<bool> secure;
 		List<Thread> accepting;
 		Mutex guard;
 		List<WebConnection> connections;
-		func<str> : TlsCertificate? certificates;
 		AtomicBool stopping;
 		AtomicI64 numbers;
 		ManualResetEvent stopped;
@@ -66,7 +66,7 @@ into namespace System.Web.Server
 			}
 		}
 
-		Accept(TcpListener listener, bool tls)
+		Accept(TcpListener listener, bool tls, func<str> : TlsCertificate? choose)
 		{
 			loop (!stopping.Load())
 			{
@@ -98,7 +98,7 @@ into namespace System.Web.Server
 				}
 				try
 				{
-					new Thread(() => Serve(connection, tls)).Start();
+					new Thread(() => Serve(connection, tls, choose)).Start();
 				}
 				catch (Exception e)
 				{
@@ -133,7 +133,7 @@ into namespace System.Web.Server
 			}
 		}
 
-		Serve(WebConnection connection, bool tls)
+		Serve(WebConnection connection, bool tls, func<str> : TlsCertificate? choose)
 		{
 			TcpClient client = connection.Client;
 			Stream stream = client.Stream;
@@ -143,7 +143,7 @@ into namespace System.Web.Server
 				client.SendTimeout = SendTimeout;
 				str address = client.RemoteAddress;
 				if (tls)
-					stream = TlsStream.Server(client.Stream, certificates);
+					stream = TlsStream.Server(client.Stream, choose);
 				HttpReader reader = new HttpReader(stream);
 				loop (!stopping.Load())
 				{
@@ -225,6 +225,7 @@ into namespace System.Web.Server
 				WebRequest made = new WebRequest(parts[0], target, protocol, headers, body, stream, address, tls);
 				continues = protocol == "HTTP/1.1" && headers.Get("Expect", "").ToLower() == "100-continue";
 				made.ExpectsContinue = continues;
+				made.Visitor = connection.Client;
 				request = made;
 				if (length > MaxBody)
 					throw new HttpError(413, "the body is too long");
@@ -306,9 +307,11 @@ into namespace System.Web.Server
 		{
 			u8[] buffer = new u8[16384];
 			i32 read = 0;
+			// Each read has its own limit of time; a visitor who sends a byte now and then has this one for all.
+			i64 until = Environment.TickCount64 + 2000;
 			try
 			{
-				loop (read < 262144)
+				loop (read < 262144 && Environment.TickCount64 < until)
 				{
 					i32 n = request.Body.Read(buffer, 0, buffer.Length);
 					if (n <= 0)
@@ -363,6 +366,7 @@ into namespace System.Web.Server
 			{
 				this.handler = handler;
 				listeners = new List<TcpListener>();
+				choosers = new List<func<str> : TlsCertificate?>();
 				secure = new List<bool>();
 				accepting = new List<Thread>();
 				connections = new List<WebConnection>();
@@ -370,7 +374,6 @@ into namespace System.Web.Server
 				stopping = new AtomicBool();
 				numbers = new AtomicI64();
 				stopped = new ManualResetEvent(false);
-				certificates = name => NoCertificate(name);
 				MaxRequestLine = 8192;
 				MaxHead = 32768;
 				MaxBody = 31457280;
@@ -389,16 +392,17 @@ into namespace System.Web.Server
 				TcpListener listener = new TcpListener(address, port);
 				listeners.Add(listener);
 				secure.Add(false);
+				choosers.Add(name => NoCertificate(name));
 				return listener.Port;
 			}
 
 			/// Listens for https. `choose` gives the certificate for the name a visitor asks for (see CertificateStore), or null.
 			ListenTls(str address, i32 port, func<str> : TlsCertificate? choose) : i32
 			{
-				certificates = choose;
 				TcpListener listener = new TcpListener(address, port);
 				listeners.Add(listener);
 				secure.Add(true);
+				choosers.Add(choose);
 				return listener.Port;
 			}
 
@@ -418,7 +422,8 @@ into namespace System.Web.Server
 				{
 					TcpListener listener = listeners[i];
 					bool tls = secure[i];
-					Thread thread = new Thread(() => Accept(listener, tls));
+					func<str> : TlsCertificate? choose = choosers[i];
+					Thread thread = new Thread(() => Accept(listener, tls, choose));
 					thread.Start();
 					accepting.Add(thread);
 				}

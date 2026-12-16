@@ -36,9 +36,9 @@ into namespace System.Data.Postgres
 			str Database;
 			str User;
 			str Password;
-			/// Whether the connection goes over TLS (the server's certificate is always checked). By default, unless the server is
-			/// this machine.
-			bool Tls;
+			/// Whether the connection goes over TLS (the server's certificate is always checked). Unset (null): unless the server
+			/// is this machine.
+			bool? Tls;
 			/// The server's certificate, when no authority this machine trusts signed it.
 			TlsCertificate? Trusted;
 			/// The longest wait for an answer, in milliseconds (0: no limit).
@@ -54,7 +54,18 @@ into namespace System.Data.Postgres
 				Timeout = 60000;
 			}
 
-			static Local(str host) : bool => host == "localhost" || host == "::1" || host.StartsWith("127.");
+			/// Whether a host is this machine: by its numbers, since a name that starts with `127.` may be any other.
+			static Local(str host) : bool
+			{
+				if (host == "localhost" || host == "::1")
+					return true;
+				if (!host.StartsWith("127."))
+					return false;
+				loop (u8 c in host.Units())
+					if (!Char.IsDigit(c) && c != '.')
+						return false;
+				return true;
+			}
 
 			/// From `postgresql://user:password@host:5432/database?sslmode=disable`, or `Host=…;Port=…;Database=…;Username=…;
 			/// Password=…;SSL Mode=…` (`disable`: without TLS; any other: with it; `sslrootcert=`, `Root Certificate=`: the file of the server's own certificate, see Trusted).
@@ -114,7 +125,8 @@ into namespace System.Data.Postgres
 							throw new FormatError("not a setting of a PostgreSQL connection: " + name);
 					}
 				}
-				o.Tls = tls.Length > 0 ? tls.ToLower() != "disable" : !Local(o.Host);
+				if (tls.Length > 0)
+					o.Tls = tls.ToLower() != "disable";
 				if (o.Database.Length == 0)
 					o.Database = o.User;
 				return o;
@@ -401,7 +413,8 @@ into namespace System.Data.Postgres
 				{
 					client.ReceiveTimeout = options.Timeout;
 					client.SendTimeout = options.Timeout;
-					if (options.Tls)
+					bool tls = options.Tls ?? !PostgresOptions.Local(options.Host);
+					if (tls)
 					{
 						new PostgresMessage().Number(80877103).WriteTo(stream, 0);
 						stream.Flush();
@@ -412,7 +425,7 @@ into namespace System.Data.Postgres
 						stream = TlsStream.Client(client.Stream, options.Host, options.Trusted);
 					}
 					PostgresConnection connection = new PostgresConnection(client, stream);
-					connection.Enter(options, options.Tls || PostgresOptions.Local(options.Host));
+					connection.Enter(options, tls || PostgresOptions.Local(options.Host));
 					ready = true;
 					return connection;
 				}
@@ -432,9 +445,20 @@ into namespace System.Data.Postgres
 					i32 length = ((i32)head[1] << 24 | (i32)head[2] << 16 | (i32)head[3] << 8 | (i32)head[4]) - 4;
 					if (length < 0 || length > 1073741824)
 						throw new IOError("PostgreSQL: not a message of its protocol");
-					u8[] data = new u8[length];
 					u8 kind = head[0];
-					stream.ReadExactly(data, 0, length);
+					// The room grows with what arrives: a length alone, from who may not be a server, takes no memory.
+					u8[] data = new u8[length < 1048576 ? length : 1048576];
+					i32 had = 0;
+					loop (true)
+					{
+						stream.ReadExactly(data, had, data.Length - had);
+						had = data.Length;
+						if (had == length)
+							break;
+						u8[] larger = new u8[length - had < had ? length : had * 2];
+						Array.Copy(data, 0, larger, 0, had);
+						data = larger;
+					}
 					PostgresReply reply = new PostgresReply(kind, data);
 					if (kind == 'N' || kind == 'S' || kind == 'A')
 						continue; // notices, settings that change, notifications
@@ -513,6 +537,17 @@ into namespace System.Data.Postgres
 
 			i64 Changed { get => changed; }
 
+			/// The answer to a COPY … FROM STDIN, whose rows nobody here sends: the server ends it with an error, instead of
+			/// waiting for them for ever.
+			RefuseCopy(bool prepared)
+			{
+				new PostgresMessage().Text("COPY FROM STDIN is not supported here").WriteTo(stream, 'f');
+				// The Sync sent with the statement was taken as part of the rows.
+				if (prepared)
+					new PostgresMessage().WriteTo(stream, 'S');
+				stream.Flush();
+			}
+
 			override Execute(str sql) : i64
 			{
 				changed = 0;
@@ -520,6 +555,8 @@ into namespace System.Data.Postgres
 				{
 					if (reply.Kind == 'C')
 						Count(reply.Text());
+					else if (reply.Kind == 'G')
+						RefuseCopy(false);
 				});
 				return changed;
 			}
@@ -567,6 +604,7 @@ into namespace System.Data.Postgres
 		List<i32> types;
 		List<str?[]> rows;
 		i32 row; // -1: not run
+		i64 changed;
 		i32 count;
 
 		static NameUnit(u8 c) : bool => Char.IsAsciiLetter(c) || Char.IsDigit(c) || c == '_';
@@ -586,7 +624,6 @@ into namespace System.Data.Postgres
 		{
 			StringBuilder result = new StringBuilder();
 			i32 i = 0;
-			i32 next = 0;
 			loop (i < sql.Length)
 			{
 				u8 c = sql[i];
@@ -678,10 +715,9 @@ into namespace System.Data.Postgres
 					i32 digits = i;
 					loop (i < sql.Length && Char.IsDigit(sql[i]))
 						i++;
-					i32 position = i > digits ? Int32.Parse(sql.Substring(digits, i - digits)) : next + 1;
+					i32 position = i > digits ? Int32.Parse(sql.Substring(digits, i - digits)) : names.Count + 1; // after every one so far, named or not
 					if (position < 1 || position > 65535)
 						throw new ArgumentError("a parameter's number is from 1 to 65535");
-					next = position;
 					loop (names.Count < position)
 						names.Add("");
 					result.Append("$").Append((i64)position);
@@ -749,8 +785,11 @@ into namespace System.Data.Postgres
 				}
 				else if (reply.Kind == 'C')
 					connection.Count(reply.Text());
+				else if (reply.Kind == 'G')
+					connection.RefuseCopy(true);
 			});
 			count = rows.Count;
+			changed = connection.Changed;
 		}
 
 		Value(i32 column) : str?
@@ -761,6 +800,34 @@ into namespace System.Data.Postgres
 			if (column < 0 || column >= columns.Count)
 				throw new ArgumentOutOfRangeError("the row has no column " + column);
 			return rows[row][column];
+		}
+
+		/// Bytes as a server with `bytea_output = escape` writes them: `\\` a backslash, `\ooo` a byte in octal, the rest itself.
+		static Unescaped(str text) : u8[]
+		{
+			u8[] bytes = new u8[text.Length];
+			i32 n = 0;
+			i32 i = 0;
+			loop (i < text.Length)
+			{
+				u8 c = text[i];
+				if (c != '\\')
+					i++;
+				else if (i + 1 < text.Length && text[i + 1] == '\\')
+					i += 2;
+				else if (i + 3 < text.Length)
+				{
+					c = (u8)((text[i + 1] - '0') << 6 | (text[i + 2] - '0') << 3 | (text[i + 3] - '0'));
+					i += 4;
+				}
+				else
+					throw new FormatError("not bytes as PostgreSQL writes them");
+				bytes[n] = c;
+				n++;
+			}
+			u8[] whole = new u8[n];
+			Array.Copy(bytes, 0, whole, 0, n);
+			return whole;
 		}
 
 		static HexDigit(u8 c) : i32 => c <= '9' ? c - '0' : (c | 32) - 'a' + 10;
@@ -847,11 +914,13 @@ into namespace System.Data.Postgres
 				count = 0;
 			}
 
+			/// After a Step, what is left of that same run: the statement is not run again.
 			override Run() : i64
 			{
-				Execute();
+				if (row < 0)
+					Execute();
 				Reset();
-				return connection.Changed;
+				return changed;
 			}
 
 			override ColumnCount() : i32 => columns.Count;
@@ -907,8 +976,10 @@ into namespace System.Data.Postgres
 			{
 				if (Value(column) is not str text)
 					return new u8[0];
-				if (types[column] != 17 || !text.StartsWith("\\x"))
+				if (types[column] != 17)
 					return text.Units();
+				if (!text.StartsWith("\\x"))
+					return Unescaped(text);
 				u8[] bytes = new u8[(text.Length - 2) / 2];
 				loop (i32 i = 0..bytes.Length)
 					bytes[i] = (u8)(HexDigit(text[2 + i * 2]) << 4 | HexDigit(text[3 + i * 2]));

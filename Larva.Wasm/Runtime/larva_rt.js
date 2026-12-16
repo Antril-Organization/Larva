@@ -822,18 +822,18 @@ export async function run(options = {}) {
             },
             larva_file_delete: at => attempt(() => {
                 const name = text(N(at));
-                if (files.statSync(name).isDirectory()) files.rmdirSync(name); else files.unlinkSync(name);
+                if (files.lstatSync(name).isDirectory()) files.rmdirSync(name); else files.unlinkSync(name);
             }),
             larva_file_more: (what, at, other) => {
                 const path = text(N(at)), to = text(N(other));
                 const said = value => { environmentValue = value; return BigInt(value.length); };
                 try {
-                    switch (N(what)) {
-                        case 1: case 3:
-                            if (files.existsSync(to)) return -1n;
-                        case 2: case 4:
-                            if (N(what) < 3) files.renameSync(path, to); else files.copyFileSync(path, to);
-                            return 0n;
+                    switch (Number(what)) {
+                        case 1:
+                            if (files.lstatSync(to, { throwIfNoEntry: false })) return -1n;
+                        case 2: files.renameSync(path, to); return 0n;
+                        case 3: files.copyFileSync(path, to, files.constants.COPYFILE_EXCL); return 0n;
+                        case 4: files.copyFileSync(path, to); return 0n;
                         case 5: return files.lstatSync(path).isSymbolicLink() ? 1n : 0n;
                         case 6: { const s = files.statSync(path); return s.isFile() ? BigInt(s.size) : -1n; }
                         case 7: process.chdir(path); return 0n;
