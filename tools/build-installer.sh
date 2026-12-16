@@ -7,7 +7,7 @@
 #   tools/build-installer.sh
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-version=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' "$root/Larva.Cli/Larva.Cli.csproj" | head -n 1)
+version=$(tr -d '[:space:]' < "$root/VERSION")
 out="$root/artifacts/installer"
 
 # 1. larva, native, with its language packs.

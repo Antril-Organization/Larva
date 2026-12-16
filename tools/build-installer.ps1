@@ -10,7 +10,7 @@ param([switch]$Offline, [string[]]$Languages)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = ([xml](Get-Content "$root/Larva.Cli/Larva.Cli.csproj")).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+$version = (Get-Content "$root/VERSION" -Raw).Trim()
 $out = "$root/artifacts/installer"
 $stage = "$out/stage"
 

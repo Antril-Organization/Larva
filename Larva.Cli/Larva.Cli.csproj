@@ -8,7 +8,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>larva</AssemblyName>
     <!-- The Larva toolchain version (larva version, the installer, the editor). -->
-    <Version>0.8.0</Version>
     <!-- JIT code raises SEH exceptions whose continuations are not CET-registered (see JitMemory). -->
     <CETCompat>false</CETCompat>
   </PropertyGroup>
