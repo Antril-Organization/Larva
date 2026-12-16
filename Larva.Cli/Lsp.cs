@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 /// Larva. larva keeps the protocol, the documents, the `.queen` projects (and binding profiles, whose features it answers
 /// itself) and the decompiled files; each source file's features come from its language's pack (<c>lsp.*</c> requests):
 /// errors as you type, completion, hover, go to definition (into decompiled library types when their source is not at
-/// hand), references and rename (in the documents open), formatting, signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
+/// hand), references and rename (in the documents open), formatting, highlights, folding, inlay hints, semantic tokens (whole or as a delta), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
 /// (no reflection: the published <c>larva</c> is native code).
 /// </summary>
 internal sealed class LspServer
@@ -19,6 +19,10 @@ internal sealed class LspServer
     /// <summary>The semantic token legend (every language's, one after the other) and where each language's starts.</summary>
     private readonly List<string> tokenTypes = [];
     private readonly Dictionary<LanguagePack, int> tokenOffset = [];
+
+    /// <summary>The semantic tokens last sent for each document, under their result id, for the next delta.</summary>
+    private readonly Dictionary<string, (string Id, int[] Data)> sentTokens = new(StringComparer.Ordinal);
+    private int nextTokensId;
     private string? coreFolder;
     private bool shutdown;
 
@@ -338,6 +342,7 @@ internal sealed class LspServer
                 string uri = parameters!["textDocument"]!["uri"]!.GetValue<string>();
                 documents.Remove(uri);
                 due.Remove(uri);
+                sentTokens.Remove(uri);
                 if (analyzed.Remove(uri, out var pack))
                     Ask(pack, "lsp.close", new JsonObject { ["uri"] = uri });
                 Notify("textDocument/publishDiagnostics", new JsonObject { ["uri"] = uri, ["diagnostics"] = new JsonArray() });
@@ -389,7 +394,19 @@ internal sealed class LspServer
                 Reply(id!, DecompiledTokens(parameters!) ?? new JsonObject { ["data"] = new JsonArray() });
                 return true;
             case "textDocument/semanticTokens/full":
-                Reply(id!, Tokens(parameters!) ?? new JsonObject { ["data"] = new JsonArray() });
+                Reply(id!, Remembered(parameters!, Tokens(parameters!) as JsonObject ?? new JsonObject { ["data"] = new JsonArray() }));
+                return true;
+            case "textDocument/semanticTokens/full/delta" when !IsDecompiled(parameters!):
+                Reply(id!, TokensDelta(parameters!));
+                return true;
+            case "textDocument/documentHighlight":
+                Reply(id!, Highlights(At(parameters!, "lsp.references"), parameters!["textDocument"]!["uri"]!.GetValue<string>()));
+                return true;
+            case "textDocument/foldingRange":
+                Reply(id!, Of(parameters!, "lsp.folding") as JsonArray ?? new JsonArray());
+                return true;
+            case "textDocument/inlayHint":
+                Reply(id!, InlayHints(Of(parameters!, "lsp.hints") as JsonArray, parameters!["range"]));
                 return true;
             case "workspace/symbol":
                 Reply(id!, WorkspaceSymbols(parameters?["query"]?.GetValue<string>() ?? ""));
@@ -491,6 +508,9 @@ internal sealed class LspServer
                 ["definitionProvider"] = true,
                 ["referencesProvider"] = true,
                 ["documentFormattingProvider"] = true,
+                ["documentHighlightProvider"] = true,
+                ["foldingRangeProvider"] = true,
+                ["inlayHintProvider"] = true,
                 ["renameProvider"] = new JsonObject { ["prepareProvider"] = true },
                 ["signatureHelpProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray("(", ",") },
                 ["documentSymbolProvider"] = true,
@@ -502,7 +522,7 @@ internal sealed class LspServer
                         ["tokenTypes"] = new JsonArray([.. tokenTypes.Select(t => (JsonNode)t)]),
                         ["tokenModifiers"] = new JsonArray("declaration", "static", "readonly", "defaultLibrary"),
                     },
-                    ["full"] = true,
+                    ["full"] = new JsonObject { ["delta"] = true },
                 },
             },
             ["serverInfo"] = new JsonObject { ["name"] = "larva", ["version"] = LarvaVersion.Current },
@@ -1499,6 +1519,80 @@ internal sealed class LspServer
             result.Add(new JsonObject { ["uri"] = uri, ["range"] = Range(line, character, line, character + length) });
         }
         return result;
+    }
+
+    /// <summary><c>textDocument/documentHighlight</c>: the places of the name under the cursor in this document.</summary>
+    private static JsonArray Highlights(JsonNode? found, string uri)
+    {
+        var result = new JsonArray();
+        foreach (var (at, line, character, length) in Places(found))
+            if (at == uri)
+                result.Add(new JsonObject { ["range"] = Range(line, character, line, character + length), ["kind"] = 1 });
+        return result;
+    }
+
+    /// <summary><c>textDocument/inlayHint</c>: the language's hints in the range the editor shows.</summary>
+    private static JsonArray InlayHints(JsonArray? hints, JsonNode? range)
+    {
+        var result = new JsonArray();
+        int from = range?["start"]?["line"]?.GetValue<int>() ?? 0, to = range?["end"]?["line"]?.GetValue<int>() ?? int.MaxValue;
+        foreach (var hint in hints ?? [])
+        {
+            if (hint is not JsonObject h || h["line"]?.GetValue<int>() is not int line || line < from || line > to)
+                continue;
+            var entry = new JsonObject
+            {
+                ["position"] = new JsonObject { ["line"] = line, ["character"] = h["character"]?.GetValue<int>() ?? 0 },
+                ["label"] = h["label"]?.DeepClone(),
+            };
+            foreach (string key in new[] { "kind", "paddingLeft", "paddingRight", "tooltip" })
+                if (h[key] is { } value)
+                    entry[key] = value.DeepClone();
+            result.Add(entry);
+        }
+        return result;
+    }
+
+    /// <summary>Semantic tokens with a result id, kept to answer the next delta from.</summary>
+    private JsonObject Remembered(JsonObject parameters, JsonObject tokens)
+    {
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        int[] data = [.. (tokens["data"] as JsonArray ?? []).Select(n => n!.GetValue<int>())];
+        string resultId = (++nextTokensId).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        sentTokens[uri] = (resultId, data);
+        tokens["resultId"] = resultId;
+        return tokens;
+    }
+
+    /// <summary>
+    /// <c>textDocument/semanticTokens/full/delta</c>: what changed since the tokens the editor has, as one edit (what is
+    /// the same at both ends is kept); all the tokens when it has others than the last ones sent.
+    /// </summary>
+    private JsonObject TokensDelta(JsonObject parameters)
+    {
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        var known = sentTokens.GetValueOrDefault(uri);
+        var tokens = Remembered(parameters, Tokens(parameters) as JsonObject ?? new JsonObject { ["data"] = new JsonArray() });
+        if (known.Data is null || parameters["previousResultId"]?.GetValue<string>() != known.Id)
+            return tokens;
+        int[] old = known.Data, now = sentTokens[uri].Data;
+        int start = 0;
+        while (start < old.Length && start < now.Length && old[start] == now[start])
+            start++;
+        int end = 0;
+        while (end < old.Length - start && end < now.Length - start && old[^(end + 1)] == now[^(end + 1)])
+            end++;
+        var edits = new JsonArray();
+        if (start < old.Length - end || start < now.Length - end)
+        {
+            edits.Add(new JsonObject
+            {
+                ["start"] = start,
+                ["deleteCount"] = old.Length - end - start,
+                ["data"] = new JsonArray([.. now[start..(now.Length - end)].Select(n => (JsonNode)n)]),
+            });
+        }
+        return new JsonObject { ["resultId"] = tokens["resultId"]!.GetValue<string>(), ["edits"] = edits };
     }
 
     /// <summary>
