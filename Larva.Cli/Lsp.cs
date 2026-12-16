@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 /// Larva. larva keeps the protocol, the documents, the `.queen` projects (and binding profiles, whose features it answers
 /// itself) and the decompiled files; each source file's features come from its language's pack (<c>lsp.*</c> requests):
 /// errors as you type, completion, hover, go to definition (into decompiled library types when their source is not at
-/// hand), references and rename (in the documents open), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
+/// hand), references and rename (in the documents open), formatting, signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
 /// (no reflection: the published <c>larva</c> is native code).
 /// </summary>
 internal sealed class LspServer
@@ -367,6 +367,9 @@ internal sealed class LspServer
             case "textDocument/definition":
                 Reply(id!, Definition(At(parameters!, "lsp.definition")));
                 return true;
+            case "textDocument/formatting":
+                Reply(id!, Formatting(parameters!["textDocument"]!["uri"]!.GetValue<string>()));
+                return true;
             case "textDocument/references":
                 Reply(id!, References(At(parameters!, "lsp.references"), parameters!["context"]?["includeDeclaration"]?.GetValue<bool>() ?? true, parameters!));
                 return true;
@@ -487,6 +490,7 @@ internal sealed class LspServer
                 ["hoverProvider"] = true,
                 ["definitionProvider"] = true,
                 ["referencesProvider"] = true,
+                ["documentFormattingProvider"] = true,
                 ["renameProvider"] = new JsonObject { ["prepareProvider"] = true },
                 ["signatureHelpProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray("(", ",") },
                 ["documentSymbolProvider"] = true,
@@ -1455,6 +1459,22 @@ internal sealed class LspServer
         if (decompiled["tokens"] is not null)
             decompiledNames[Path.GetFullPath(file)] = decompiled.DeepClone();
         return file;
+    }
+
+    /// <summary>
+    /// <c>textDocument/formatting</c>: the document in its language's one style (its pack's <c>format</c>), as one edit of
+    /// the whole text; none when it is already so, or its language does not format.
+    /// </summary>
+    private JsonNode Formatting(string uri)
+    {
+        var edits = new JsonArray();
+        if (!documents.TryGetValue(uri, out var text) || PackOf(uri) is not { } pack
+            || Ask(pack, "format", new JsonObject { ["text"] = text })?["text"]?.GetValue<string>() is not { } formatted || formatted == text)
+            return edits;
+        int lines = text.Count(c => c == '\n');
+        int last = text.Length - (text.LastIndexOf('\n') + 1);
+        edits.Add(new JsonObject { ["range"] = Range(0, 0, lines, last), ["newText"] = formatted });
+        return edits;
     }
 
     /// <summary>The places a language found for a name, as the editor's locations (each place's whole name).</summary>

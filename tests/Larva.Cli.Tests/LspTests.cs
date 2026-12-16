@@ -105,7 +105,7 @@ public sealed class LspTests
     /// <summary>
     /// References and rename over two open files of a project: every place a function is named (its declaration with the
     /// editor's `includeDeclaration`, without it when not), renamed in both files at once; a library's name is not
-    /// renamed, and a new name that is not a name is refused.
+    /// renamed, and a new name that is not a name is refused. Then formatting, in the editor and with `larva fmt`.
     /// </summary>
     [Fact]
     public void References_and_rename_cover_the_open_files()
@@ -162,8 +162,20 @@ public sealed class LspTests
         // A library's member is not renamed, and a new name must be a name: both are refused (with no result).
         Assert.Null(server.Request("textDocument/prepareRename", At(6, 18)));
         Assert.Null(server.Request("textDocument/rename", At(6, 28, new JsonObject { ["newName"] = "2x" })));
+
+        // Formatting: the document in Antril's one style (tabs), as one edit of the whole text.
+        var edits = server.Request("textDocument/formatting", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = Uri(tools) }, ["options"] = new JsonObject { ["tabSize"] = 4, ["insertSpaces"] = true } }) as JsonArray;
+        Assert.True(edits is { Count: 1 } && edits[0]!["newText"]!.GetValue<string>() == toolsText.Replace("    ", "\t") && edits[0]!["range"]!["end"]!["line"]!.GetValue<int>() == 4, edits?.ToJsonString());
         server.Request("shutdown", null);
         server.Notify("exit", null);
+
+        // larva fmt: --check names what is not formatted (exit 1); without it the files are written, then nothing is left.
+        var (code, said) = world.Larva.Run("fmt", "--check", app);
+        Assert.True(code == 1 && said.Contains("Tools.ant") && said.Contains("Program.ant") && File.ReadAllText(tools) == toolsText, said);
+        Assert.Contains("2 files written", world.Larva.Ok("fmt", app));
+        Assert.Equal(toolsText.Replace("    ", "\t"), File.ReadAllText(tools));
+        (code, said) = world.Larva.Run("fmt", "--check", app);
+        Assert.True(code == 0 && said.Contains("2 files formatted"), said);
     }
 
     /// <summary>
