@@ -144,6 +144,38 @@ public sealed class TypeCheckerTests
         ], Errors(module));
     }
 
+    /// <summary>
+    /// A type argument that is a type parameter the function does not have (what `x is str` made of an open `String<T>`):
+    /// the error says so; the constraint check never asks for that parameter's constraint (it threw "T0 is not in scope").
+    /// </summary>
+    [Fact]
+    public void A_type_argument_out_of_scope_is_an_error_not_an_exception()
+    {
+        var module = new IrModule(
+        [
+            new StructDef("Number", IrType.Param(0)) { Generics = [new GenericParam("N", TypeConstraint.Numeric)] },
+        ],
+        [
+            Fn(f =>
+            {
+                f.Local(IrType.Struct(0, IrType.Param(0)));
+                f.Return();
+            }),
+        ]);
+        Assert.Equal(["UnknownGenericParameter in f: generic parameter T0 is not in scope"], Errors(module));
+    }
+
+    /// <summary>What a failure inside a phase says: the exception that started it, through the parallel loop's wrapper.</summary>
+    [Fact]
+    public void An_internal_error_says_the_exception_inside_the_parallel_wrapper()
+    {
+        var wrapped = new AggregateException(new InvalidOperationException("T0 is not in scope."));
+        string said = InternalError.Describe(wrapped);
+        Assert.Contains("InvalidOperationException: T0 is not in scope.", said, StringComparison.Ordinal);
+        Assert.Contains("bug in Larva", said, StringComparison.Ordinal);
+        Assert.DoesNotContain("One or more errors", said, StringComparison.Ordinal);
+    }
+
     // ── Exception handlers ─────────────────────────────────────────
 
     [Fact]
