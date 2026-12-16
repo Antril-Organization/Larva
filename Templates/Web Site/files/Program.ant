@@ -100,6 +100,7 @@ into namespace {{Name}}
 			EnterPage page = new EnterPage();
 			page.Token = forms.Token(context);
 			page.IsNew = isNew;
+			page.ByMail = isNew && accounts.HasMail;
 			page.Error = error;
 			bool sent = context.Request.Method == "POST";
 			page.Email = sent ? context.Request.Form.Get("email", "") : "";
@@ -124,11 +125,12 @@ into namespace {{Name}}
 			forms.Require(context);
 			accounts.Limit(context);
 			WebForm form = context.Request.Form;
-			str error = accounts.Join(form.Get("name", ""), form.Get("email", "").Trim(), form.Get("password", ""));
+			str email = form.Get("email", "").Trim();
+			str error = accounts.HasMail ? accounts.Ask(email) : accounts.Join(form.Get("name", ""), email, form.Get("password", ""));
 			if (error.Length > 0)
 				Form(context, true, error);
 			else if (accounts.HasMail)
-				Message(context, "Look at your mail", "We sent you a link to confirm your account.");
+				Message(context, "Look at your mail", "We sent you a link to choose your name and your password.");
 			else
 				context.Response.Redirect("/enter");
 		}
@@ -140,12 +142,32 @@ into namespace {{Name}}
 			context.Response.Redirect("/");
 		}
 
-		Confirm(WebContext context)
+		/// The page a mail's link opens: opening it makes nothing (a mail program may do it on its own), sending it does.
+		Confirm(WebContext context, str code, str error)
 		{
-			if (accounts.Confirm(context.Request.Query.Get("code", "")))
-				Message(context, "Your account is ready", "You can sign in now.");
-			else
+			if (accounts.AddressOf(code) is not str email)
 				throw new HttpError(400, "The link is not good any more.");
+			FinishPage page = new FinishPage();
+			page.Token = forms.Token(context);
+			page.Code = code;
+			page.Email = email;
+			page.Error = error;
+			context.Response.Component(page);
+		}
+
+		Finish(WebContext context)
+		{
+			forms.Require(context);
+			accounts.Limit(context);
+			WebForm form = context.Request.Form;
+			str code = form.Get("code", "");
+			if (accounts.AddressOf(code) is not str email)
+				throw new HttpError(400, "The link is not good any more.");
+			str error = accounts.Finish(email, form.Get("name", ""), form.Get("password", ""));
+			if (error.Length > 0)
+				Confirm(context, code, error);
+			else
+				Message(context, "Your account is ready", "You can sign in now.");
 		}
 
 		Feed(WebContext context)
@@ -196,7 +218,8 @@ into namespace {{Name}}
 				app.Get("/join", c => Form(c, true, ""));
 				app.Post("/join", c => Join(c));
 				app.Post("/leave", c => Leave(c));
-				app.Get("/confirm", c => Confirm(c));
+				app.Get("/confirm", c => Confirm(c, c.Request.Query.Get("code", ""), ""));
+				app.Post("/confirm", c => Finish(c));
 				app.Get("/feed.xml", c => Feed(c));
 				app.Get("/healthz", c => c.Response.Text("ok\n"));
 				app.Files("/", "wwwroot", 3600);

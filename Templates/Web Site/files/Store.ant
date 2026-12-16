@@ -14,15 +14,13 @@ into namespace {{Name}}
 			str Name;
 			str Email;
 			str Password;
-			bool Confirmed;
 
-			new(i64 id, str name, str email, str password, bool confirmed)
+			new(i64 id, str name, str email, str password)
 			{
 				Id = id;
 				Name = name;
 				Email = email;
 				Password = password;
-				Confirmed = confirmed;
 			}
 	}
 
@@ -57,7 +55,7 @@ into namespace {{Name}}
 		/// The changes of the tables, in order: each runs once, so add at the end and change none.
 		static Migrations() : str[] =>
 		[
-			"CREATE TABLE account (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0)",
+			"CREATE TABLE account (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL)",
 			"CREATE TABLE note (id INTEGER PRIMARY KEY, account INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE, text TEXT NOT NULL, made INTEGER NOT NULL)"
 		];
 
@@ -95,45 +93,30 @@ into namespace {{Name}}
 				Account? found = null;
 				pool.Use(db =>
 				{
-					Command find = db.Prepare("SELECT id, name, email, password, confirmed FROM account WHERE email = ?");
+					Command find = db.Prepare("SELECT id, name, email, password FROM account WHERE email = ?");
 					find.Bind(1, email.ToLower());
 					if (find.Step())
-						found = new Account(find.GetI64(0), find.GetText(1), find.GetText(2), find.GetText(3), find.GetBool(4));
+						found = new Account(find.GetI64(0), find.GetText(1), find.GetText(2), find.GetText(3));
 					find.Close();
 				});
 				return found;
 			}
 
 			/// Adds an account: false when there is one with that mail.
-			Add(str name, str email, str password, bool confirmed) : bool
+			Add(str name, str email, str password) : bool
 			{
 				bool added = false;
 				pool.Use(db =>
 				{
-					Command add = db.Prepare("INSERT INTO account (name, email, password, confirmed) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
+					Command add = db.Prepare("INSERT INTO account (name, email, password) VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
 					add.Bind(1, name);
 					add.Bind(2, email.ToLower());
 					add.Bind(3, password);
-					add.Bind(4, confirmed);
 					add.Step();
 					add.Close();
 					added = db.QueryI64("SELECT changes()", 0) == 1;
 				});
 				return added;
-			}
-
-			/// Confirms the account with the name and the password it was asked for with. One already confirmed stays as it is.
-			Confirm(str email, str name, str password)
-			{
-				pool.Use(db =>
-				{
-					Command set = db.Prepare("UPDATE account SET confirmed = 1, name = ?, password = ? WHERE email = ? AND confirmed = 0");
-					set.Bind(1, name);
-					set.Bind(2, password);
-					set.Bind(3, email);
-					set.Step();
-					set.Close();
-				});
 			}
 
 			Write(i64 account, str text)

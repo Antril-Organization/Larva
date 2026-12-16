@@ -5,5 +5,5 @@
   "key": "",
   "address": "http://localhost:8080",
   "data": "data",
-  "mail": { "host": "", "port": 587, "user": "", "password": "", "from": "site@example.com" }
+  "mail": { "host": "", "port": 587, "security": "", "user": "", "password": "", "from": "site@example.com" }
 }
