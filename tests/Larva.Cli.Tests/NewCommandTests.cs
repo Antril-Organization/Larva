@@ -168,20 +168,23 @@ public sealed class NewCommandTests : IDisposable
             return; // the pack the tests use is older than views
         // Code that uses a view's class, the view, a file, and what to do next.
         bench.Folder(Path.Combine("templates", "Tiny Web"),
-            ("template.json", """{"name":"Tiny Web","namespace":"Web","next":["cd {{Name}}","larva run"]}"""),
+            ("template.json", """{"name":"Tiny Web","namespace":"Web","next":["cd {{Folder}}","larva run"]}"""),
             (Path.Combine("src", "Program.ant"), "into namespace Web\n{\n\tMain() { System.Console.WriteLine(new Hello().Greeting); }\n}\n"),
-            (Path.Combine("src", "Hello.weave"), "@namespace Web\n\n<p>{Greeting}</p>\n\n@code {\n\tpublic:\n\t\tstr Greeting = \"hi\";\n}\n"),
+            (Path.Combine("src", "Hello.weave"), "<!--\n@namespace Other\n-->\n@namespace Web\n\n<p>{Greeting}</p>\n\n@code {\n\tpublic:\n\t\tstr Greeting = \"hi\";\n}\n"),
             (Path.Combine("files", "www", "{{name}}.html"), "<title>{{Name}}</title>\n"));
         var larva = bench.In("work");
         string folder = Path.Combine(bench.Folder("work"), "My_Site");
         string output = larva.Ok("new", "Tiny-Web", "My_Site", "--lang", "antril").ReplaceLineEndings("\n");
         Assert.Contains($"{folder}: Tiny Web in Antril (Program.ant, Hello.weave, www/my-site.html, project.queen)\n  cd My_Site\n  larva run\n", output);
-        // The view as it is, in the project's namespace; its class is not written as code.
-        Assert.Equal("@namespace My_Site\n\n<p>{Greeting}</p>\n\n@code {\n\tpublic:\n\t\tstr Greeting = \"hi\";\n}\n", File.ReadAllText(Path.Combine(folder, "Hello.weave")));
+        // The view as it is, in the project's namespace (not one in a comment); its class is not written as code.
+        Assert.Equal("<!--\n@namespace Other\n-->\n@namespace My_Site\n\n<p>{Greeting}</p>\n\n@code {\n\tpublic:\n\t\tstr Greeting = \"hi\";\n}\n", File.ReadAllText(Path.Combine(folder, "Hello.weave")));
         string program = File.ReadAllText(Path.Combine(folder, "Program.ant"));
         Assert.Contains("into namespace My_Site", program);
         Assert.DoesNotContain("Hello\n", program.Replace("new Hello()", ""));
         Assert.Equal("<title>My_Site</title>\n", File.ReadAllText(Path.Combine(folder, "www", "my-site.html")));
+        // `cd` goes to where the project is: the folder -o names, from here.
+        output = larva.Ok("new", "Tiny-Web", "Other_Site", "-o", Path.Combine("sites", "other"), "--lang", "antril").ReplaceLineEndings("\n");
+        Assert.Contains($"\n  cd {Path.Combine("sites", "other")}\n  larva run\n", output);
         if (OperatingSystem.IsWindows())
             Assert.Contains("\nhi\n", "\n" + bench.In(Path.Combine("work", "My_Site")).Ok("run").ReplaceLineEndings("\n"));
 
@@ -196,7 +199,7 @@ public sealed class NewCommandTests : IDisposable
         larva.Ok("new", "tiny-web", "Shipped_Site", "--lang", "antril");
         Environment.SetEnvironmentVariable("LARVA_TEMPLATES", templates);
         string shipped = Path.Combine(bench.Folder("work"), "Shipped_Site");
-        Assert.StartsWith("@namespace Shipped_Site\n", File.ReadAllText(Path.Combine(shipped, "Hello.weave")));
+        Assert.Contains("\n@namespace Shipped_Site\n", File.ReadAllText(Path.Combine(shipped, "Hello.weave")));
         Assert.Equal("<title>Shipped_Site</title>\n", File.ReadAllText(Path.Combine(shipped, "www", "shipped-site.html")));
     }
 

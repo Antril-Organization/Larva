@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Larva.Hir;
 using Larva.Hir.Encoding;
+using Larva.Views;
 
 /// <summary>
 /// <c>larva new</c>: a project from a template, in the language chosen. A template is a folder <c>Templates/&lt;Name&gt;/</c>
@@ -51,7 +52,7 @@ internal static class NewCommand
             File.WriteAllText(target, text);
         }
         Console.WriteLine($"{folder}: {template.Name} ({string.Join(", ", copies.Select(c => Path.GetRelativePath(folder, c.Target).Replace('\\', '/')))})");
-        Next(template, name, $"larva build {Path.GetFileName(folder)}{Path.DirectorySeparatorChar}{Larva.Build.QueenProject.ProjectFile}");
+        Next(template, name, folder, $"larva build {Path.GetRelativePath(Directory.GetCurrentDirectory(), Path.Combine(folder, Larva.Build.QueenProject.ProjectFile))}");
         return 0;
     }
 
@@ -68,12 +69,20 @@ internal static class NewCommand
 
     private static string Fill(string text, string name) => text.Replace("{{Name}}", name).Replace("{{name}}", ProfileName(name));
 
-    /// <summary>What to do next: the template's <c>next</c> (lines, the names filled in), else <paramref name="otherwise"/>.</summary>
-    private static void Next(Template template, string name, string otherwise)
+    /// <summary>
+    /// What to do next: the template's <c>next</c> (lines, the names filled in, <c>{{Folder}}</c> the project's folder
+    /// from here; <c>cd {{Folder}}</c> left out when it is here), else <paramref name="otherwise"/>.
+    /// </summary>
+    private static void Next(Template template, string name, string folder, string otherwise)
     {
+        string here = Path.GetRelativePath(Directory.GetCurrentDirectory(), folder);
         var lines = template.Manifest["next"] is JsonArray next ? next.Select(l => l?.GetValue<string>() ?? "").ToList() : [otherwise];
         foreach (string line in lines)
-            Console.WriteLine("  " + Fill(line, name));
+        {
+            if (here == "." && line.Trim() == "cd {{Folder}}")
+                continue;
+            Console.WriteLine("  " + Fill(line, name).Replace("{{Folder}}", here));
+        }
     }
 
     /// <summary>The template's views (<c>src/**/*.weave</c>), by their path under <c>src/</c>.</summary>
@@ -84,20 +93,24 @@ internal static class NewCommand
     }
 
     /// <summary>
-    /// A view of the template as it goes into the project: its <c>@namespace</c> the project's when it is the template's
-    /// (or one under it); and the full name of the class it makes (its namespace, the template's when it has none, and its file's name).
+    /// A view of the template as it goes into the project: its <c>@namespace</c> (as the view parser reads it, not one
+    /// in a comment) the project's when it is the template's or one under it; and the full name of the class it makes
+    /// (its namespace, the template's when it has none, and its class's name).
     /// </summary>
-    private static (string Text, string Type) View(Template template, string path, string name)
+    private static (string Text, string Type) View(Template template, string path, string name, ViewSyntax syntax)
     {
         string from = template.Namespace;
         string Renamed(string ns) => ns == from ? name : ns.StartsWith(from + ".", StringComparison.Ordinal) ? name + ns[from.Length..] : ns;
+        string text = File.ReadAllText(path);
+        var document = ViewParser.Parse(text, path, syntax);
         string ns = from;
-        string text = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(path), @"^([ \t]*@namespace[ \t]+)([\w.]+)", m =>
+        if (document is { Namespace: { } written, NamespaceStart: int at })
         {
-            ns = m.Groups[2].Value;
-            return m.Groups[1].Value + Renamed(ns);
-        }, System.Text.RegularExpressions.RegexOptions.Multiline);
-        return (text, Renamed(ns) + "." + Path.GetFileNameWithoutExtension(path));
+            ns = written.Trim();
+            int start = at + written.Length - written.TrimStart().Length;
+            text = text[..start] + Renamed(ns) + text[(start + ns.Length)..];
+        }
+        return (text, Renamed(ns) + "." + document.ClassName);
     }
 
     /// <summary>A name as a profile's (as its files are named): lower case, letters and digits, <c>-</c> between words (<c>My_Shop</c>: <c>my-shop</c>).</summary>
@@ -313,7 +326,8 @@ internal static class NewCommand
         }
         // The classes of the views are in the HIR (the code uses them), but the project has the views themselves.
         const string Viewed = "\0view";
-        var views = Views(template).Select(v => (Path: v, View: View(template, v, name))).ToList();
+        var syntax = ViewFiles.Syntax(language);
+        var views = Views(template).Select(v => (Path: v, View: View(template, v, name, syntax))).ToList();
         foreach (var (_, view) in views)
             fileOf[view.Type] = Viewed;
         string main = (template.Manifest["main"]?.GetValue<string>() ?? (template.Type == "library" ? name : "Program")) + extension;
@@ -356,7 +370,7 @@ internal static class NewCommand
 
             """.Replace("\r\n", "\n") + buildChunk + "\n");
         Console.WriteLine($"{folder}: {template.Name} in {language.Name} ({string.Join(", ", written.Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')))})");
-        Next(template, name, $"larva build {Path.GetRelativePath(Directory.GetCurrentDirectory(), queen)}");
+        Next(template, name, folder, $"larva build {Path.GetRelativePath(Directory.GetCurrentDirectory(), queen)}");
         return 0;
     }
 

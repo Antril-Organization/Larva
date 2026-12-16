@@ -9,7 +9,8 @@
   <div id="app"></div>
   <script type="module">
     import { run } from "./app.js";
-    const result = await run();
+    // What the program writes (Console) goes to the browser's console.
+    const result = await run({ write: text => console.log(text) });
     if (result.error)
       document.body.append(result.error);
   </script>
