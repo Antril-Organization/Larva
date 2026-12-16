@@ -1,5 +1,5 @@
 // JSON: a value read from text (JsonValue.Parse) or built by hand, and written back (ToString, compact). Objects keep
-// their members in order. Numbers are f64 (an integer prints without a fraction; nan and the infinities are no JSON:
+// their members in order. Numbers are f64, and integers that fit an i64 are exact (AsInteger; they print without a fraction; nan and the infinities are no JSON:
 // writing one is a FormatError). Text is UTF-8 in and out; `\uXXXX` escapes (surrogate pairs included) become the
 // character's bytes, a lone surrogate U+FFFD. Nesting is limited to JsonReader.MaxDepth (256).
 
@@ -14,6 +14,9 @@ into namespace System.Text
 		JsonKind kind;
 		bool boolean;
 		f64 number;
+		// A number that is this integer exactly (`exact`): an f64 holds them only up to 2^53.
+		i64 whole;
+		bool exact;
 		str text;
 		// An array's items, or an object's member values (made when the first one comes).
 		List<JsonValue>? items;
@@ -128,6 +131,8 @@ into namespace System.Text
 				sb.Append("null");
 			else if (kind == JsonKind.Bool)
 				sb.Append(boolean ? "true" : "false");
+			else if (kind == JsonKind.Number && exact)
+				sb.Append(whole);
 			else if (kind == JsonKind.Number)
 			{
 				if (number - number != 0)
@@ -192,7 +197,16 @@ into namespace System.Text
 				return v;
 			}
 
-			static Of(i32 value) : JsonValue => Of((f64)value);
+			static Of(i64 value) : JsonValue
+			{
+				JsonValue v = new JsonValue(JsonKind.Number);
+				v.number = (f64)value;
+				v.whole = value;
+				v.exact = true;
+				return v;
+			}
+
+			static Of(i32 value) : JsonValue => Of((i64)value);
 
 			static Of(str value) : JsonValue
 			{
@@ -207,6 +221,21 @@ into namespace System.Text
 
 			bool AsBool { get { Expect(JsonKind.Bool, "a bool"); return boolean; } }
 			f64 AsNumber { get { Expect(JsonKind.Number, "a number"); return number; } }
+
+			/// A number that is an integer, exactly (an id from a service may need all the digits of an i64).
+			i64 AsInteger
+			{
+				get
+				{
+					Expect(JsonKind.Number, "a number");
+					if (exact)
+						return whole;
+					if (number > -9007199254740992.0 && number < 9007199254740992.0 && (f64)(i64)number == number)
+						return (i64)number;
+					throw new FormatError("the JSON number is not an integer");
+				}
+			}
+
 			str AsString { get { Expect(JsonKind.String, "a string"); return text; } }
 
 			/// Items of an array, or members of an obj.
@@ -413,15 +442,19 @@ into namespace System.Text
 					at++;
 				else if (Digits() == 0)
 					Fail("bad number");
-				// An integer of up to 15 digits is exact in an f64: no text to parse (-0 keeps its sign through it).
+				// An integer that fits an i64 is kept exact: no text to parse (-0 keeps its sign through it).
 				i32 whole = at - start - (negative ? 1 : 0);
 				bool integer = !(at < p.Length && (p[at] == '.' || p[at] == 'e' || p[at] == 'E'));
-				if (integer && whole <= 15 && !(negative && whole == 1 && p[at - 1] == '0'))
+				if (integer && whole <= 19 && !(negative && whole == 1 && p[at - 1] == '0'))
 				{
-					i64 value = 0;
+					// Nineteen digits fit a u64 whatever they are.
+					u64 value = 0;
 					loop (i32 i = at - whole..at)
-						value = value * 10 + (i64)(p[i] - '0');
-					return JsonValue.Of((f64)(negative ? -value : value));
+						value = value * 10 + (u64)(p[i] - '0');
+					if (value < 9223372036854775808)
+						return JsonValue.Of(negative ? -(i64)value : (i64)value);
+					if (negative && value == 9223372036854775808)
+						return JsonValue.Of(Int64.MinValue);
 				}
 				if (at < p.Length && p[at] == '.')
 				{

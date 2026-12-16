@@ -1,0 +1,562 @@
+// The server: it listens on addresses (http, or https with a certificate for each name), reads each connection's requests
+// on a thread of its own and gives them to a handler. What a visitor can make it hold is limited: the head, the body, how
+// long each wait and the head take, how many connections.
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Net;
+import System.Net.Security;
+import System.Text;
+import System.Threading;
+
+into namespace System.Web.Server
+{
+	/// A connection of the server.
+	public final class WebConnection
+	{
+		public:
+			TcpClient Client;
+			i64 Number;
+			/// When it is cut (TickCount64; 0: not): the head that does not end, the next request that does not come.
+			AtomicI64 Deadline;
+			/// Whether it waits for its next request.
+			AtomicBool Idle;
+
+			new(TcpClient client, i64 number)
+			{
+				Client = client;
+				Number = number;
+				Deadline = new AtomicI64();
+				Idle = new AtomicBool(true);
+			}
+	}
+
+	/// An HTTP/1.1 server: `new HttpServer(context => ...)`, Listen on one or more addresses, then Run (or Start, and Stop).
+	public final class HttpServer
+	{
+		func<WebContext> handler;
+		List<TcpListener> listeners;
+		List<bool> secure;
+		List<Thread> accepting;
+		Mutex guard;
+		List<WebConnection> connections;
+		func<str> : TlsCertificate? certificates;
+		AtomicBool stopping;
+		AtomicI64 numbers;
+		ManualResetEvent stopped;
+		bool started;
+
+		static NoCertificate(str name) : TlsCertificate? => null;
+
+		Say(str text)
+		{
+			guard.Lock();
+			try
+			{
+				Log(text);
+			}
+			catch (any e)
+			{
+				// What cannot be written is not worth a request.
+			}
+			finally
+			{
+				guard.Unlock();
+			}
+		}
+
+		Accept(TcpListener listener, bool tls)
+		{
+			loop (!stopping.Load())
+			{
+				TcpClient? client = null;
+				try
+				{
+					client = listener.Accept();
+				}
+				catch (IOError e)
+				{
+					if (stopping.Load())
+						return;
+					Thread.Sleep(50); // too many open files, a visitor gone already
+					continue;
+				}
+				if (client is not TcpClient taken)
+					continue;
+				WebConnection connection = new WebConnection(taken, numbers.Increment());
+				connection.Deadline.Store(Environment.TickCount64 + HeadTimeout);
+				guard.Lock();
+				bool room = connections.Count < MaxConnections;
+				if (room)
+					connections.Add(connection);
+				guard.Unlock();
+				if (!room)
+				{
+					taken.Close();
+					continue;
+				}
+				try
+				{
+					new Thread(() => Serve(connection, tls)).Start();
+				}
+				catch (Exception e)
+				{
+					Leave(connection);
+					taken.Close();
+				}
+			}
+		}
+
+		/// Takes the connection off the list: the watch no longer touches it (its handle may be another's from now on).
+		Leave(WebConnection connection)
+		{
+			guard.Lock();
+			connections.RemoveAll(c => c.Number == connection.Number);
+			guard.Unlock();
+		}
+
+		/// Cuts the connections whose time is over, once a second.
+		Watch()
+		{
+			loop (!stopped.WaitOne(1000))
+			{
+				i64 now = Environment.TickCount64;
+				guard.Lock();
+				loop (WebConnection connection in connections)
+				{
+					i64 deadline = connection.Deadline.Load();
+					if (deadline != 0 && now > deadline)
+						connection.Client.Shutdown();
+				}
+				guard.Unlock();
+			}
+		}
+
+		Serve(WebConnection connection, bool tls)
+		{
+			TcpClient client = connection.Client;
+			Stream stream = client.Stream;
+			try
+			{
+				client.ReceiveTimeout = BodyTimeout;
+				client.SendTimeout = SendTimeout;
+				str address = client.RemoteAddress;
+				if (tls)
+					stream = TlsStream.Server(client.Stream, certificates);
+				HttpReader reader = new HttpReader(stream);
+				loop (!stopping.Load())
+				{
+					connection.Idle.Store(true);
+					if (!reader.Fill())
+						return;
+					connection.Idle.Store(false);
+					connection.Deadline.Store(Environment.TickCount64 + HeadTimeout);
+					if (!One(connection, reader, stream, address, tls))
+						return;
+					connection.Deadline.Store(Environment.TickCount64 + KeepAliveTimeout);
+				}
+			}
+			catch (IOError e)
+			{
+				// The visitor left, took too long or did not speak TLS: nobody is there to be told.
+			}
+			catch (any e)
+			{
+				Say("connection: " + Describe(e));
+			}
+			finally
+			{
+				Leave(connection);
+				try
+				{
+					stream.Close();
+				}
+				catch (any e)
+				{
+					// It was broken already.
+				}
+			}
+		}
+
+		static Describe(any? e) : str => e is Exception x ? x.ToString() : "an error";
+
+		/// Reads one request and answers it: whether the connection goes on.
+		One(WebConnection connection, HttpReader reader, Stream stream, str address, bool tls) : bool
+		{
+			WebRequest? request = null;
+			str error = "";
+			i32 status = 0;
+			bool keep = false;
+			bool continues = false;
+			try
+			{
+				if (reader.ReadLine(MaxRequestLine) is not str line)
+					return false;
+				if (line.Length == 0 && (reader.ReadLine(MaxRequestLine) is str second)) // an empty line after the last body is let pass
+					line = second;
+				List<str> parts = line.Split(' ');
+				if (parts.Count != 3 || !HttpHeaders.IsName(parts[0]) || parts[1].Length == 0)
+					throw new HttpError(400, "the request's line is not `METHOD /path HTTP/1.1`");
+				str protocol = parts[2];
+				if (protocol != "HTTP/1.1" && protocol != "HTTP/1.0")
+					throw new HttpError(505, "not HTTP/1.1");
+				str target = parts[1];
+				loop (u8 c in target.Units())
+					if (c <= 32 || c == 127)
+						throw new HttpError(400, "the path has a control character");
+				HttpHeaders headers = reader.ReadHeaders(MaxHead);
+				// An address written whole: its host is the request's.
+				if (target.StartsWith("http://") || target.StartsWith("https://"))
+				{
+					if (Uri.TryParse(target) is not Uri uri)
+						throw new HttpError(400, "a bad address");
+					headers.Set("Host", uri.Authority);
+					target = uri.PathAndQuery;
+				}
+				else if (target != "*" && !target.StartsWith("/"))
+					throw new HttpError(400, "the path does not start with `/`");
+				if (protocol == "HTTP/1.1" && headers.GetAll("Host").Count != 1)
+					throw new HttpError(400, "a request has one Host");
+				i64 length = HttpReader.BodyLength(headers);
+				HttpBodyStream body = new HttpBodyStream(reader, length == -2 ? 0 : length);
+				body.Limit = MaxBody;
+				keep = protocol == "HTTP/1.1" ? !headers.HasToken("Connection", "close") : headers.HasToken("Connection", "keep-alive");
+				WebRequest made = new WebRequest(parts[0], target, protocol, headers, body, stream, address, tls);
+				continues = protocol == "HTTP/1.1" && headers.Get("Expect", "").ToLower() == "100-continue";
+				made.ExpectsContinue = continues;
+				request = made;
+				if (length > MaxBody)
+					throw new HttpError(413, "the body is too long");
+			}
+			catch (HttpError e)
+			{
+				status = e.Status;
+				error = e.Message;
+			}
+			connection.Deadline.Store(0);
+			if (request is not WebRequest asked)
+			{
+				// Not a request: said plainly, and the connection ends.
+				WebRequest none = new WebRequest("GET", "/", "HTTP/1.1", new HttpHeaders(), new HttpBodyStream(reader, 0), stream, address, tls);
+				WebResponse refusal = new WebResponse(none, stream, false);
+				refusal.Status = status;
+				refusal.Text(error + "\n");
+				refusal.End();
+				Linger(connection.Client);
+				return false;
+			}
+			if (stopping.Load())
+				keep = false;
+			WebResponse response = new WebResponse(asked, stream, keep && status == 0);
+			WebContext context = new WebContext(asked, response);
+			bool failed = false;
+			try
+			{
+				if (status != 0)
+					throw new HttpError(status, error);
+				handler(context);
+			}
+			catch (HttpError e)
+			{
+				failed = true;
+				Failed(response, e.Status, e.Message);
+			}
+			catch (IOError e)
+			{
+				// The connection's, most times; the handler's own otherwise.
+				Say(asked.Method + " " + asked.Path + ": " + e.ToString());
+				failed = true;
+				Failed(response, 500, "");
+			}
+			catch (any e)
+			{
+				Say(asked.Method + " " + asked.Path + ": " + Describe(e));
+				failed = true;
+				Failed(response, 500, "");
+			}
+			// What is left of the body is in the way of the next request: a little, sent at once, is read and dropped; more ends
+			// the connection, and so do a body never asked for (Expect) and one that may be what went wrong.
+			bool whole = asked.BodyEnded;
+			if (!whole && !failed && !asked.ExpectsContinue && response.KeepAlive)
+			{
+				connection.Client.ReceiveTimeout = 2000;
+				whole = Drop(asked);
+				connection.Client.ReceiveTimeout = BodyTimeout;
+			}
+			if (!whole)
+				response.KeepAlive = false;
+			response.End();
+			if (!response.KeepAlive && !whole)
+				Linger(connection.Client);
+			return response.KeepAlive;
+		}
+
+		/// An error's answer, when nothing was sent yet; otherwise the connection is cut, so the visitor knows it is not whole.
+		static Failed(WebResponse response, i32 status, str message)
+		{
+			if (response.HasStarted)
+				throw new IOError("the answer was cut short");
+			response.Clear();
+			response.Status = status;
+			response.Text((message.Length > 0 ? message : status == 404 ? "Not found" : status >= 500 ? "Something went wrong" : "Error " + status) + "\n");
+		}
+
+		static Drop(WebRequest request) : bool
+		{
+			u8[] buffer = new u8[16384];
+			i32 read = 0;
+			try
+			{
+				loop (read < 262144)
+				{
+					i32 n = request.Body.Read(buffer, 0, buffer.Length);
+					if (n <= 0)
+						return true;
+					read += n;
+				}
+			}
+			catch (IOError e)
+			{
+				return false;
+			}
+			return request.BodyEnded;
+		}
+
+		/// Lets a visitor still sending read the answer: closing with bytes unread would take it from them.
+		static Linger(TcpClient client)
+		{
+			try
+			{
+				client.ShutdownWrite();
+				client.ReceiveTimeout = 1000;
+				u8[] buffer = new u8[16384];
+				i64 until = Environment.TickCount64 + 2000;
+				loop (Environment.TickCount64 < until && client.Stream.Read(buffer, 0, buffer.Length) > 0)
+					continue;
+			}
+			catch (IOError e)
+			{
+				// Gone.
+			}
+		}
+
+		public:
+			/// The longest request line and the longest headers, in bytes.
+			i32 MaxRequestLine;
+			i32 MaxHead;
+			/// The longest body taken, in bytes (WebRequest.Body.Limit changes it for one request).
+			i64 MaxBody;
+			i32 MaxConnections;
+			/// How long a visitor has to send a whole head, in milliseconds.
+			i32 HeadTimeout;
+			/// How long a connection waits for its next request.
+			i32 KeepAliveTimeout;
+			/// The longest wait for more of a body, and for the visitor to take more of the answer.
+			i32 BodyTimeout;
+			i32 SendTimeout;
+			/// Where the server writes what went wrong (a line at a time).
+			func<str> Log;
+
+			/// `handler` answers each request, on the thread of its connection: several run at once.
+			new(func<WebContext> handler)
+			{
+				this.handler = handler;
+				listeners = new List<TcpListener>();
+				secure = new List<bool>();
+				accepting = new List<Thread>();
+				connections = new List<WebConnection>();
+				guard = new Mutex();
+				stopping = new AtomicBool();
+				numbers = new AtomicI64();
+				stopped = new ManualResetEvent(false);
+				certificates = name => NoCertificate(name);
+				MaxRequestLine = 8192;
+				MaxHead = 32768;
+				MaxBody = 31457280;
+				MaxConnections = 2000;
+				HeadTimeout = 30000;
+				KeepAliveTimeout = 120000;
+				BodyTimeout = 60000;
+				SendTimeout = 60000;
+				Log = text => Console.Error.WriteLine(text);
+			}
+
+			/// Listens for http on an address written as numbers ("127.0.0.1" this machine only, "0.0.0.0" every IPv4 one, "::"
+			/// every one) and a port (0: one the system picks): the port.
+			Listen(str address, i32 port) : i32
+			{
+				TcpListener listener = new TcpListener(address, port);
+				listeners.Add(listener);
+				secure.Add(false);
+				return listener.Port;
+			}
+
+			/// Listens for https. `choose` gives the certificate for the name a visitor asks for (see CertificateStore), or null.
+			ListenTls(str address, i32 port, func<str> : TlsCertificate? choose) : i32
+			{
+				certificates = choose;
+				TcpListener listener = new TcpListener(address, port);
+				listeners.Add(listener);
+				secure.Add(true);
+				return listener.Port;
+			}
+
+			ListenTls(str address, i32 port, TlsCertificate certificate) : i32 => ListenTls(address, port, name => certificate);
+
+			/// Starts answering, on threads of its own.
+			Start()
+			{
+				if (started)
+					throw new InvalidOperationError("the server was started already");
+				if (listeners.Count == 0)
+					throw new InvalidOperationError("the server does not listen anywhere (Listen)");
+				started = true;
+				// What the program said so far: a service's output is a file, which would keep it until it ends.
+				Console.Out.Flush();
+				loop (i32 i = 0..listeners.Count)
+				{
+					TcpListener listener = listeners[i];
+					bool tls = secure[i];
+					Thread thread = new Thread(() => Accept(listener, tls));
+					thread.Start();
+					accepting.Add(thread);
+				}
+				new Thread(() => Watch()).Start();
+			}
+
+			/// Starts, and waits until Stop or until the program is told to end (Ctrl+C, SIGTERM): what is being answered is
+			/// finished first.
+			Run() { Run(""); }
+
+			/// The same as the service `name` of the system, when its service manager started the program.
+			Run(str name)
+			{
+				ProgramHost.Start(name);
+				i32 code = 1;
+				try
+				{
+					Start();
+					loop (!stopped.WaitOne(0))
+					{
+						if (ProgramHost.WaitForEnd(250))
+							Stop();
+					}
+					code = 0;
+				}
+				finally
+				{
+					ProgramHost.End(code);
+				}
+			}
+
+			/// Takes no more connections, waits up to `milliseconds` for the requests being answered, and cuts the rest.
+			Stop(i32 milliseconds)
+			{
+				if (stopping.Exchange(true))
+					return;
+				loop (TcpListener listener in listeners)
+					listener.Close();
+				i64 until = Environment.TickCount64 + milliseconds;
+				loop (true)
+				{
+					bool late = Environment.TickCount64 >= until;
+					guard.Lock();
+					loop (WebConnection connection in connections)
+						if (late || connection.Idle.Load())
+							connection.Client.Shutdown();
+					i32 left = connections.Count;
+					guard.Unlock();
+					if (left == 0 || Environment.TickCount64 >= until + 2000)
+						break;
+					Thread.Sleep(10);
+				}
+				loop (Thread thread in accepting)
+					thread.Join(1000);
+				stopped.Set();
+			}
+
+			Stop() { Stop(5000); }
+	}
+
+	/// The certificates of an https server, read again when their files change (a renewal needs no restart).
+	public final class CertificateStore
+	{
+		List<str> paths;
+		List<str> keys;
+		List<i64> times;
+		List<TlsCertificate> loaded;
+		Mutex guard;
+		i64 checked;
+
+		/// Reads the ones whose files changed; one that does not read stays as it was (it may be half written).
+		Refresh()
+		{
+			i64 now = Environment.TickCount64;
+			if (now - checked < 60000)
+				return;
+			checked = now;
+			loop (i32 i = 0..paths.Count)
+			{
+				try
+				{
+					i64 time = File.GetLastWriteTime(paths[i]) + File.GetLastWriteTime(keys[i]);
+					if (time == times[i])
+						continue;
+					// The one before is not disposed: connections may still use it.
+					loaded[i] = TlsCertificate.FromPemFiles(paths[i], keys[i]);
+					times[i] = time;
+				}
+				catch (Exception e)
+				{
+					Failed("certificate " + paths[i] + ": " + e.Message);
+				}
+			}
+		}
+
+		public:
+			/// Told when a changed certificate cannot be read.
+			func<str> Failed;
+
+			new()
+			{
+				paths = new List<str>();
+				keys = new List<str>();
+				times = new List<i64>();
+				loaded = new List<TlsCertificate>();
+				guard = new Mutex();
+				Failed = text => Console.Error.WriteLine(text);
+				checked = Environment.TickCount64;
+			}
+
+			/// Adds a certificate from its PEM files (the chain, and the private key). The first one answers for the names no
+			/// other is for.
+			Add(str certificatePath, str keyPath) : CertificateStore
+			{
+				i64 time = File.GetLastWriteTime(certificatePath) + File.GetLastWriteTime(keyPath);
+				loaded.Add(TlsCertificate.FromPemFiles(certificatePath, keyPath));
+				paths.Add(certificatePath);
+				keys.Add(keyPath);
+				times.Add(time);
+				return this;
+			}
+
+			/// The certificate for a name: what HttpServer.ListenTls takes (`name => store.For(name)`).
+			For(str name) : TlsCertificate?
+			{
+				guard.Lock();
+				try
+				{
+					Refresh();
+					loop (TlsCertificate certificate in loaded)
+						if (certificate.Matches(name))
+							return certificate;
+					return loaded.Count > 0 ? loaded[0] : null;
+				}
+				finally
+				{
+					guard.Unlock();
+				}
+			}
+	}
+}

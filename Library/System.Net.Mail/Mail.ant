@@ -1,0 +1,627 @@
+// Mail: a message (text, HTML, attachments) written as RFC 5322 and MIME ask, and an SMTP client that gives it to a mail
+// server over TLS. Nothing a message carries can add a header or a recipient: a line break in an address, a name, a
+// subject or a header is a FormatError.
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Net;
+import System.Net.Security;
+import System.Security.Cryptography;
+import System.Text;
+
+into namespace System.Net.Mail
+{
+	/// An address with the name of whose it is ("" when it has none).
+	public final class MailAddress
+	{
+		public:
+			str Address { get; private set; }
+			str Name { get; private set; }
+
+			/// What follows the `@`.
+			str Domain { get => Address.Substring(Address.LastIndexOf('@') + 1); }
+
+			new(str address) : (address, "") { }
+
+			new(str address, str name)
+			{
+				if (!IsAddress(address))
+					throw new FormatError("not a mail address: " + address);
+				MailText.Check(name, "a name");
+				Address = address;
+				Name = name.Trim();
+			}
+
+			/// `ana@example.com` or `Ana <ana@example.com>`.
+			static Parse(str text) : MailAddress
+			{
+				str trimmed = text.Trim();
+				i32 open = trimmed.LastIndexOf('<');
+				if (open < 0)
+					return new MailAddress(trimmed);
+				if (!trimmed.EndsWith(">"))
+					throw new FormatError("not a mail address: " + text);
+				str name = trimmed.Substring(0, open).Trim();
+				if (name.Length > 1 && name[0] == '"' && name[name.Length - 1] == '"')
+					name = name.Substring(1, name.Length - 2).Replace("\\\"", "\"").Replace("\\\\", "\\");
+				return new MailAddress(trimmed.Substring(open + 1, trimmed.Length - open - 2), name);
+			}
+
+			/// Whether the text is an address a mail server takes: letters, digits and the signs RFC 5322 allows without
+			/// quotes, an `@`, and a domain (ASCII: a domain with other letters is written as `xn--`).
+			static IsAddress(str text) : bool
+			{
+				i32 at = text.LastIndexOf('@');
+				if (at < 1 || at > 64 || text.Length > 254 || at == text.Length - 1)
+					return false;
+				loop (i32 i = 0..at)
+				{
+					u8 c = text[i];
+					if (c == '.')
+					{
+						if (i == 0 || i == at - 1 || text[i - 1] == '.')
+							return false;
+					}
+					else if (!MailText.IsLetterOrDigit(c) && "!#$%&'*+-/=?^_`{|}~".IndexOf(text.Substring(i, 1)) < 0 || c >= 128)
+						return false;
+				}
+				i32 label = 0;
+				loop (i32 i = at + 1..text.Length)
+				{
+					u8 c = text[i];
+					if (c == '.')
+					{
+						if (label == 0 || text[i - 1] == '-')
+							return false;
+						label = 0;
+						continue;
+					}
+					if (!MailText.IsLetterOrDigit(c) && (c != '-' || label == 0))
+						return false;
+					label++;
+					if (label > 63)
+						return false;
+				}
+				return label > 0 && text[text.Length - 1] != '-';
+			}
+
+			override ToString() : str => Name.Length == 0 ? Address : MailText.Phrase(Name) + " <" + Address + ">";
+	}
+
+	/// A file that goes with a message.
+	public final class MailAttachment
+	{
+		public:
+			str Name { get; private set; }
+			str ContentType { get; private set; }
+			u8[] Data { get; private set; }
+
+			new(str name, str contentType, u8[] data)
+			{
+				MailText.Check(name, "a file's name");
+				MailText.Check(contentType, "a content type");
+				loop (u8 c in contentType.Units())
+					if (c >= 127 || c == '"')
+						throw new FormatError("not a content type: " + contentType);
+				Name = name;
+				ContentType = contentType;
+				Data = data;
+			}
+	}
+
+	/// How the pieces of a message are written.
+	internal static class MailText
+	{
+		public:
+			static IsLetterOrDigit(u8 c) : bool => c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+
+			/// What goes in a header is one line.
+			static Check(str text, str what)
+			{
+				loop (u8 c in text.Units())
+					if (c < 32 && c != 9 || c == 127)
+						throw new FormatError(what + " of a message has a control character or a line break");
+			}
+
+			static IsPlain(str text) : bool
+			{
+				loop (u8 c in text.Units())
+					if (c < 32 || c > 126)
+						return false;
+				return true;
+			}
+
+			/// A header's free text: as it is when it is ASCII, else in encoded words (RFC 2047) that cut no character.
+			static Encoded(str text) : str
+			{
+				if (IsPlain(text) && text.IndexOf("=?") < 0)
+					return text;
+				StringBuilder made = new StringBuilder();
+				i32 start = 0;
+				loop (start < text.Length)
+				{
+					// 39 bytes are 52 Base64 letters: with `=?utf-8?B?` and `?=` the word fits in a line after `Subject:`.
+					i32 end = start + 39 < text.Length ? start + 39 : text.Length;
+					loop (end < text.Length && (text[end] & 0xC0) == 0x80)
+						end--;
+					if (start > 0)
+						made.Append(" ");
+					made.Append("=?utf-8?B?" + Convert.ToBase64String(text.Substring(start, end - start).Units()) + "?=");
+					start = end;
+				}
+				return made.ToString();
+			}
+
+			/// The name before an address.
+			static Phrase(str name) : str
+			{
+				if (!IsPlain(name) || name.IndexOf("=?") >= 0)
+					return Encoded(name);
+				bool atoms = true;
+				loop (u8 c in name.Units())
+					if (!IsLetterOrDigit(c) && c != ' ' && c != '-' && c != '_' && c != '\'')
+						atoms = false;
+				return atoms ? name : "\"" + name.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+			}
+
+			/// `name: value` with its line breaks at spaces, so that lines stay near 76 characters when they can.
+			static Header(StringBuilder to, str name, str value)
+			{
+				str line = name + ":";
+				loop (str word in value.Split(' '))
+				{
+					if (line.Length + 1 + word.Length > 76 && line.Trim().Length > 0 && !line.EndsWith(":") && word.Length > 0)
+					{
+						to.Append(line + "\r\n");
+						line = "";
+					}
+					line = line + " " + word;
+				}
+				to.Append(line + "\r\n");
+			}
+
+			/// Text as quoted-printable: lines of up to 76 characters, every line break as CRLF.
+			static QuotedPrintable(StringBuilder to, str text)
+			{
+				str hex = "0123456789ABCDEF";
+				i32 column = 0;
+				i32 n = text.Length;
+				loop (i32 i = 0..n)
+				{
+					u8 c = text[i];
+					bool broken = c == 10 || c == 13;
+					if (broken)
+					{
+						if (c == 10 && i > 0 && text[i - 1] == 13)
+							continue;
+						to.Append("\r\n");
+						column = 0;
+						continue;
+					}
+					// A space at the end of a line would be lost on the way.
+					bool last = i + 1 == n || text[i + 1] == 10 || text[i + 1] == 13;
+					bool plain = c > 32 && c < 127 && c != '=' || (c == 32 || c == 9) && !last;
+					i32 width = plain ? 1 : 3;
+					if (column + width > 75)
+					{
+						to.Append("=\r\n");
+						column = 0;
+					}
+					if (plain)
+						to.Append(text, i, 1);
+					else
+						to.Append("=" + hex.Substring(c >> 4, 1) + hex.Substring(c & 15, 1));
+					column += width;
+				}
+				if (column > 0)
+					to.Append("\r\n");
+			}
+
+			static Base64(StringBuilder to, u8[] data)
+			{
+				loop (i32 i = 0; i < data.Length; i += 57)
+					to.Append(Convert.ToBase64String(data, i, data.Length - i < 57 ? data.Length - i : 57) + "\r\n");
+			}
+
+			static Random() : str => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+	}
+
+	/// A message to send.
+	public final class MailMessage
+	{
+		List<str> names;
+		List<str> values;
+
+		static Join(List<MailAddress> addresses) : str
+		{
+			StringBuilder all = new StringBuilder();
+			loop (i32 i = 0..addresses.Count)
+				all.Append((i > 0 ? ", " : "") + addresses[i].ToString());
+			return all.ToString();
+		}
+
+		static Part(StringBuilder to, str type, str text)
+		{
+			to.Append("Content-Type: " + type + "; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n");
+			MailText.QuotedPrintable(to, text);
+		}
+
+		/// What the message says: its text, its HTML, or both for the reader's program to choose.
+		Body(StringBuilder to)
+		{
+			if (Html.Length == 0)
+			{
+				Part(to, "text/plain", Text);
+				return;
+			}
+			if (Text.Length == 0)
+			{
+				Part(to, "text/html", Html);
+				return;
+			}
+			str boundary = "=_" + MailText.Random();
+			to.Append("Content-Type: multipart/alternative;\r\n boundary=\"" + boundary + "\"\r\n\r\n--" + boundary + "\r\n");
+			Part(to, "text/plain", Text);
+			to.Append("--" + boundary + "\r\n");
+			Part(to, "text/html", Html);
+			to.Append("--" + boundary + "--\r\n");
+		}
+
+		public:
+			MailAddress From;
+			List<MailAddress> To { get; private set; }
+			List<MailAddress> Cc { get; private set; }
+			/// Who also gets it, without the message saying so.
+			List<MailAddress> Bcc { get; private set; }
+			MailAddress? ReplyTo;
+			str Subject;
+			/// What it says as plain text and as HTML: one of them, or both (the reader's program chooses).
+			str Text;
+			str Html;
+			List<MailAttachment> Attachments { get; private set; }
+			/// When it was written (UTC).
+			DateTime Date;
+			/// Its own name, `<...@...>`: one is made for each message.
+			str MessageId { get; private set; }
+
+			new(MailAddress from)
+			{
+				From = from;
+				To = new List<MailAddress>();
+				Cc = new List<MailAddress>();
+				Bcc = new List<MailAddress>();
+				Attachments = new List<MailAttachment>();
+				Subject = "";
+				Text = "";
+				Html = "";
+				Date = DateTime.UtcNow;
+				MessageId = "<" + MailText.Random() + "@" + from.Domain + ">";
+				names = new List<str>();
+				values = new List<str>();
+			}
+
+			new(str from, str to, str subject, str text) : (MailAddress.Parse(from))
+			{
+				To.Add(MailAddress.Parse(to));
+				Subject = subject;
+				Text = text;
+			}
+
+			/// Another header, such as `List-Unsubscribe` (those the message writes itself are not for here).
+			AddHeader(str name, str value)
+			{
+				if (name.Length == 0)
+					throw new FormatError("a header without a name");
+				loop (u8 c in name.Units())
+					if (!MailText.IsLetterOrDigit(c) && c != '-')
+						throw new FormatError("not a header's name: " + name);
+				str lower = name.ToLower();
+				loop (str own in ["from", "to", "cc", "bcc", "reply-to", "subject", "date", "message-id", "mime-version", "content-type", "content-transfer-encoding"])
+					if (lower == own)
+						throw new ArgumentError("the message writes `" + name + "` itself");
+				MailText.Check(value, "a header");
+				names.Add(name);
+				values.Add(value);
+			}
+
+			/// The message as it travels (RFC 5322, lines ended by CRLF). Bcc is not in it.
+			override ToString() : str
+			{
+				MailText.Check(Subject, "the subject");
+				StringBuilder made = new StringBuilder();
+				MailText.Header(made, "From", From.ToString());
+				if (To.Count > 0)
+					MailText.Header(made, "To", Join(To));
+				else if (Cc.Count == 0)
+					made.Append("To: undisclosed-recipients:;\r\n");
+				if (Cc.Count > 0)
+					MailText.Header(made, "Cc", Join(Cc));
+				if (ReplyTo is MailAddress reply)
+					MailText.Header(made, "Reply-To", reply.ToString());
+				MailText.Header(made, "Subject", MailText.Encoded(Subject));
+				made.Append("Date: " + Date.ToString("ddd, dd MMM yyyy HH':'mm':'ss") + " +0000\r\n");
+				made.Append("Message-ID: " + MessageId + "\r\n");
+				loop (i32 i = 0..names.Count)
+					MailText.Header(made, names[i], MailText.Encoded(values[i]));
+				made.Append("MIME-Version: 1.0\r\n");
+				if (Attachments.Count == 0)
+				{
+					Body(made);
+					return made.ToString();
+				}
+				str boundary = "=_" + MailText.Random();
+				made.Append("Content-Type: multipart/mixed;\r\n boundary=\"" + boundary + "\"\r\n\r\n--" + boundary + "\r\n");
+				Body(made);
+				loop (MailAttachment file in Attachments)
+				{
+					made.Append("--" + boundary + "\r\nContent-Type: " + file.ContentType + "\r\nContent-Transfer-Encoding: base64\r\n");
+					// A name with other letters than ASCII's goes as RFC 2231 writes it.
+					if (MailText.IsPlain(file.Name))
+						made.Append("Content-Disposition: attachment;\r\n filename=\"" + file.Name.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"\r\n\r\n");
+					else
+						made.Append("Content-Disposition: attachment;\r\n filename*=utf-8''" + WebUtility.UrlEncode(file.Name) + "\r\n\r\n");
+					MailText.Base64(made, file.Data);
+				}
+				made.Append("--" + boundary + "--\r\n");
+				return made.ToString();
+			}
+	}
+
+	/// A mail server that refused, with the code it answered (0: it did not answer as a mail server does).
+	public class SmtpError : IOError
+	{
+		public:
+			i32 Code { get; private set; }
+
+			/// Whether the same message may be taken later (a full mailbox, a server that is busy).
+			bool IsTemporary { get => Code >= 400 && Code < 500; }
+
+			new(i32 code, str message) : base(message)
+			{
+				Code = code;
+			}
+	}
+
+	/// How the connection is kept private.
+	public enum SmtpSecurity
+	{
+		/// It starts in the clear and turns to TLS before anything is said (port 587). A server without it is an error.
+		StartTls,
+		/// TLS from the first byte (port 465).
+		Tls,
+		/// None: only for a server on this machine or a network of one's own. No password is ever sent on it.
+		None
+	}
+
+	/// The connection with a mail server: lines out, answers in.
+	internal final class SmtpConnection
+	{
+		TcpClient client;
+		Stream stream;
+		u8[] buffer;
+		i32 at;
+		i32 filled;
+
+		Line() : str
+		{
+			StringBuilder line = new StringBuilder();
+			loop (true)
+			{
+				if (at == filled)
+				{
+					at = 0;
+					filled = stream.Read(buffer, 0, buffer.Length);
+					if (filled <= 0)
+					{
+						filled = 0;
+						throw new SmtpError(0, "the mail server closed the connection");
+					}
+				}
+				i32 start = at;
+				loop (at < filled && buffer[at] != 10)
+					at++;
+				line.Append(Encoding.UTF8.GetString(buffer, start, at - start));
+				if (line.Length > 4096)
+					throw new SmtpError(0, "the mail server answered a line that is too long");
+				if (at < filled)
+				{
+					at++;
+					return line.ToString().Trim();
+				}
+			}
+		}
+
+		public:
+			bool Encrypted { get; private set; }
+			/// The lines of the last answer, without their codes.
+			List<str> Said { get; private set; }
+
+			new(TcpClient client)
+			{
+				this.client = client;
+				stream = client.Stream;
+				buffer = new u8[4096];
+				Said = new List<str>();
+			}
+
+			Secure(str host, TlsCertificate? trusted)
+			{
+				// What came before the encryption may be another's words: it must not count as the server's.
+				if (at != filled)
+					throw new SmtpError(0, "the mail server said more than it was asked before the encryption");
+				stream = TlsStream.Client(stream, host, trusted);
+				Encrypted = true;
+			}
+
+			Write(str text)
+			{
+				u8[] bytes = text.Units();
+				stream.Write(bytes, 0, bytes.Length);
+				stream.Flush();
+			}
+
+			/// The answer's code; its lines stay in Said.
+			Answer() : i32
+			{
+				Said = new List<str>();
+				loop (true)
+				{
+					str line = Line();
+					if (line.Length < 3 || Int32.TryParse(line.Substring(0, 3)) is not i32 code || code < 200 || code > 599)
+						throw new SmtpError(0, "what answered is not a mail server");
+					Said.Add(line.Length > 4 ? line.Substring(4) : "");
+					if (line.Length == 3 || line[3] != '-')
+						return code;
+					if (Said.Count > 200)
+						throw new SmtpError(0, "the mail server's answer does not end");
+				}
+			}
+
+			/// Sends a line and takes its answer, which has to start with `family` (2 or 3); `what` says it in an error.
+			Ask(str line, i32 family, str what)
+			{
+				Write(line + "\r\n");
+				Expect(family, what);
+			}
+
+			Expect(i32 family, str what)
+			{
+				i32 code = Answer();
+				if (code / 100 != family)
+					throw new SmtpError(code, "the mail server refused " + what + ": " + code + " " + String.Join(" ", Said));
+			}
+
+			Close() { stream.Close(); client.Close(); }
+	}
+
+	/// Gives messages to a mail server.
+	public final class SmtpClient
+	{
+		/// What the server offers (the answer to EHLO).
+		static Has(SmtpConnection connection, str extension) : bool
+		{
+			loop (str line in connection.Said)
+				if (line.ToUpper() == extension || line.ToUpper().StartsWith(extension + " "))
+					return true;
+			return false;
+		}
+
+		SignIn(SmtpConnection connection)
+		{
+			if (!connection.Encrypted)
+				throw new SmtpError(0, "the password is not sent on a connection without TLS");
+			str offered = "";
+			loop (str line in connection.Said)
+				if (line.ToUpper().StartsWith("AUTH ") || line.ToUpper().StartsWith("AUTH="))
+					offered = offered + " " + line.Substring(5).ToUpper();
+			offered = offered + " ";
+			if (offered.Contains(" PLAIN "))
+			{
+				connection.Ask("AUTH PLAIN " + Convert.ToBase64String(("\0" + User + "\0" + Password).Units()), 2, "the user or the password");
+				return;
+			}
+			if (!offered.Contains(" LOGIN "))
+				throw new SmtpError(0, "the mail server takes no password in a way this client knows (PLAIN, LOGIN)");
+			connection.Ask("AUTH LOGIN", 3, "the sign-in");
+			connection.Ask(Convert.ToBase64String(User.Units()), 3, "the user");
+			connection.Ask(Convert.ToBase64String(Password.Units()), 2, "the user or the password");
+		}
+
+		static Deliver(SmtpConnection connection, MailMessage message)
+		{
+			List<str> recipients = new List<str>();
+			HashSet<str> seen = new HashSet<str>();
+			loop (List<MailAddress> some in [message.To, message.Cc, message.Bcc])
+				loop (MailAddress address in some)
+					if (seen.Add(address.Address))
+						recipients.Add(address.Address);
+			if (recipients.Count == 0)
+				throw new ArgumentError("the message is for nobody");
+			str text = message.ToString();
+			connection.Ask("MAIL FROM:<" + message.From.Address + ">", 2, "the sender " + message.From.Address);
+			loop (str recipient in recipients)
+				connection.Ask("RCPT TO:<" + recipient + ">", 2, "the recipient " + recipient);
+			connection.Ask("DATA", 3, "the message");
+			// A line with only a point ends the message: one that starts with a point gets another.
+			if (text.StartsWith("."))
+				text = "." + text;
+			connection.Write(text.Replace("\r\n.", "\r\n..") + ".\r\n");
+			connection.Expect(2, "the message");
+		}
+
+		public:
+			str Host;
+			i32 Port;
+			SmtpSecurity Security;
+			/// Who sends, for a server that asks ("": none is said).
+			str User;
+			str Password;
+			/// The longest wait for an answer, in milliseconds.
+			i32 Timeout;
+			/// A certificate to trust besides the system's (a server of one's own).
+			TlsCertificate? Trusted;
+			/// The name this machine gives the server ("": the sender's domain).
+			str HelloName;
+
+			/// Port 465 is TLS from the start; any other turns to TLS before anything is said.
+			new(str host, i32 port)
+			{
+				Host = host;
+				Port = port;
+				Security = port == 465 ? SmtpSecurity.Tls : SmtpSecurity.StartTls;
+				User = "";
+				Password = "";
+				Timeout = 30000;
+				HelloName = "";
+			}
+
+			/// Sends the message: it returns when the server took it for every recipient. One that is refused is an SmtpError,
+			/// and then nobody got it.
+			Send(MailMessage message) { Send([message]); }
+
+			/// Sends several on one connection, in order. The first that is refused stops the rest.
+			Send(MailMessage[] messages)
+			{
+				if (messages.Length == 0)
+					return;
+				str hello = HelloName.Length > 0 ? HelloName : messages[0].From.Domain;
+				MailText.Check(hello, "the name this machine gives");
+				TcpClient client = TcpClient.Connect(Host, Port);
+				SmtpConnection connection = new SmtpConnection(client);
+				try
+				{
+					client.ReceiveTimeout = Timeout;
+					client.SendTimeout = Timeout;
+					if (Security == SmtpSecurity.Tls)
+						connection.Secure(Host, Trusted);
+					connection.Expect(2, "the connection");
+					connection.Ask("EHLO " + hello, 2, "the greeting");
+					if (Security == SmtpSecurity.StartTls)
+					{
+						if (!Has(connection, "STARTTLS"))
+							throw new SmtpError(0, "the mail server does not offer TLS (STARTTLS): " + Host + ":" + Port);
+						connection.Ask("STARTTLS", 2, "to start the encryption");
+						connection.Secure(Host, Trusted);
+						connection.Ask("EHLO " + hello, 2, "the greeting");
+					}
+					if (User.Length > 0)
+						SignIn(connection);
+					loop (MailMessage message in messages)
+						Deliver(connection, message);
+					// It has the messages: how it says goodbye changes nothing.
+					try
+					{
+						connection.Ask("QUIT", 2, "to end");
+					}
+					catch (IOError e)
+					{
+					}
+				}
+				finally
+				{
+					connection.Close();
+				}
+			}
+	}
+}

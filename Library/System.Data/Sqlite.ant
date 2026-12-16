@@ -1,5 +1,6 @@
-// SQLite through its C library (sqlite3.dll; a project names it in DEPS: `lib: native/sqlite3.dll`). Handles are kept as
-// numbers; text crosses as UTF-8 (SQLite's own), copied once each way.
+// SQLite through its C library: the sqlite3.dll next to the program (a project names it in DEPS: `lib: native/sqlite3.dll`),
+// or else the one Windows has. Handles are kept as numbers;
+// text crosses as UTF-8 (SQLite's own), copied once each way.
 
 import System;
 import System.Runtime.InteropServices;
@@ -23,11 +24,13 @@ into namespace System.Data.Sqlite
 			const i32 OpenUri = 64;
 
 			[Import("sqlite3.dll")] unsafe static sqlite3_open_v2(str filename, i64* db, i32 flags, str? vfs) : i32;
+			[Import("sqlite3.dll")] static sqlite3_initialize() : i32;
 			[Import("sqlite3.dll")] static sqlite3_close_v2(i64 db) : i32;
 			[Import("sqlite3.dll")] unsafe static sqlite3_errmsg(i64 db) : u8*;
 			[Import("sqlite3.dll")] unsafe static sqlite3_errstr(i32 code) : u8*;
 			[Import("sqlite3.dll")] static sqlite3_extended_errcode(i64 db) : i32;
 			[Import("sqlite3.dll")] static sqlite3_exec(i64 db, str sql, i64 callback, i64 argument, i64 errors) : i32;
+			[Import("sqlite3.dll")] static sqlite3_get_autocommit(i64 db) : i32;
 			[Import("sqlite3.dll")] static sqlite3_changes64(i64 db) : i64;
 			[Import("sqlite3.dll")] static sqlite3_last_insert_rowid(i64 db) : i64;
 			[Import("sqlite3.dll")] static sqlite3_busy_timeout(i64 db, i32 milliseconds) : i32;
@@ -102,7 +105,10 @@ into namespace System.Data.Sqlite
 			{
 				i64 handle = 0;
 				i32 flags = readOnly ? Native.OpenReadOnly : Native.OpenReadWrite | Native.OpenCreate;
-				i32 code;
+				// A library built to not start by itself crashes without this; on any other it does nothing.
+				i32 code = Native.sqlite3_initialize();
+				if (code != Native.Ok)
+					throw new DataError("SQLite does not start", code);
 				unsafe
 				{
 					code = Native.sqlite3_open_v2(path, &handle, flags | Native.OpenUri, null);
@@ -169,6 +175,7 @@ into namespace System.Data.Sqlite
 			BusyTimeout(i32 milliseconds) { Native.sqlite3_busy_timeout(db, milliseconds); }
 
 			override IsOpen() : bool => db != 0;
+			override IsClean() : bool => db != 0 && Native.sqlite3_get_autocommit(db) != 0;
 
 			override Close()
 			{
@@ -222,7 +229,8 @@ into namespace System.Data.Sqlite
 				}
 				unsafe
 				{
-					Check(Native.sqlite3_bind_blob(Live(), index, &value[0], value.Length, Native.Transient));
+					i32 valueLength = value.Length;
+					Check(Native.sqlite3_bind_blob(Live(), index, &value[0], valueLength, Native.Transient));
 				}
 			}
 

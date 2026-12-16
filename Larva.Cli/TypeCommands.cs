@@ -7,7 +7,8 @@ using Larva.Hir.Services;
 /// <summary>
 /// Looking at types from the command line, in any language's view:
 /// <list type="bullet">
-/// <item><c>larva types [namespace]</c>: the namespaces and their types (all of them, or one namespace's).</item>
+/// <item><c>larva types [namespace]</c>: the namespaces and their types (all of them, or one namespace's);
+/// <c>--json</c>: with their members, declarations and documentation, for a program to read.</item>
 /// <item><c>larva show Type</c>: a type decompiled to the language (<c>--no-bodies</c>: declarations only).</item>
 /// <item><c>larva search query</c>: types and members by name (<c>sb</c> finds StringBuilder).</item>
 /// </list>
@@ -24,7 +25,7 @@ internal static class TypeCommands
         var words = new List<string>();
         string? language = null;
         string? core = null;
-        bool bodies = true, nonPublic = true;
+        bool bodies = true, nonPublic = true, json = false;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -40,6 +41,9 @@ internal static class TypeCommands
                     break;
                 case "--no-bodies":
                     bodies = false;
+                    break;
+                case "--json" when command == "types":
+                    json = true;
                     break;
                 case "--public":
                     nonPublic = false;
@@ -66,6 +70,8 @@ internal static class TypeCommands
                     break;
             }
         }
+        if (json)
+            command = Larva.Hir.Services.CatalogCommands.TypesJson;
         // The program's sources, compiled by their language: the catalog's first assembly.
         LanguagePack? sourceLanguage = null;
         if (sources.Count > 0 && (sourceLanguage = SourceBuild.Language(sources)) is null)
@@ -134,6 +140,11 @@ internal static class TypeCommands
         catch (LanguagePackException e)
         {
             Console.Error.WriteLine($"larva: {e.Message}");
+            return 1;
+        }
+        if (json && result?["output"]?.GetValue<string>().StartsWith('{') != true)
+        {
+            Console.Error.WriteLine("larva: the language's pack is older than `larva types --json`; update it (larva languages update)");
             return 1;
         }
         Console.Write(result?["output"]?.GetValue<string>());

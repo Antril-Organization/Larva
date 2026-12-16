@@ -210,6 +210,17 @@ namespace Larva.Native
             ["larva_net_port"] = (nint)(delegate* unmanaged<long, long>)&NetPort,
             ["larva_proc_start"] = (nint)(delegate* unmanaged<long*, long*, long>)&ProcStart,
             ["larva_proc_wait"] = (nint)(delegate* unmanaged<long, long>)&ProcWait,
+            ["larva_net_listen_at"] = (nint)(delegate* unmanaged<long*, long, long>)&NetListenAt,
+            ["larva_net_option"] = (nint)(delegate* unmanaged<long, long, long, long>)&NetOption,
+            ["larva_net_peer"] = (nint)(delegate* unmanaged<long, long*, long>)&NetPeer,
+            ["larva_proc_spawn"] = (nint)(delegate* unmanaged<long*, long*, long*, long*, long, long, long>)&ProcSpawn,
+            ["larva_proc_pipe"] = (nint)(delegate* unmanaged<long, long, long>)&ProcPipe,
+            ["larva_proc_poll"] = (nint)(delegate* unmanaged<long, long, long>)&ProcPoll,
+            ["larva_proc_kill"] = (nint)(delegate* unmanaged<long, long>)&ProcKill,
+            ["larva_file_more"] = (nint)(delegate* unmanaged<long, long*, long*, long>)&FileMore,
+            ["larva_host_start"] = (nint)(delegate* unmanaged<long*, long>)&HostStart,
+            ["larva_host_wait"] = (nint)(delegate* unmanaged<long, long>)&HostWait,
+            ["larva_host_end"] = (nint)(delegate* unmanaged<long, long>)&HostEnd,
             ["larva_math_sqrt"] = (nint)(delegate* unmanaged<long, long>)&MathSqrt,
             ["larva_math_sin"] = (nint)(delegate* unmanaged<long, long>)&MathSin,
             ["larva_math_cos"] = (nint)(delegate* unmanaged<long, long>)&MathCos,
@@ -370,6 +381,15 @@ namespace Larva.Native
         {
             environmentValue = Environment.GetEnvironmentVariable(Text(name));
             return environmentValue?.Length ?? -1;
+        }
+
+        [UnmanagedCallersOnly]
+        private static long FileMore(long what, long* path, long* to)
+        {
+            long result = Larva.IR.HostStreams.FileMore(what, Text(path), Text(to), out string? said);
+            if (what >= 8)
+                environmentValue = said;
+            return result;
         }
 
         [UnmanagedCallersOnly]
@@ -593,6 +613,54 @@ namespace Larva.Native
 
         [UnmanagedCallersOnly]
         private static long ProcWait(long handle) => Blocking(() => streams.Wait(handle));
+
+        [UnmanagedCallersOnly]
+        private static long NetListenAt(long* host, long port) => streams.ListenAt(Text(host), port);
+
+        [UnmanagedCallersOnly]
+        private static long NetOption(long handle, long option, long value) => streams.Option(handle, option, value);
+
+        [UnmanagedCallersOnly]
+        private static long NetPeer(long handle, long* bytes)
+        {
+            if (streams.Peer(handle) is not { } text)
+                return -1;
+            byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(text);
+            if (utf8.Length > bytes[0])
+                return -1;
+            utf8.CopyTo(new Span<byte>(bytes + 1, utf8.Length));
+            return utf8.Length;
+        }
+
+        [UnmanagedCallersOnly]
+        private static long ProcSpawn(long* command, long* arguments, long* directory, long* environment, long flags, long memory)
+        {
+            string program = Text(command), args = Text(arguments), folder = Text(directory), changes = Text(environment);
+            return streams.Spawn(program, args, folder, changes, flags, memory);
+        }
+
+        [UnmanagedCallersOnly]
+        private static long ProcPipe(long handle, long which) => streams.Pipe(handle, which);
+
+        [UnmanagedCallersOnly]
+        private static long ProcPoll(long handle, long milliseconds) => Blocking(() => streams.Poll(handle, milliseconds));
+
+        [UnmanagedCallersOnly]
+        private static long ProcKill(long handle) => streams.Kill(handle);
+
+        // A program run in here is told to end with the process that runs it.
+        [UnmanagedCallersOnly]
+        private static long HostStart(long* name) => 0;
+
+        [UnmanagedCallersOnly]
+        private static long HostWait(long milliseconds) => Blocking(() =>
+        {
+            Thread.Sleep(milliseconds < 0 ? Timeout.Infinite : (int)Math.Min(milliseconds, int.MaxValue));
+            return 0L;
+        });
+
+        [UnmanagedCallersOnly]
+        private static long HostEnd(long code) => 0;
 
         // System.Math: floats as their bits.
         [UnmanagedCallersOnly]

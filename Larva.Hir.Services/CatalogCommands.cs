@@ -6,6 +6,9 @@ namespace Larva.Hir.Services
     /// </summary>
     public static class CatalogCommands
     {
+        /// <summary>The command of <c>larva types --json</c>: the same types as <see cref="CatalogJson"/> writes them.</summary>
+        public const string TypesJson = "types.json";
+
         /// <summary>The command's output written to <paramref name="output"/>, problems to <paramref name="error"/>: its exit code.</summary>
         public static int Run(string command, HirCatalog catalog, LanguageView view, IReadOnlyList<string> words, DecompileOptions options,
             TextWriter output, TextWriter error)
@@ -14,6 +17,9 @@ namespace Larva.Hir.Services
             {
                 case "types":
                     Types(catalog, view, words.FirstOrDefault(), output);
+                    return 0;
+                case TypesJson:
+                    output.WriteLine(CatalogJson.Write(catalog, view, words.FirstOrDefault(), options.NonPublic));
                     return 0;
                 case "show":
                 {

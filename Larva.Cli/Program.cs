@@ -29,9 +29,10 @@ const string Usage = """
            larva bind <lib.dll|lib.so> <api.bind> [-o <Name.dll>] [--source Name.ext] [--core <dir>]   (--list <lib>: its exports)
            larva polyglot names <Lib.dll> [--lang c,csharp,python,java,typescript] [<filter>]   a library's names in other languages
            larva polyglot build [<Lib.dll>|<project.queen>] --lang c,csharp [-o <folder>]   the library for C and C# (a folder each)
-           larva types  [--lang <language>|hir] [--lib X.dll]... [source file]... [namespace]
+           larva types  [--lang <language>|hir] [--json] [--public] [--lib X.dll]... [source file]... [namespace]   (--json: types and members, for a program to read)
            larva show   [--lang <language>|hir] [--no-bodies] [--public] [--lib X.dll]... [source file]... <Type>...
            larva search [--lang <language>|hir] [--lib X.dll]... [source file]... <query>
+           larva tokens [--lang <language>] <source file|->...    a text's parts as JSON, to color it
            larva languages                                    the language packs installed, checked
            larva languages search [<text>] | install <id>[@<version>] | update [<id>] | remove <id>   [--provider <url>]   languages from a registry
            larva languages publish <folder> [--key <author.pem>] | status <request-id>   [--provider <url>]   publish a language (larva languages: details)
@@ -75,6 +76,8 @@ if (args.Length >= 1 && args[0] == "languages")
     return LanguagesCommand.Run(args[1..]);
 if (args.Length >= 1 && args[0] == "lsp")
     return LspServer.Run(args[1..]);
+if (args.Length >= 1 && args[0] == "tokens")
+    return TokensCommand.Run(args[1..]);
 if (args.Length >= 1 && args[0] is "types" or "show" or "search")
     return TypeCommands.Run(args[0], args[1..]);
 if (args.Length >= 1 && args[0] == "bind")

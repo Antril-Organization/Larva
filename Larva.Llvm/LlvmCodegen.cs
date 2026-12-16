@@ -423,6 +423,17 @@ namespace Larva.Llvm
             Runtime("larva_net_port", i64, i64);
             Runtime("larva_proc_start", i64, ptr, ptr);
             Runtime("larva_proc_wait", i64, i64);
+            Runtime("larva_net_listen_at", i64, ptr, i64);
+            Runtime("larva_net_option", i64, i64, i64, i64);
+            Runtime("larva_net_peer", i64, i64, ptr);
+            Runtime("larva_proc_spawn", i64, ptr, ptr, ptr, ptr, i64, i64);
+            Runtime("larva_proc_pipe", i64, i64, i64);
+            Runtime("larva_proc_poll", i64, i64, i64);
+            Runtime("larva_proc_kill", i64, i64);
+            Runtime("larva_host_start", i64, ptr);
+            Runtime("larva_file_more", i64, i64, ptr, ptr);
+            Runtime("larva_host_wait", i64, i64);
+            Runtime("larva_host_end", i64, i64);
             Runtime("larva_handle_new", i64, ptr);
             Runtime("larva_handle_get", ptr, i64);
             Runtime("larva_handle_free", v, i64);
@@ -1191,6 +1202,7 @@ namespace Larva.Llvm
             private readonly LLVMValueRef[] locals;
             private readonly Dictionary<Place, LLVMValueRef> flags = [];
             private readonly List<LLVMValueRef> pinSlots = [];
+            private int pinsUsed;
             private LLVMBasicBlockRef entry;
             private LLVMBasicBlockRef[] blocks = [];
             private Location current;
@@ -1322,6 +1334,7 @@ namespace Larva.Llvm
                 var loopHeaders = LoopHeaders();
                 // Safepoints: every loop header, and the entry of a function that can be re-entered without a loop.
                 bool entryPoll = EntryPoll;
+                PlanPins();
                 for (int i = 0; i < function.Blocks.Length; i++)
                 {
                     b.PositionAtEnd(blocks[i]);
@@ -1472,7 +1485,17 @@ namespace Larva.Llvm
                         for (int l = 1; l < function.Locals.Length; l++)
                             ReleaseOwned(new Place(l), []);
                         foreach (var slot in pinSlots)
-                            cg.CallRuntime("larva_unpin", b.BuildLoad2(cg.ptr, slot, ""));
+                        {
+                            // A way out that passed no borrow holds none: its slot is still null, which LLVM sees.
+                            var held = b.BuildLoad2(cg.ptr, slot, "");
+                            var unpin = fn.AppendBasicBlock("unpin");
+                            var unpinned = fn.AppendBasicBlock("unpinned");
+                            b.BuildCondBr(b.BuildIsNotNull(held, ""), unpin, unpinned);
+                            b.PositionAtEnd(unpin);
+                            cg.CallRuntime("larva_unpin", held);
+                            b.BuildBr(unpinned);
+                            b.PositionAtEnd(unpinned);
+                        }
                         if (caughtPayload.Handle != IntPtr.Zero)
                             cg.CallRuntime("larva_free", b.BuildLoad2(cg.ptr, caughtPayload, ""));
                         if (function.ReturnType.IsUnit)
@@ -2489,31 +2512,64 @@ namespace Larva.Llvm
                 b.BuildCall2(type, escape, slots.ToArray(), "");
             }
 
-            /// <summary>Moving GCs: a borrow inside a <c>gc</c> object pins it until the function returns.</summary>
-            private void PinIfInsideGcObject(Place place)
+            /// <summary>
+            /// Moving GCs: each borrow inside a <c>gc</c> object gets a pin slot, null at entry. All of them before any block is
+            /// written: a return may come before a borrow in the function's blocks and after it when it runs, and has to give
+            /// that pin back too (else the object, and what it reaches, stays for ever).
+            /// </summary>
+            private void PlanPins()
             {
                 if (!cg.module.Any(GcCapabilities.Moving, gc) || !MayCollect)
                     return;
+                foreach (var block in function.Blocks)
+                {
+                    foreach (var statement in block.Statements)
+                    {
+                        if (statement is AssignStatement { Value: RefRvalue reference } && PinnedHandle(reference.Place) is not null)
+                            pinSlots.Add(PinSlot());
+                    }
+                }
+            }
+
+            /// <summary>A pin slot, made where the function starts.</summary>
+            private LLVMValueRef PinSlot()
+            {
+                var here = b.InsertBlock;
+                if (entry.FirstInstruction.Handle != IntPtr.Zero)
+                    b.PositionBefore(entry.FirstInstruction);
+                else
+                    b.PositionAtEnd(entry);
+                var slot = b.BuildAlloca(cg.ptr, "pin");
+                b.BuildStore(LLVMValueRef.CreateConstNull(cg.ptr), slot);
+                b.PositionAtEnd(here);
+                return slot;
+            }
+
+            private Place? PinnedHandle(Place place)
+            {
                 for (int j = 0; j < place.Projections.Length; j++)
                 {
                     var handle = new Place(place.Local, place.Projections[..j]);
                     if (place.Projections[j] is DerefProjection && function.TypeOf(handle, module).Unoptional() is GcType)
-                    {
-                        var value = Load(handle);
-                        var here = b.InsertBlock;
-                        b.PositionBefore(entry.FirstInstruction);
-                        var slot = b.BuildAlloca(cg.ptr, "pin");
-                        b.BuildStore(LLVMValueRef.CreateConstNull(cg.ptr), slot);
-                        b.PositionAtEnd(here);
-                        // One pin per site per activation: in a loop, the previous pass's pin is given back first (the slot is
-                        // null before the first), else the runtime's pin stack grows with every pass until the return.
-                        cg.CallRuntime("larva_unpin", b.BuildLoad2(cg.ptr, slot, ""));
-                        cg.CallRuntime("larva_pin", value);
-                        b.BuildStore(value, slot);
-                        pinSlots.Add(slot);
-                        return;
-                    }
+                        return handle;
                 }
+                return null;
+            }
+
+            /// <summary>Moving GCs: a borrow inside a <c>gc</c> object pins it until the function returns.</summary>
+            private void PinIfInsideGcObject(Place place)
+            {
+                if (!cg.module.Any(GcCapabilities.Moving, gc) || !MayCollect || PinnedHandle(place) is not { } handle)
+                    return;
+                if (pinsUsed == pinSlots.Count)
+                    throw new LlvmBackendException($"`{function.Name}` borrows inside an object where no pin was planned");
+                var slot = pinSlots[pinsUsed++];
+                var value = Load(handle);
+                // One pin per site per activation: in a loop, the previous pass's pin is given back first (the slot is null
+                // before the first), else the runtime's pin stack grows with every pass until the return.
+                cg.CallRuntime("larva_unpin", b.BuildLoad2(cg.ptr, slot, ""));
+                cg.CallRuntime("larva_pin", value);
+                b.BuildStore(value, slot);
             }
 
             /// <summary>

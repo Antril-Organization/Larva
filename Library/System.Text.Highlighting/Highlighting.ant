@@ -1,0 +1,726 @@
+// Code in colors, by the grammars editors use (TextMate grammars: JSON with regular expressions, what a Visual Studio
+// Code extension has in `syntaxes`). A grammar gives each piece of a text its scopes (`string.quoted.double.antril`),
+// and a Theme turns scopes into the names a page has styles for.
+//
+// What it reads of a grammar: `match`, `begin`/`end`, `name`, `contentName`, the captures (with patterns of their own),
+// `include` (`#name`, `$self`, `$base`, another grammar's scope) and injections. What it does not: `while`, an `end`
+// with `\1`, and what Regex does not support; a rule that uses them is an ArgumentError when a text gets to it.
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Text;
+import System.Threading;
+
+into namespace System.Text.Highlighting
+{
+	/// The scopes of a piece of text, from the innermost to the grammar's own.
+	public final class Scope
+	{
+		public:
+			str Name;
+			Scope? Outer;
+
+			new(str name, Scope? outer)
+			{
+				Name = name;
+				Outer = outer;
+			}
+
+			/// `outer` with the scopes of `names` (separated by spaces) inside it, in order.
+			static Inside(Scope? outer, str names) : Scope?
+			{
+				Scope? inner = outer;
+				loop (str name in names.Split(' '))
+					if (name.Length > 0)
+						inner = new Scope(name, inner);
+				return inner;
+			}
+
+			/// Whether a scope is `selector`, or a kind of it (`string` is every `string.…`).
+			static IsA(str name, str selector) : bool =>
+				name.StartsWith(selector) && (name.Length == selector.Length || name[selector.Length] == '.');
+
+			/// Whether this one or one around it is `selector`.
+			Has(str selector) : bool
+			{
+				Scope? at = this;
+				loop (at is Scope scope)
+				{
+					if (IsA(scope.Name, selector))
+						return true;
+					at = scope.Outer;
+				}
+				return false;
+			}
+	}
+
+	/// A piece of a text: its place, in units, and its scopes. A piece never goes past the end of a line.
+	public final class CodePiece
+	{
+		public:
+			i32 Start;
+			i32 Length;
+			Scope Scopes;
+
+			new(i32 start, i32 length, Scope scopes)
+			{
+				Start = start;
+				Length = length;
+				Scopes = scopes;
+			}
+	}
+
+	/// What a page calls each scope: `theme.Add("string", "s")`. The innermost scope that has a name decides, by its longest
+	/// selector; a name of "" leaves the text plain.
+	public final class Theme
+	{
+		Dictionary<str, str> names;
+
+		public:
+			new() { names = new Dictionary<str, str>(); }
+
+			/// `selectors`: one scope, or several separated by commas.
+			Add(str selectors, str name) : Theme
+			{
+				loop (str selector in selectors.Split(','))
+					names.Set(selector.Trim(), name);
+				return this;
+			}
+
+			NameOf(Scope scopes) : str
+			{
+				Scope? at = scopes;
+				loop (at is Scope scope)
+				{
+					str selector = scope.Name;
+					loop (selector.Length > 0)
+					{
+						if (names.ContainsKey(selector))
+							return names.Get(selector);
+						i32 dot = selector.LastIndexOf('.');
+						selector = dot < 0 ? "" : selector.Substring(0, dot);
+					}
+					at = scope.Outer;
+				}
+				return "";
+			}
+	}
+
+	/// A rule of a grammar.
+	public final class GrammarRule
+	{
+		public:
+			Grammar Owner;
+			/// `match`, or `begin`; null when the rule only gathers others.
+			str? Start;
+			/// `end`, when it has a `begin`.
+			str? End;
+			str Name;
+			str ContentName;
+			/// What it includes, when it is nothing else.
+			str Include;
+			List<GrammarRule> Patterns;
+			Dictionary<i32, GrammarRule> Captures;
+			Dictionary<i32, GrammarRule> EndCaptures;
+			bool Unsupported;
+
+			// Made when a text first gets to the rule.
+			Regex? starts;
+			Regex? ends;
+
+			// What the highlighter knows of it: what it and its end match next on a line (each line has a number), and the last
+			// list of rules it was put in.
+			Match? Next;
+			i64 NextOn;
+			Match? NextEnd;
+			i64 NextEndOn;
+			i64 Gathered;
+
+			new(Grammar owner)
+			{
+				Owner = owner;
+				Name = "";
+				ContentName = "";
+				Include = "";
+				Patterns = new List<GrammarRule>();
+				Captures = new Dictionary<i32, GrammarRule>();
+				EndCaptures = Captures;
+			}
+
+			Regex Starts
+			{
+				get
+				{
+					if (starts is Regex made)
+						return made;
+					if (Unsupported)
+						throw new ArgumentError("grammar " + Owner.ScopeName + ": `while` is not supported");
+					Regex regex = Made(Start ?? "");
+					starts = regex;
+					return regex;
+				}
+			}
+
+			Regex Ends
+			{
+				get
+				{
+					if (ends is Regex made)
+						return made;
+					Regex regex = Made(End ?? "");
+					ends = regex;
+					return regex;
+				}
+			}
+
+			Made(str pattern) : Regex
+			{
+				try
+				{
+					return new Regex(pattern);
+				}
+				catch (ArgumentError e)
+				{
+					throw new ArgumentError("grammar " + Owner.ScopeName + ": `" + pattern + "`: " + e.Message);
+				}
+			}
+	}
+
+	/// A grammar: the rules of one scope. It belongs to the highlighter it is added to.
+	public final class Grammar
+	{
+		static Text(JsonValue value, str key) : str?
+		{
+			JsonValue? found = value.Get(key);
+			return found is JsonValue text && text.Kind == JsonKind.String ? text.AsString : null;
+		}
+
+		Captured(JsonValue value, str key) : Dictionary<i32, GrammarRule>?
+		{
+			if (value.Get(key) is not JsonValue captures || captures.Kind != JsonKind.Object)
+				return null;
+			Dictionary<i32, GrammarRule> rules = new Dictionary<i32, GrammarRule>();
+			loop (i32 i = 0..captures.Count)
+				if (Int32.TryParse(captures.KeyAt(i)) is i32 group)
+					rules.Set(group, Rule(captures.ValueAt(i)));
+			return rules;
+		}
+
+		RulesOf(JsonValue value) : List<GrammarRule>
+		{
+			List<GrammarRule> rules = new List<GrammarRule>();
+			if (value.Get("patterns") is JsonValue patterns && patterns.Kind == JsonKind.Array)
+				loop (i32 i = 0..patterns.Count)
+					rules.Add(Rule(patterns.At(i)));
+			return rules;
+		}
+
+		Rule(JsonValue value) : GrammarRule
+		{
+			GrammarRule rule = new GrammarRule(this);
+			rule.Name = Text(value, "name") ?? "";
+			rule.ContentName = Text(value, "contentName") ?? "";
+			rule.Include = Text(value, "include") ?? "";
+			rule.Start = Text(value, "match") ?? Text(value, "begin");
+			if (Text(value, "match") == null)
+				rule.End = Text(value, "end");
+			rule.Unsupported = value.Has("while");
+			rule.Patterns = RulesOf(value);
+			rule.Captures = Captured(value, "beginCaptures") ?? Captured(value, "captures") ?? rule.Captures;
+			rule.EndCaptures = Captured(value, "endCaptures") ?? Captured(value, "captures") ?? rule.EndCaptures;
+			return rule;
+		}
+
+		new()
+		{
+			ScopeName = "";
+			Injection = "";
+			Root = new GrammarRule(this);
+			Repository = new Dictionary<str, GrammarRule>();
+		}
+
+		public:
+			/// `source.antril`.
+			str ScopeName;
+			/// Where its rules go inside other grammars (`injectionSelector`), or "".
+			str Injection;
+			GrammarRule Root;
+			Dictionary<str, GrammarRule> Repository;
+
+			/// A grammar's JSON (a `.tmLanguage.json`).
+			static Parse(str json) : Grammar
+			{
+				JsonValue value = JsonValue.Parse(json);
+				Grammar grammar = new Grammar();
+				grammar.ScopeName = Text(value, "scopeName") ?? "";
+				if (grammar.ScopeName.Length == 0)
+					throw new ArgumentError("a grammar without a scopeName");
+				grammar.Injection = Text(value, "injectionSelector") ?? "";
+				grammar.Root.Patterns = grammar.RulesOf(value);
+				if (value.Get("repository") is JsonValue repository)
+					loop (i32 i = 0..repository.Count)
+						grammar.Repository.Set(repository.KeyAt(i), grammar.Rule(repository.ValueAt(i)));
+				return grammar;
+			}
+	}
+
+	/// A grammar put inside others: where (`L:meta.embedded.code - comment`), and whether it goes before their rules (`L:`).
+	public final class Injection
+	{
+		List<str> inside;
+		List<str> outside;
+
+		public:
+			Grammar Grammar;
+			bool First;
+
+			new(Grammar grammar, str selector)
+			{
+				Grammar = grammar;
+				str text = selector.Trim();
+				First = text.StartsWith("L:");
+				if (First || text.StartsWith("R:"))
+					text = text.Substring(2);
+				inside = new List<str>();
+				outside = new List<str>();
+				bool not = false;
+				loop (str word in text.Split(' '))
+				{
+					if (word == "-")
+						not = true;
+					else if (word.Length > 0)
+					{
+						(not ? outside : inside).Add(word);
+						not = false;
+					}
+				}
+			}
+
+			Goes(Scope scopes) : bool => inside.All(s => scopes.Has(s)) && !outside.Any(s => scopes.Has(s));
+	}
+
+	/// An open `begin`: what is inside it, until its `end`.
+	public final class OpenRule
+	{
+		public:
+			GrammarRule Rule;
+			OpenRule? Outer;
+			/// The scopes of its ends, and of what is between them.
+			Scope Around;
+			Scope Within;
+			/// Where the line was being read when it was opened (-1: on another line).
+			i32 At;
+
+			new(GrammarRule rule, OpenRule? outer, Scope around, Scope within, i32 at)
+			{
+				Rule = rule;
+				Outer = outer;
+				Around = around;
+				Within = within;
+				At = at;
+			}
+	}
+
+	/// The grammars of a program, and the languages they are for. Threads can share one: they take turns.
+	public final class Highlighter
+	{
+		Dictionary<str, Grammar> grammars;
+		Dictionary<str, str> languages;
+		List<Injection> injections;
+		Mutex turn;
+
+		// The line being read: what each rule finds next on it (a match holds until the place read goes past it).
+		u8[] line;
+		i32 lineStart;
+		i64 lineNumber;
+		i64 lines;
+		i64 lists;
+		List<CodePiece> pieces;
+
+		Put(i32 from, i32 to, Scope scopes)
+		{
+			if (to > from)
+				pieces.Add(new CodePiece(lineStart + from, to - from, scopes));
+		}
+
+		/// The rules that can start at a place, with those they include, in order.
+		Gather(List<GrammarRule> rules, Grammar main, List<GrammarRule> found, i64 list)
+		{
+			loop (GrammarRule rule in rules)
+			{
+				GrammarRule target = rule;
+				if (rule.Include.Length > 0)
+				{
+					str name = rule.Include;
+					i32 hash = name.IndexOf("#");
+					Grammar? owner = name == "$base" ? main : hash == 0 || name == "$self" ? rule.Owner : Named(hash < 0 ? name : name.Substring(0, hash));
+					// A grammar nobody added colors nothing (a page with CSS in it, without CSS's).
+					if (owner is not Grammar grammar)
+						continue;
+					if (hash < 0)
+						target = grammar.Root;
+					else
+					{
+						str key = name.Substring(hash + 1);
+						if (!grammar.Repository.ContainsKey(key))
+							continue;
+						target = grammar.Repository.Get(key);
+					}
+				}
+				if (target.Gathered == list)
+					continue;
+				target.Gathered = list;
+				if (target.Start != null)
+					found.Add(target);
+				else
+					Gather(target.Patterns, main, found, list);
+			}
+		}
+
+		Named(str scope) : Grammar?
+		{
+			return grammars.ContainsKey(scope) ? grammars.Get(scope) : null;
+		}
+
+		/// The next match of a rule on the line.
+		Next(GrammarRule rule, i32 at) : Match
+		{
+			if (rule.NextOn == lineNumber && rule.Next is Match last && (!last.Success || last.Index >= at))
+				return last;
+			Match match = rule.Starts.Match(line, at);
+			rule.Next = match;
+			rule.NextOn = lineNumber;
+			return match;
+		}
+
+		/// The next end of an open rule on the line.
+		NextEnd(GrammarRule rule, i32 at) : Match
+		{
+			if (rule.NextEndOn == lineNumber && rule.NextEnd is Match last && (!last.Success || last.Index >= at))
+				return last;
+			Match match = rule.Ends.Match(line, at);
+			rule.NextEnd = match;
+			rule.NextEndOn = lineNumber;
+			return match;
+		}
+
+		Turn(u8[] text)
+		{
+			line = text;
+			lines++;
+			lineNumber = lines;
+		}
+
+		/// The pieces of a match, by its captures.
+		Capture(Match match, Dictionary<i32, GrammarRule> captures, Scope scopes, Grammar main)
+		{
+			i32 end = match.Index + match.Length;
+			i32 at = match.Index;
+			// The captures open at `at`, the innermost last: their ends and scopes.
+			List<i32> closes = new List<i32>();
+			List<Scope> inside = new List<Scope>();
+			Scope now = scopes;
+			loop (i32 group = 0..match.GroupCount + 1)
+			{
+				if (!captures.ContainsKey(group))
+					continue;
+				i32 from = match.GroupIndex(group);
+				i32 length = match.GroupLength(group);
+				// One in a look ahead can start past the match: nothing of it is here.
+				if (from < at || length == 0 || from >= end)
+					continue;
+				i32 to = from + length > end ? end : from + length;
+				loop (closes.Count > 0 && closes[closes.Count - 1] <= from)
+				{
+					Put(at, closes[closes.Count - 1], now);
+					at = closes[closes.Count - 1];
+					now = inside[inside.Count - 1];
+					closes.RemoveAt(closes.Count - 1);
+					inside.RemoveAt(inside.Count - 1);
+				}
+				Put(at, from, now);
+				at = from;
+				GrammarRule rule = captures.Get(group);
+				Scope own = Scope.Inside(now, rule.Name) ?? now;
+				if (rule.Patterns.Count > 0)
+				{
+					Part(rule, own, main, from, to);
+					at = to;
+					continue;
+				}
+				closes.Add(to);
+				inside.Add(now);
+				now = own;
+			}
+			loop (closes.Count > 0)
+			{
+				Put(at, closes[closes.Count - 1], now);
+				at = closes[closes.Count - 1];
+				now = inside[inside.Count - 1];
+				closes.RemoveAt(closes.Count - 1);
+				inside.RemoveAt(inside.Count - 1);
+			}
+			Put(at, end, now);
+		}
+
+		/// A capture with patterns of its own: the line as if it ended where the capture does.
+		Part(GrammarRule rule, Scope scopes, Grammar main, i32 from, i32 to)
+		{
+			i64 number = lineNumber;
+			u8[] outer = line;
+			u8[] part = new u8[to];
+			Array.Copy(outer, 0, part, 0, to);
+			Turn(part);
+			Read(new OpenRule(rule, null, scopes, scopes, -1), main, from);
+			line = outer;
+			lineNumber = number;
+		}
+
+		/// Reads the line from `at` with a rule open; what is open after it.
+		Read(OpenRule first, Grammar main, i32 from) : OpenRule
+		{
+			OpenRule open = first;
+			i32 at = from;
+			loop (true)
+			{
+				GrammarRule? best = null;
+				Match? found = null;
+				bool closing = false;
+				if (open.Rule.End != null)
+				{
+					Match end = NextEnd(open.Rule, at);
+					if (end.Success)
+					{
+						found = end;
+						closing = true;
+					}
+				}
+				List<GrammarRule> rules = new List<GrammarRule>();
+				lists++;
+				Gather(open.Rule.Patterns, main, rules, lists);
+				loop (GrammarRule rule in rules)
+				{
+					if (found is Match so && so.Index == at)
+						break;
+					Match match = Next(rule, at);
+					if (match.Success && (found is not Match before || match.Index < before.Index))
+					{
+						found = match;
+						best = rule;
+						closing = false;
+					}
+				}
+				loop (Injection injection in injections)
+				{
+					if (!injection.Goes(open.Within))
+						continue;
+					List<GrammarRule> injected = new List<GrammarRule>();
+					lists++;
+					Gather(injection.Grammar.Root.Patterns, main, injected, lists);
+					// Before the grammar's own at the same place, when it says so; among its own, the first one.
+					bool before = injection.First;
+					loop (GrammarRule rule in injected)
+					{
+						Match match = Next(rule, at);
+						if (match.Success && (found is not Match other || match.Index < other.Index || before && match.Index == other.Index))
+						{
+							found = match;
+							best = rule;
+							closing = false;
+							before = false;
+						}
+					}
+				}
+				if (found is not Match match)
+				{
+					Put(at, line.Length, open.Within);
+					return open;
+				}
+				Put(at, match.Index, open.Within);
+				i32 end = match.Index + match.Length;
+				if (closing)
+				{
+					Capture(match, open.Rule.EndCaptures, open.Around, main);
+					bool stuck = end == at && open.At == at;
+					// The one a text starts with has no end: there is always another.
+					if (open.Outer is OpenRule outer)
+						open = outer;
+					at = end;
+					// Opened and closed with nothing in between: it would do so forever.
+					if (stuck)
+					{
+						Put(at, line.Length, open.Within);
+						return open;
+					}
+					continue;
+				}
+				if (best is not GrammarRule rule)
+					return open;
+				Scope around = Scope.Inside(open.Within, rule.Name) ?? open.Within;
+				Capture(match, rule.Captures, around, main);
+				if (rule.End != null)
+				{
+					// Opened again where it already is, without having moved: it would do so forever.
+					bool again = false;
+					OpenRule? one = open;
+					loop (end == at && one is OpenRule holder)
+					{
+						if (holder.Rule == rule && holder.At == at)
+							again = true;
+						one = holder.Outer;
+					}
+					if (!again)
+					{
+						open = new OpenRule(rule, open, around, Scope.Inside(around, rule.ContentName) ?? around, at);
+						at = end;
+						continue;
+					}
+				}
+				if (end == at)
+				{
+					Put(end, line.Length, open.Within);
+					return open;
+				}
+				at = end;
+			}
+		}
+
+		static HasFile(str folder, str name) : bool => File.Exists(Path.Combine(folder, name));
+
+		public:
+			new()
+			{
+				grammars = new Dictionary<str, Grammar>();
+				languages = new Dictionary<str, str>();
+				injections = new List<Injection>();
+				turn = new Mutex();
+				line = new u8[0];
+				pieces = new List<CodePiece>();
+			}
+
+			/// Adds a grammar (its `injectionSelector` puts it inside others). `language`: the name it has for Color, or "".
+			Add(Grammar grammar, str language)
+			{
+				grammars.Set(grammar.ScopeName, grammar);
+				if (language.Length > 0)
+					languages.Set(language, grammar.ScopeName);
+				if (grammar.Injection.Length > 0)
+					injections.Add(new Injection(grammar, grammar.Injection));
+			}
+
+			/// Adds the grammars of a Visual Studio Code extension: the folder with its `package.json`, whose
+			/// `contributes.grammars` says which they are and whose `contributes.languages` gives the languages' other names.
+			AddExtension(str folder)
+			{
+				if (!HasFile(folder, "package.json"))
+					throw new ArgumentError("no extension in `" + folder + "` (no package.json)");
+				JsonValue? contributes = JsonValue.Parse(File.ReadAllText(Path.Combine(folder, "package.json"))).Get("contributes");
+				if (contributes is not JsonValue given)
+					return;
+				if (given.Get("grammars") is JsonValue listed)
+				{
+					loop (i32 i = 0..listed.Count)
+					{
+						JsonValue one = listed.At(i);
+						if (one.Get("path") is JsonValue path)
+							Add(Grammar.Parse(File.ReadAllText(Path.Combine(folder, path.AsString))), one.Get("language") is JsonValue language ? language.AsString : "");
+					}
+				}
+				if (given.Get("languages") is JsonValue named)
+				{
+					loop (i32 i = 0..named.Count)
+					{
+						JsonValue one = named.At(i);
+						if (one.Get("id") is not JsonValue id || !languages.ContainsKey(id.AsString))
+							continue;
+						if (one.Get("aliases") is JsonValue aliases)
+							loop (i32 a = 0..aliases.Count)
+								Alias(aliases.At(a).AsString, id.AsString);
+						// A file's extension is a name too: `ant`.
+						if (one.Get("extensions") is JsonValue extensions)
+							loop (i32 e = 0..extensions.Count)
+								Alias(extensions.At(e).AsString.Substring(1), id.AsString);
+					}
+				}
+			}
+
+			/// Another name for a language.
+			Alias(str name, str language)
+			{
+				str lower = name.ToLower();
+				if (languages.ContainsKey(language) && !languages.ContainsKey(lower))
+					languages.Set(lower, languages.Get(language));
+			}
+
+			/// Whether there is a grammar for a language.
+			Knows(str language) : bool => languages.ContainsKey(language);
+
+			/// The text in pieces, each with its scopes, in order and with nothing left out but the ends of the lines.
+			Read(str code, str language) : List<CodePiece>
+			{
+				if (!languages.ContainsKey(language) || Named(languages.Get(language)) is not Grammar grammar)
+					throw new ArgumentError("no grammar for `" + language + "`");
+				turn.Lock();
+				try
+				{
+					pieces = new List<CodePiece>();
+					Scope scope = new Scope(grammar.ScopeName, null);
+					OpenRule open = new OpenRule(grammar.Root, null, scope, scope, -1);
+					lineStart = 0;
+					loop (str one in code.Split('\n'))
+					{
+						Turn((one.EndsWith("\r") ? one.Substring(0, one.Length - 1) : one).Units());
+						open = Read(open, grammar, 0);
+						// What stays open was opened on a line before the next one.
+						OpenRule? each = open;
+						loop (each is OpenRule holder)
+						{
+							holder.At = -1;
+							each = holder.Outer;
+						}
+						lineStart += one.Length + 1;
+					}
+					return pieces;
+				}
+				finally
+				{
+					turn.Unlock();
+				}
+			}
+
+			/// The text as HTML, each piece the theme names in a `<span class="…">` with `prefix` before its name. A piece
+			/// never goes past the end of a line: a comment over three lines is three spans.
+			Html(str code, str language, Theme theme, str prefix) : str
+			{
+				StringBuilder html = new StringBuilder();
+				str open = "";
+				i32 at = 0;
+				loop (CodePiece piece in Read(code, language))
+				{
+					str name = theme.NameOf(piece.Scopes);
+					// A line's end between two pieces closes the span too.
+					if (open.Length > 0 && (name != open || piece.Start > at))
+					{
+						html.Append("</span>");
+						open = "";
+					}
+					html.Append(Escape(code.Substring(at, piece.Start - at)));
+					if (name.Length > 0 && open.Length == 0)
+					{
+						html.Append("<span class=\"").Append(prefix).Append(name).Append("\">");
+						open = name;
+					}
+					html.Append(Escape(code.Substring(piece.Start, piece.Length)));
+					at = piece.Start + piece.Length;
+				}
+				if (open.Length > 0)
+					html.Append("</span>");
+				return html.Append(Escape(code.Substring(at))).ToString();
+			}
+
+			/// A text as HTML: `&`, `<`, `>` and quotes written as they have to be.
+			static Escape(str text) : str =>
+				text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;").Replace("'", "&#39;");
+	}
+}

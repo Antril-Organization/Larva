@@ -3,6 +3,8 @@
 // is made unless the program makes one). A provider (System.Data.Sqlite) derives Connection and Command.
 
 import System;
+import System.Collections;
+import System.Threading;
 
 into namespace System.Data
 {
@@ -40,6 +42,9 @@ into namespace System.Data
 
 			/// Whether it is still open.
 			IsOpen() : bool;
+
+			/// Whether it can go to other hands: open, and with no transaction left halfway.
+			virtual IsClean() : bool => IsOpen();
 
 			/// A transaction: Commit keeps what was done after it, Rollback undoes it.
 			Begin() : Transaction => new Transaction(this);
@@ -269,5 +274,83 @@ into namespace System.Data
 			}
 
 			bool Finished { get => finished; }
+	}
+
+	/// Connections shared by the threads of a server: each takes one for a while (Use) and gives it back.
+	public final class ConnectionPool
+	{
+		func : Connection open;
+		List<Connection> idle;
+		Mutex guard;
+		SemaphoreSlim places;
+		bool closed;
+
+		public:
+			/// `open` opens a connection; at most `most` are open at once (who comes after waits).
+			new(func : Connection open, i32 most)
+			{
+				this.open = open;
+				idle = new List<Connection>();
+				guard = new Mutex();
+				places = new SemaphoreSlim(most);
+			}
+
+			/// Runs `body` with a connection. One that comes back with a transaction halfway is closed and not used again; one
+			/// that comes back broken takes the idle ones with it, since the server that dropped it dropped them too.
+			Use(func<Connection> body)
+			{
+				places.Wait();
+				try
+				{
+					Connection? taken = null;
+					guard.Lock();
+					if (idle.Count > 0)
+					{
+						taken = idle[idle.Count - 1];
+						idle.RemoveAt(idle.Count - 1);
+					}
+					guard.Unlock();
+					func : Connection make = open;
+					Connection connection = taken ?? make();
+					try
+					{
+						body(connection);
+					}
+					finally
+					{
+						guard.Lock();
+						bool kept = !closed && connection.IsClean();
+						List<Connection> dropped = new List<Connection>();
+						if (kept)
+							idle.Add(connection);
+						else if (!connection.IsOpen())
+						{
+							dropped = idle;
+							idle = new List<Connection>();
+						}
+						guard.Unlock();
+						if (!kept)
+							connection.Close();
+						loop (Connection other in dropped)
+							other.Close();
+					}
+				}
+				finally
+				{
+					places.Release();
+				}
+			}
+
+			/// Closes the ones nobody has, and the others as they come back.
+			Close()
+			{
+				guard.Lock();
+				closed = true;
+				List<Connection> left = idle;
+				idle = new List<Connection>();
+				guard.Unlock();
+				loop (Connection connection in left)
+					connection.Close();
+			}
 	}
 }

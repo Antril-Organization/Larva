@@ -13,12 +13,40 @@ into namespace System
 		extern("args.unit") ArgumentUnit(i64 index, i64 at) : i64;
 		extern("env.get") VariableInto(u16[] name) : i64;
 		extern("env.unit") VariableUnit(i64 index) : i64;
+		extern("file.more") FileMore(i64 what, u16[] path, u16[] to) : i64;
 		extern("time.now") Now() : i64;
 		extern("cpu.count") Processors() : i64;
 		extern("thread.id") ThreadNumber() : i64;
 
+		/// What a `file.more` call that gives text says, or null.
+		internal static Place(i64 what, str path) : str?
+		{
+			i64 length = FileMore(what, Unicode.ToUtf16(path), Unicode.ToUtf16(""));
+			if (length < 0)
+				return null;
+			u16[] units = new u16[(i32)length];
+			loop (i32 i = 0..units.Length)
+				units[i] = (u16)VariableUnit(i);
+			return Unicode.FromUtf16(units);
+		}
+
 		public:
 			static str NewLine { get => "\n"; }
+
+			/// The folder relative paths start at. A service starts in the system's folder, not in its own.
+			static str CurrentDirectory
+			{
+				get => Place(9, "") ?? "";
+				set
+				{
+					if (FileMore(7, Unicode.ToUtf16(value), Unicode.ToUtf16("")) != 0)
+						throw new System.IO.IOError("no folder " + value);
+				}
+			}
+
+			/// The program's own file, and the folder it is in ("" when the system does not say).
+			static str ProcessPath { get => Place(10, "") ?? ""; }
+			static str ProgramDirectory { get => System.IO.Path.GetDirectoryName(ProcessPath); }
 
 			/// The program's arguments (not its own name).
 			GetCommandLineArgs() : List<str>

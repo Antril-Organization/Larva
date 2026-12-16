@@ -8,7 +8,7 @@ namespace Larva.Runtime.Vm
         /// <summary><c>sys.intrinsic N</c>: the runtime operation N of <see cref="Intrinsics"/>, on the operand stack.</summary>
         private void RunIntrinsic(Frame frame, int id)
         {
-            if ((id >= 19 && id < 43 || id >= 91 && id <= 96) && RunIoIntrinsic(frame, id))
+            if ((id >= 19 && id < 43 || id >= 91 && id <= 96 || id >= 133 && id <= 143) && RunIoIntrinsic(frame, id))
                 return;
             if (id >= 63 && id <= 87 && RunThreadIntrinsic(frame, id))
                 return;
@@ -423,6 +423,89 @@ namespace Larva.Runtime.Vm
                 {
                     long handle = PopLong(stack);
                     stack.Add(Value.FromInt(Blocking(() => Streams.Wait(handle)), IrType.I64));
+                    return true;
+                }
+                case 133:
+                {
+                    long port = PopLong(stack);
+                    string host = TextAt(Heap.AsAddress(Pop(stack)));
+                    stack.Add(Value.FromInt(Streams.ListenAt(host, port), IrType.I64));
+                    return true;
+                }
+                case 134:
+                {
+                    long value = PopLong(stack), option = PopLong(stack), handle = PopLong(stack);
+                    stack.Add(Value.FromInt(Streams.Option(handle, option, value), IrType.I64));
+                    return true;
+                }
+                case 135:
+                {
+                    var array = Heap.AsAddress(Pop(stack));
+                    long handle = PopLong(stack);
+                    long written = -1;
+                    if (Streams.Peer(handle) is { } peer)
+                    {
+                        byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(peer);
+                        var (header, _) = Heap.ArrayLayout(IrType.U8);
+                        long length = (long)Heap.AsInteger(Heap.Read(IrType.U64, array));
+                        if (utf8.Length <= length)
+                        {
+                            utf8.CopyTo(Heap.WritableBytes(array.Plus(header), utf8.Length));
+                            written = utf8.Length;
+                        }
+                    }
+                    stack.Add(Value.FromInt(written, IrType.I64));
+                    return true;
+                }
+                case 136:
+                {
+                    long memory = PopLong(stack), flags = PopLong(stack);
+                    string environment = TextAt(Heap.AsAddress(Pop(stack)));
+                    string directory = TextAt(Heap.AsAddress(Pop(stack)));
+                    string arguments = TextAt(Heap.AsAddress(Pop(stack)));
+                    string command = TextAt(Heap.AsAddress(Pop(stack)));
+                    stack.Add(Value.FromInt(Streams.Spawn(command, arguments, directory, environment, flags, memory), IrType.I64));
+                    return true;
+                }
+                case 137:
+                {
+                    long which = PopLong(stack), handle = PopLong(stack);
+                    stack.Add(Value.FromInt(Streams.Pipe(handle, which), IrType.I64));
+                    return true;
+                }
+                case 138:
+                {
+                    long milliseconds = PopLong(stack), handle = PopLong(stack);
+                    stack.Add(Value.FromInt(Blocking(() => Streams.Poll(handle, milliseconds)), IrType.I64));
+                    return true;
+                }
+                case 139:
+                    stack.Add(Value.FromInt(Streams.Kill(PopLong(stack)), IrType.I64));
+                    return true;
+                case 140:
+                case 142:
+                    Pop(stack);
+                    stack.Add(Value.FromInt(0, IrType.I64));
+                    return true;
+                case 141:
+                {
+                    long milliseconds = PopLong(stack);
+                    stack.Add(Value.FromInt(Blocking(() =>
+                    {
+                        Thread.Sleep(milliseconds < 0 ? Timeout.Infinite : (int)Math.Min(milliseconds, int.MaxValue));
+                        return 0L;
+                    }), IrType.I64));
+                    return true;
+                }
+                case 143:
+                {
+                    string to = TextAt(Heap.AsAddress(Pop(stack)));
+                    string path = TextAt(Heap.AsAddress(Pop(stack)));
+                    long what = PopLong(stack);
+                    long result = HostStreams.FileMore(what, path, to, out string? said);
+                    if (what >= 8)
+                        environmentValue = said;
+                    stack.Add(Value.FromInt(result, IrType.I64));
                     return true;
                 }
                 case 38 or 39:

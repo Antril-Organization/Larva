@@ -1,0 +1,9 @@
+{
+  "http": "127.0.0.1:8080",
+  "https": "",
+  "certificate": "",
+  "key": "",
+  "address": "http://localhost:8080",
+  "data": "data",
+  "mail": { "host": "", "port": 587, "user": "", "password": "", "from": "site@example.com" }
+}

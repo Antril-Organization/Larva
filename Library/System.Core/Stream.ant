@@ -552,6 +552,9 @@ into namespace System.IO
 				this.seeks = seeks;
 			}
 
+			/// The runtime's handle (-1 once closed).
+			i64 Handle { get => handle; }
+
 			override bool CanRead { get => handle >= 0 && reads; }
 
 			override bool CanWrite { get => handle >= 0 && writes; }

@@ -1,6 +1,6 @@
 // TCP over the runtime's stream handles: a connection is a NetworkStream (reads block until bytes arrive; 0 when the
-// other end closes), a TcpListener accepts connections, and HttpClient does the smallest useful HTTP: a GET over a fresh
-// connection, HTTP/1.0 style (the server closes when the body is done, or says its Content-Length).
+// other end closes; with a receive timeout, a read that waits longer is an IOError), a TcpListener accepts connections on
+// one address or on all of them. HTTP is in Http.ant, TLS in Tls.ant.
 
 import System.IO;
 import System.Text;
@@ -18,8 +18,18 @@ into namespace System.Net
 	public final class TcpClient
 	{
 		extern("net.connect") ConnectTo(u16[] host, i64 port) : i64;
+		extern("net.option") SetOption(i64 handle, i64 option, i64 value) : i64;
+		extern("net.peer") PeerInto(i64 handle, u8[] bytes) : i64;
 
 		NetworkStream stream;
+		i32 receiveTimeout;
+		i32 sendTimeout;
+
+		Option(i64 option, i64 value)
+		{
+			if (SetOption(stream.Handle, option, value) != 0)
+				throw new IOError("cannot set the connection's option " + option);
+		}
 
 		public:
 			new(i64 handle)
@@ -37,6 +47,49 @@ into namespace System.Net
 			}
 
 			NetworkStream Stream { get => stream; }
+
+			/// The address of the other end ("203.0.113.7", "2001:db8::1"), or "" when it is not known.
+			str RemoteAddress
+			{
+				get
+				{
+					if (stream.Handle < 0)
+						return "";
+					u8[] text = new u8[64];
+					i64 length = PeerInto(stream.Handle, text);
+					if (length < 0)
+						return "";
+					return Encoding.UTF8.GetString(text, 0, (i32)length);
+				}
+			}
+
+			/// How long a read waits for bytes, in milliseconds (0: as long as it takes); a read that waits longer is an IOError.
+			i32 ReceiveTimeout
+			{
+				get => receiveTimeout;
+				set
+				{
+					Option(1, value);
+					receiveTimeout = value;
+				}
+			}
+
+			/// How long a write waits for the other end to take the bytes, in milliseconds (0: as long as it takes).
+			i32 SendTimeout
+			{
+				get => sendTimeout;
+				set
+				{
+					Option(2, value);
+					sendTimeout = value;
+				}
+			}
+
+			/// Says no more will be written (the other end reads its end), and keeps reading.
+			ShutdownWrite() => Option(3, 1);
+
+			/// Ends reading and writing: a read waiting on another thread ends. Close still has to be called.
+			Shutdown() { SetOption(stream.Handle, 3, 2); }
 
 			/// Writes the text's UTF-8 bytes.
 			Write(str text)
@@ -60,10 +113,11 @@ into namespace System.Net
 			Close() => stream.Close();
 	}
 
-	/// Accepts TCP connections on a port (0: one the system picks; see Port).
+	/// Accepts TCP connections on an address and a port (0: one the system picks; see Port).
 	public final class TcpListener
 	{
 		extern("net.listen") ListenOn(i64 port) : i64;
+		extern("net.listen.at") ListenAt(u16[] host, i64 port) : i64;
 		extern("net.accept") AcceptOn(i64 listener) : i64;
 		extern("net.port") PortOf(i64 handle) : i64;
 		extern("stream.close") CloseHandle(i64 handle) : i64;
@@ -71,6 +125,7 @@ into namespace System.Net
 		i64 handle;
 
 		public:
+			/// Listens on every IPv4 address of the machine.
 			new(i32 port)
 			{
 				handle = ListenOn(port);
@@ -78,10 +133,22 @@ into namespace System.Net
 					throw new IOError("cannot listen on port " + port);
 			}
 
+			/// Listens on one address, written as numbers: "127.0.0.1" or "::1" this machine only, "0.0.0.0" every IPv4
+			/// address, "::" every address (IPv4 and IPv6).
+			new(str address, i32 port)
+			{
+				handle = ListenAt(Unicode.ToUtf16(address == "0.0.0.0" ? "" : address), port);
+				if (handle < 0)
+					throw new IOError("cannot listen on " + address + " port " + port);
+			}
+
+			/// Listens on this machine only (127.0.0.1).
+			static Loopback(i32 port) : TcpListener => new TcpListener("127.0.0.1", port);
+
 			/// The port it listens on.
 			i32 Port { get => (i32)PortOf(handle); }
 
-			/// Waits for the next connection.
+			/// Waits for the next connection; an IOError once the listener is closed.
 			Accept() : TcpClient
 			{
 				i64 connection = AcceptOn(handle);
@@ -90,78 +157,12 @@ into namespace System.Net
 				return new TcpClient(connection);
 			}
 
+			/// Stops listening (an Accept waiting on another thread ends with an IOError).
 			Close()
 			{
 				if (handle >= 0)
 					CloseHandle(handle);
 				handle = -1;
-			}
-	}
-
-	/// What a GET brought back.
-	public final class HttpResponse
-	{
-		public:
-			i32 Status;
-			str Headers;
-			str Body;
-
-			new(i32 status, str headers, str body)
-			{
-				Status = status;
-				Headers = headers;
-				Body = body;
-			}
-	}
-
-	/// The smallest HTTP client: GET over `http://host[:port]/path`, one connection per request, no TLS.
-	public static class HttpClient
-	{
-		public:
-			/// GET of an `http://host[:port][/path]` URL (port 80 when none). An `https://` URL is an ArgumentError: TLS
-			/// is not supported; so is a URL without a host or with a port that is no number.
-			static Get(str url) : HttpResponse
-			{
-				if (url.StartsWith("https://"))
-					throw new ArgumentError("HttpClient: https is not supported (no TLS): " + url);
-				str rest = url;
-				if (rest.StartsWith("http://"))
-					rest = rest.Substring(7);
-				i32 slash = rest.IndexOf("/");
-				str authority = slash < 0 ? rest : rest.Substring(0, slash);
-				str path = slash < 0 ? "/" : rest.Substring(slash);
-				i32 colon = authority.IndexOf(":");
-				str host = colon < 0 ? authority : authority.Substring(0, colon);
-				i32 port = 80;
-				if (colon >= 0)
-				{
-					i32? given = Int32.TryParse(authority.Substring(colon + 1));
-					if (given == null)
-						throw new ArgumentError("HttpClient: bad port in the URL: " + url);
-					port = given.Value;
-				}
-				if (host.Length == 0)
-					throw new ArgumentError("HttpClient: no host in the URL: " + url);
-				TcpClient client = TcpClient.Connect(host, port);
-				client.Write("GET " + path + " HTTP/1.0\r\nHost: " + authority + "\r\nConnection: close\r\n\r\n");
-				StringBuilder received = new StringBuilder();
-				loop (true)
-				{
-					str piece = client.Read(4096);
-					if (piece.Length == 0)
-						break;
-					received.Append(piece);
-				}
-				client.Close();
-				str all = received.ToString();
-				i32 split = all.IndexOf("\r\n\r\n");
-				str head = split < 0 ? all : all.Substring(0, split);
-				str body = split < 0 ? "" : all.Substring(split + 4);
-				i32 status = 0;
-				i32 space = head.IndexOf(" ");
-				if (space >= 0 && head.Length >= space + 4)
-					status = Int32.Parse(head.Substring(space + 1, 3));
-				return new HttpResponse(status, head, body);
 			}
 	}
 }

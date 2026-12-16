@@ -932,21 +932,26 @@ namespace Larva.X64
         }
 
         /// <summary>
-        /// An intrinsic: its arguments in rcx, rdx, r8 and r9 (an f64 as its bits, a bool widened), then the runtime's
-        /// function; a result (input's i64) comes back in rax.
+        /// An intrinsic: its arguments in rcx, rdx, r8 and r9, the rest on the stack past the shadow space (an f64 as its
+        /// bits, a bool widened), then the runtime's function; a result (input's i64) comes back in rax.
         /// </summary>
         private void Intrinsic(IntrinsicRvalue intrinsic)
         {
             var info = Intrinsics.Find(intrinsic.Name)!;
             var values = intrinsic.Arguments.Select(Scalar).ToArray();
             Reg[] registers = [Reg.Rcx, Reg.Rdx, Reg.R8, Reg.R9];
-            for (int i = 0; i < values.Length; i++)
+            outgoing = Math.Max(outgoing, 8 * Math.Max(4, values.Length));
+            // The stack's first (rax is free until the call), then the registers.
+            for (int i = values.Length - 1; i >= 0; i--)
             {
+                Reg target = i < 4 ? registers[i] : Reg.Rax;
                 // A temp holds 8 bytes; a bool parameter reads its low byte, as before. An f64 goes as its bits.
                 if (values[i] is { Constant: null, Size: 8 } inTemp && info.Parameters[i] == IrType.Bool)
-                    a.Load(registers[i], Frame(inTemp.Offset), 1, false);
+                    a.Load(target, Frame(inTemp.Offset), 1, false);
                 else
-                    LoadTo(registers[i], values[i]);
+                    LoadTo(target, values[i]);
+                if (i >= 4)
+                    a.Store(Mem.At(Reg.Rsp, 8 * i), Reg.Rax, 8);
             }
             a.Call(info.Symbol);
         }
@@ -1697,7 +1702,8 @@ namespace Larva.X64
                         a.Call("larva_gc_new_in");
                     }
                     else
-                        a.Call(alloc.Kind == AllocKind.Gc ? "larva_gc_new" : "larva_alloc");
+                        // Raw memory (a vtable) is never collected: a plain global may hold its only address.
+                        a.Call(alloc.Kind switch { AllocKind.Gc => "larva_gc_new", AllocKind.Raw => "larva_raw_alloc", _ => "larva_alloc" });
                     Copy(Reg.Rcx, 0, Reg.Rbp, value, cg.Shape(valueType).Size, toRegister: Reg.Rax);
                     int cell = Temp();
                     a.Store(Frame(cell), Reg.Rax, 8);

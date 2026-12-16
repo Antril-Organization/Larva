@@ -1,8 +1,10 @@
 // Regular expressions, by backtracking over a text's UTF-8 units: literals, `.`, classes (`[a-z]`, `[^...]`, `\d \w \s`
 // and their negations), anchors `^` and `$`, word boundaries `\b` and `\B`, groups (capturing, and `(?:...)`),
+// what comes after or before a place without taking it (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`),
 // alternatives `|`, and the quantifiers `* + ? {n} {n,} {n,m}`, greedy or lazy with a trailing `?`. An escape is one
 // of those, `\n \t \r \f \v` or a punctuation character (`\.`); any other (`\1`, `\x41`) is an ArgumentError.
-// Matching works on bytes: multi-byte characters match literally, and `.` or a class takes one byte of them.
+// Matching works on bytes: multi-byte characters match literally. `.` and a negated class take a whole character when
+// nothing repeats them; repeated, they count its bytes.
 
 import System.Collections;
 
@@ -10,7 +12,7 @@ into namespace System.Text
 {
 	/// A node of a parsed pattern. Kind: 0 the end of the pattern, 1 a literal unit, 2 a class (Table), 3 `.`, 4 a
 	/// sequence, 5 alternatives, 6 a group's start, 7 its end, 8 a repeat, 9 the end of one iteration of a repeat, 10 `^`,
-	/// 11 `$`, 12 `\b`, 13 `\B`. Once the pattern is parsed, every node knows the node after it (Next), so matching walks
+	/// 11 `$`, 12 `\b`, 13 `\B`, 14 a look ahead, 15 a look behind, 16 the end of a look behind. Once the pattern is parsed, every node knows the node after it (Next), so matching walks
 	/// fixed links and allocates nothing.
 	public final class RegexNode
 	{
@@ -29,6 +31,10 @@ into namespace System.Text
 			bool Lazy;
 			/// A repeat of one literal, class or `.`: matched by a loop over the units (no iterations).
 			bool Units;
+			/// A look that must not match (`(?!...)`, `(?<!...)`).
+			bool Not;
+			/// A class or `.` that takes a character with all its bytes.
+			bool Whole;
 
 			new(i32 kind)
 			{
@@ -75,8 +81,23 @@ into namespace System.Text
 		{
 			RegexNode seq = new RegexNode(4);
 			loop (at < p.Length && p[at] != '|' && p[at] != ')')
-				seq.Children.Add(ParseQuantifier(ParseAtom()));
+			{
+				RegexNode atom = ParseAtom();
+				RegexNode node = ParseQuantifier(atom);
+				if (node == atom)
+					atom.Whole = atom.Kind == 3 || atom.Kind == 2 && TakesOthers(atom.Table);
+				seq.Children.Add(node);
+			}
 			return seq;
+		}
+
+		/// Whether a class takes every byte of the characters that are not ASCII.
+		static TakesOthers(u8[] table) : bool
+		{
+			loop (i32 i = 128..256)
+				if (table[i] == 0)
+					return false;
+			return true;
 		}
 
 		ParseAtom() : RegexNode
@@ -92,6 +113,10 @@ into namespace System.Text
 					Expect(')');
 					return inner;
 				}
+				if (at + 1 < p.Length && p[at] == '?' && (p[at + 1] == '=' || p[at + 1] == '!'))
+					return ParseLook(14, 1);
+				if (at + 2 < p.Length && p[at] == '?' && p[at + 1] == '<' && (p[at + 2] == '=' || p[at + 2] == '!'))
+					return ParseLook(15, 2);
 				groups = groups + 1;
 				RegexNode group = new RegexNode(6);
 				group.Index = groups;
@@ -129,6 +154,54 @@ into namespace System.Text
 			RegexNode literal = new RegexNode(1);
 			literal.Literal = (u8)c;
 			return literal;
+		}
+
+		/// A look ahead (14) or behind (15) from its `?`; `sign` units after it, `=` or `!`. Max: the most units one behind
+		/// can take. Count: the groups before its own, and Min, those up to its end.
+		ParseLook(i32 kind, i32 sign) : RegexNode
+		{
+			RegexNode look = new RegexNode(kind);
+			look.Not = p[at + sign] == '!';
+			at += sign + 1;
+			look.Count = groups;
+			look.Child = ParseAlt();
+			look.Min = groups;
+			Expect(')');
+			if (kind == 15)
+			{
+				look.Max = Widest(look.Child);
+				if (look.Max < 0)
+					return Fail("what `(?<=` or `(?<!` looks for has no longest length");
+			}
+			return look;
+		}
+
+		/// The most units a node can take; -1 when there is no limit.
+		static Widest(RegexNode node) : i32
+		{
+			i32 kind = node.Kind;
+			if (kind >= 1 && kind <= 3)
+				return node.Whole ? 4 : 1;
+			if (kind == 4 || kind == 5)
+			{
+				i32 all = 0;
+				loop (RegexNode child in node.Children)
+				{
+					i32 one = Widest(child);
+					if (one < 0)
+						return -1;
+					all = kind == 4 ? all + one : (one > all ? one : all);
+				}
+				return all;
+			}
+			if (kind == 6)
+				return Widest(node.Child);
+			if (kind == 8)
+			{
+				i32 one = Widest(node.Child);
+				return one == 0 ? 0 : one < 0 || node.Max < 0 ? -1 : one * node.Max;
+			}
+			return 0;
 		}
 
 		Expect(u32 c)
@@ -400,6 +473,22 @@ into namespace System.Text
 				return Slice(s, starts[i], ends[i]);
 			}
 
+			/// Where group `i` starts, or -1 when it took part in no match (0 is the whole match).
+			GroupIndex(i32 i) : i32
+			{
+				if (i == 0)
+					return Index;
+				return i < 0 || i >= starts.Length || ends[i] < 0 ? -1 : starts[i];
+			}
+
+			/// How many units group `i` took.
+			GroupLength(i32 i) : i32
+			{
+				if (i == 0)
+					return Length;
+				return i < 0 || i >= starts.Length || starts[i] < 0 || ends[i] < 0 ? 0 : ends[i] - starts[i];
+			}
+
 			i32 GroupCount { get => starts.Length - 1; }
 	}
 
@@ -436,6 +525,8 @@ into namespace System.Text
 		i32[] starts;
 		i32[] ends;
 		i32 matchEnd;
+		// Where the look behind being tried has to end.
+		i32 behind;
 
 		/// Whether a node can match without taking a unit; the units it can start with are added to `table`.
 		static Scan(RegexNode node, u8[] table) : bool
@@ -518,6 +609,16 @@ into namespace System.Text
 				close.Next = next;
 				node.Child = Link(node.Child, close);
 			}
+			else if (kind == 14)
+				node.Child = Link(node.Child, new RegexNode(0));
+			else if (kind == 15)
+			{
+				// How a repeat inside ends depends on where the look started: its failures cannot be remembered.
+				i32 before = tails;
+				node.Child = Link(node.Child, new RegexNode(16));
+				if (tails > before)
+					memoizable = false;
+			}
 			else if (kind == 8)
 			{
 				i32 atom = node.Child.Kind;
@@ -558,12 +659,18 @@ into namespace System.Text
 					if (pos >= s.Length || node.Table[s[pos]] == 0)
 						return -1;
 					pos++;
+					if (node.Whole)
+						loop (pos < s.Length && (s[pos] & 192) == 128)
+							pos++;
 				}
 				else if (kind == 3)
 				{
 					if (pos >= s.Length || s[pos] == 10)
 						return -1;
 					pos++;
+					if (node.Whole)
+						loop (pos < s.Length && (s[pos] & 192) == 128)
+							pos++;
 				}
 				else if (kind == 10)
 				{
@@ -632,6 +739,10 @@ into namespace System.Text
 					return RunUnits(node, pos);
 				return Iterate(node, pos, 0, -1);
 			}
+			if (kind == 14 || kind == 15)
+				return Look(node, pos);
+			if (kind == 16)
+				return pos == behind ? pos : -1;
 			if (kind == 9)
 			{
 				RegexNode repeat = node.Repeat;
@@ -650,6 +761,47 @@ into namespace System.Text
 				return r;
 			}
 			return -1;
+		}
+
+		/// What has to be (or not to be) after or before `pos`; then the rest, from `pos` itself.
+		Look(RegexNode node, i32 pos) : i32
+		{
+			// Its groups are put back when it is a `!` one, and when the rest fails.
+			i32 own = node.Min - node.Count;
+			i32[] oldStarts = new i32[own];
+			i32[] oldEnds = new i32[own];
+			loop (i32 i = 0..own)
+			{
+				oldStarts[i] = starts[node.Count + 1 + i];
+				oldEnds[i] = ends[node.Count + 1 + i];
+			}
+			bool found = false;
+			if (node.Kind == 14)
+				found = Run(node.Child, pos) >= 0;
+			else
+			{
+				i32 outer = behind;
+				behind = pos;
+				i32 at = pos;
+				loop (!found && at >= 0 && pos - at <= node.Max)
+				{
+					found = Run(node.Child, at) >= 0;
+					at--;
+				}
+				behind = outer;
+			}
+			i32 r = found != node.Not ? -2 : -1;
+			if (r == -2 && !node.Not)
+				r = Run(node.Next, pos);
+			if (r < 0)
+			{
+				loop (i32 i = 0..own)
+				{
+					starts[node.Count + 1 + i] = oldStarts[i];
+					ends[node.Count + 1 + i] = oldEnds[i];
+				}
+			}
+			return r == -2 ? Run(node.Next, pos) : r;
 		}
 
 		/// Whether a single-unit atom (a literal, a class or `.`) takes the unit at `at`.
@@ -838,7 +990,12 @@ into namespace System.Text
 			/// The first match in `input` at or after `from`.
 			Match(str input, i32 from) : Match
 			{
-				u8[] text = input.Units();
+				return Match(input.Units(), from);
+			}
+
+			/// The first match in a text given as its units, at or after `from`.
+			Match(u8[] text, i32 from) : Match
+			{
 				i32 start = Search(text, from);
 				return new Match(text, starts, ends, start, matchEnd);
 			}

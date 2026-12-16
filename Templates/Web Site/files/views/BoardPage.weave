@@ -1,0 +1,27 @@
+@namespace {{Name}}.Views
+@import System.Web.Server
+@import System.Collections
+@code {
+	public:
+		WebUser? User;
+		str Token = "";
+		List<Note> Notes = new List<Note>();
+		str Error = "";
+		str Draft = "";
+}
+<Layout Title="Board" Section="board" User={User} Token={Token}>
+  <h1>Board</h1>
+  @if {Error.Length > 0} { <p class="error">{Error}</p> }
+  @if {User != null} {
+    <form class="stack" method="post" action="/board">
+      <input type="hidden" name="_token" value={Token}>
+      <label>A note (Markdown) <textarea name="text" rows="4" maxlength="2000" required>{Draft}</textarea></label>
+      <button>Write</button>
+    </form>
+  } else {
+    <p><a href="/enter?to=/board">Sign in</a> to write.</p>
+  }
+  @each note in {Notes} key={note.Id} {
+    <section class="note"><strong>{note.Author}</strong> <small>{note.When()}</small> @html {note.Html()}</section>
+  }
+</Layout>

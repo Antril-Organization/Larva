@@ -1,0 +1,37 @@
+@namespace {{Name}}.Views
+@import System.Web.Server
+@code {
+	public:
+		/// What every page has: its title and who is reading it.
+		str Title = "";
+		str Section = "";
+		WebUser? User;
+		str Token = "";
+}
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{Title} · {{Name}}</title>
+    <link rel="stylesheet" href="/site.css">
+    <link rel="alternate" type="application/rss+xml" title="{{Name}}" href="/feed.xml">
+  </head>
+  <body>
+    <header>
+      <strong>{{Name}}</strong>
+      <a href="/" class:here={Section == "home"}>Home</a>
+      <a href="/docs/start" class:here={Section == "docs"}>Documents</a>
+      <a href="/board" class:here={Section == "board"}>Board</a>
+      @if {User != null} {
+        <form method="post" action="/leave">
+          <input type="hidden" name="_token" value={Token}>
+          <button>Sign out {User?.Name ?? ""}</button>
+        </form>
+      } else {
+        <a class="right" href="/enter">Sign in</a>
+      }
+    </header>
+    <main><slot/></main>
+    <footer>Made with Antril</footer>
+  </body>
+</html>

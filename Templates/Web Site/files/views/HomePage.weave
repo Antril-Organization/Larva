@@ -1,0 +1,17 @@
+@namespace {{Name}}.Views
+@import System.Web.Server
+@code {
+	public:
+		WebUser? User;
+		str Token = "";
+		i64 Notes = 0;
+}
+<Layout Title="Home" Section="home" User={User} Token={Token}>
+  <h1>Hello{User is WebUser u ? ", " + u.Name : ""}</h1>
+  <p>This page is <code>views/HomePage.weave</code>.</p>
+  @if {Notes == 0} {
+    <p>Nobody wrote on the <a href="/board">board</a> yet.</p>
+  } else {
+    <p>There are {Notes} notes on the <a href="/board">board</a>.</p>
+  }
+</Layout>

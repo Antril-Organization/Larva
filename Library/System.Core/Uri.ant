@@ -1,0 +1,219 @@
+// Absolute addresses (System.Uri): `scheme://user@host:port/path?query#fragment` taken apart, and a relative reference
+// resolved against one (RFC 3986), as a page's links and a redirect's Location need.
+
+import System.Collections;
+import System.Text;
+
+into namespace System
+{
+	/// An absolute address with a host (`https://antril.org/docs?x=1#top`).
+	public final class Uri
+	{
+		static Bad(str text, str why) { throw new FormatError("not an address (" + why + "): " + text); }
+
+		static IsScheme(str text) : bool
+		{
+			if (text.Length == 0 || !Char.IsAsciiLetter(text.At(0)))
+				return false;
+			loop (u8 c in text.Units())
+				if (!Char.IsAsciiLetter(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.')
+					return false;
+			return true;
+		}
+
+		/// `.` and `..` taken out of a path (RFC 3986, 5.2.4).
+		static Normal(str path) : str
+		{
+			List<str> kept = new List<str>();
+			List<str> parts = path.Split('/');
+			loop (i32 i = 0; i < parts.Count; i++)
+			{
+				str part = parts[i];
+				bool last = i == parts.Count - 1;
+				if (part == "..")
+				{
+					if (kept.Count > 1)
+						kept.RemoveAt(kept.Count - 1);
+					if (last)
+						kept.Add("");
+				}
+				else if (part == ".")
+				{
+					if (last)
+						kept.Add("");
+				}
+				else
+					kept.Add(part);
+			}
+			str normal = String<u8>.Join("/", kept);
+			return normal.StartsWith("/") ? normal : "/" + normal;
+		}
+
+		new(str scheme, str userInfo, str host, i32 port, str path, str query, str fragment)
+		{
+			Scheme = scheme;
+			UserInfo = userInfo;
+			Host = host;
+			Port = port;
+			Path = path;
+			Query = query;
+			Fragment = fragment;
+		}
+
+		public:
+			/// In lower case: `https`.
+			str Scheme { get; private set; }
+			/// What is before `@` (empty when there is none).
+			str UserInfo { get; private set; }
+			/// In lower case; an IPv6 address without its brackets.
+			str Host { get; private set; }
+			/// The port written, else the scheme's (80 for http, 443 for https, else -1).
+			i32 Port { get; private set; }
+			/// From its `/`, as written (with its `%`).
+			str Path { get; private set; }
+			/// With its `?`, or empty.
+			str Query { get; private set; }
+			/// With its `#`, or empty.
+			str Fragment { get; private set; }
+
+			/// The port a scheme uses when none is written (-1: none known).
+			static DefaultPort(str scheme) : i32 =>
+				scheme == "http" || scheme == "ws" ? 80 : scheme == "https" || scheme == "wss" ? 443 : -1;
+
+			/// Reads an absolute address; what is not one is a FormatError.
+			static Parse(str text) : Uri
+			{
+				loop (u8 c in text.Units())
+					if (c <= 32 || c == 127)
+						Bad(text, "a space or a control character");
+				i32 colon = text.IndexOf("://");
+				if (colon < 0 || !IsScheme(text.Substring(0, colon)))
+					Bad(text, "no scheme");
+				str scheme = text.Substring(0, colon).ToLower();
+				str rest = text.Substring(colon + 3);
+				str fragment = "";
+				i32 hash = rest.IndexOf("#");
+				if (hash >= 0)
+				{
+					fragment = rest.Substring(hash);
+					rest = rest.Substring(0, hash);
+				}
+				str query = "";
+				i32 mark = rest.IndexOf("?");
+				if (mark >= 0)
+				{
+					query = rest.Substring(mark);
+					rest = rest.Substring(0, mark);
+				}
+				i32 slash = rest.IndexOf("/");
+				str authority = slash < 0 ? rest : rest.Substring(0, slash);
+				str path = slash < 0 ? "/" : rest.Substring(slash);
+				str userInfo = "";
+				i32 at = authority.LastIndexOf('@');
+				if (at >= 0)
+				{
+					userInfo = authority.Substring(0, at);
+					authority = authority.Substring(at + 1);
+				}
+				str host = authority;
+				str portText = "";
+				bool hasPort = false;
+				if (authority.StartsWith("["))
+				{
+					i32 close = authority.IndexOf("]");
+					if (close < 0)
+						Bad(text, "an IPv6 address without its `]`");
+					host = authority.Substring(1, close - 1);
+					str after = authority.Substring(close + 1);
+					if (after.StartsWith(":"))
+					{
+						hasPort = true;
+						portText = after.Substring(1);
+					}
+					else if (after.Length > 0)
+						Bad(text, "text after the host");
+				}
+				else
+				{
+					i32 split = authority.IndexOf(":");
+					if (split >= 0)
+					{
+						hasPort = true;
+						host = authority.Substring(0, split);
+						portText = authority.Substring(split + 1);
+					}
+				}
+				if (host.Length == 0)
+					Bad(text, "no host");
+				i32 port = DefaultPort(scheme);
+				if (hasPort)
+				{
+					port = portText.Length > 5 ? -1 : Int32.TryParse(portText) ?? -1;
+					if (port < 0 || port > 65535)
+						Bad(text, "a bad port");
+				}
+				return new Uri(scheme, userInfo, host.ToLower(), port, path, query, fragment);
+			}
+
+			/// The address, or null when the text is not one.
+			static TryParse(str text) : Uri?
+			{
+				try
+				{
+					return Parse(text);
+				}
+				catch (FormatError e)
+				{
+					return null;
+				}
+			}
+
+			/// `host`, or `host:port` when the port is not the scheme's: what a Host header says.
+			str Authority
+			{
+				get
+				{
+					str host = Host.IndexOf(":") >= 0 ? "[" + Host + "]" : Host;
+					return Port == DefaultPort(Scheme) || Port < 0 ? host : host + ":" + Port;
+				}
+			}
+
+			/// `scheme://host[:port]`.
+			str Origin { get => Scheme + "://" + Authority; }
+
+			str PathAndQuery { get => Path + Query; }
+
+			/// What `reference` means on a page at this address: an absolute address as it is, `//host/x`, `/x`, `x`, `../x`,
+			/// `?q` and `#f` from here.
+			Resolve(str reference) : Uri
+			{
+				i32 colon = reference.IndexOf(":");
+				i32 slash = reference.IndexOf("/");
+				if (colon > 0 && (slash < 0 || colon < slash) && IsScheme(reference.Substring(0, colon)))
+					return Parse(reference);
+				if (reference.StartsWith("//"))
+					return Parse(Scheme + ":" + reference);
+				str prefix = Scheme + "://" + (UserInfo.Length > 0 ? UserInfo + "@" : "") + Authority;
+				if (reference.Length == 0)
+					return Parse(prefix + Path + Query);
+				if (reference.StartsWith("#"))
+					return Parse(prefix + Path + Query + reference);
+				if (reference.StartsWith("?"))
+					return Parse(prefix + Path + reference);
+				i32 end = reference.Length;
+				i32 mark = reference.IndexOf("?");
+				i32 hash = reference.IndexOf("#");
+				if (mark >= 0)
+					end = mark;
+				if (hash >= 0 && hash < end)
+					end = hash;
+				str path = reference.Substring(0, end);
+				if (!path.StartsWith("/"))
+					path = Path.Substring(0, Path.LastIndexOf('/') + 1) + path;
+				return Parse(prefix + Normal(path) + reference.Substring(end));
+			}
+
+			override ToString() : str =>
+				Scheme + "://" + (UserInfo.Length > 0 ? UserInfo + "@" : "") + Authority + Path + Query + Fragment;
+	}
+}

@@ -1,0 +1,98 @@
+import System;
+import System.IO;
+import System.Net;
+import System.Net.Mail;
+import System.Web.Server;
+
+into namespace {{Name}}
+{
+	/// Who can write: signing up, the mail that confirms an address, signing in.
+	public final class Accounts
+	{
+		Store store;
+		Settings settings;
+		DataProtector confirmations;
+		SignIn session;
+		RateLimiter tries;
+		// Checked when no account has the mail: the answer takes as long either way.
+		str nobody;
+
+		public:
+			new(Store store, Settings settings, DataProtector protector)
+			{
+				this.store = store;
+				this.settings = settings;
+				confirmations = protector.For("confirm");
+				session = new SignIn(protector);
+				tries = new RateLimiter(10, 60);
+				nobody = PasswordHasher.Hash("nobody has this one");
+			}
+
+			/// Whether the site can send mail: without it, accounts need no confirmation.
+			bool HasMail { get => settings.Get("mail.host").Length > 0; }
+
+			/// Reads who a request comes from.
+			Read(WebContext context) { session.Read(context); }
+
+			Leave(WebContext context) { session.Out(context); }
+
+			/// Too many tries from one place are refused.
+			Limit(WebContext context)
+			{
+				if (!tries.Take(context.Request.RemoteAddress))
+					throw new HttpError(429, "Too many tries: wait a minute.");
+			}
+
+			/// Signs in: an error to show, or "".
+			Enter(WebContext context, str email, str password) : str
+			{
+				Account? account = store.Find(email);
+				bool good = PasswordHasher.Verify(account is Account known ? known.Password : nobody, password);
+				if (account is not Account found || !good)
+					return "The mail or the password is not right.";
+				if (!found.Confirmed)
+					return "Open the link of the mail we sent you first.";
+				session.In(context, new WebUser(found.Id.ToString(), found.Name), true);
+				return "";
+			}
+
+			/// Makes an account: an error to show, or "".
+			Join(str name, str email, str password) : str
+			{
+				if (name.Trim().Length == 0 || name.Length > 60)
+					return "The name has to have 1 to 60 letters.";
+				if (!MailAddress.IsAddress(email))
+					return "That is not a mail address.";
+				if (password.Length < 10 || password.Length > 200)
+					return "The password has to have 10 letters or more.";
+				bool added = store.Add(name.Trim(), email, PasswordHasher.Hash(password), !HasMail);
+				// Whether somebody has an account is not told: with mail, the answer is the same.
+				if (!HasMail)
+					return added ? "" : "There is an account with that mail.";
+				if (added)
+					Send(email);
+				return "";
+			}
+
+			/// The link of the mail was opened: whether it was good.
+			Confirm(str code) : bool
+			{
+				if (confirmations.Unprotect(code) is not str email)
+					return false;
+				store.Confirm(email);
+				return true;
+			}
+
+		private:
+			Send(str email)
+			{
+				str link = settings.Get("address") + "/confirm?code=" + WebUtility.UrlEncode(confirmations.Protect(email.ToLower(), 86400));
+				MailMessage message = new MailMessage(settings.Get("mail.from"), email, "Confirm your account",
+					"Open this link to confirm your account (it lasts a day):\n\n" + link + "\n\nIf you did not ask for it, ignore this mail.\n");
+				SmtpClient client = new SmtpClient(settings.Get("mail.host"), Int32.Parse(settings.Get("mail.port", "587")));
+				client.User = settings.Get("mail.user");
+				client.Password = settings.Get("mail.password");
+				client.Send(message);
+			}
+	}
+}
