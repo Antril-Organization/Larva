@@ -22,14 +22,15 @@ param(
     [string]$Configuration = 'Debug',
     [switch]$NoBuild,
     # Where the shards' reports and output go (default: <temp>/larva-tests/results-<project>).
-    [string]$Results
+    [string]$Results,
+    # The file of the durations measured (default: <temp>/larva-tests/timings-<project>.json): CI keeps it between runs.
+    [string]$Timings
 )
 $ErrorActionPreference = 'Stop'
 
 $projectDir = (Resolve-Path $Project).Path
 $name = Split-Path $projectDir -Leaf
-$exe = Join-Path $projectDir "bin\$Configuration\net10.0\$name.exe"
-if (-not (Test-Path $exe) -and $env:OS -ne 'Windows_NT') { $exe = $exe -replace '\.exe$', '' }
+$exe = [IO.Path]::Combine($projectDir, 'bin', $Configuration, 'net10.0', $(if ($env:OS -eq 'Windows_NT') { "$name.exe" } else { $name }))
 
 if (-not $NoBuild) {
     Write-Host "build: $name ($Configuration)"
@@ -43,24 +44,24 @@ if ($tests.Count -eq 0) { Write-Error "no tests listed by $exe"; exit 1 }
 
 $root = Join-Path ([IO.Path]::GetTempPath()) 'larva-tests'
 New-Item -ItemType Directory -Force $root | Out-Null
-$timingsFile = Join-Path $root "timings-$name.json"
-$timings = @{}
+$timingsFile = if ($Timings) { $Timings } else { Join-Path $root "timings-$name.json" }
+$measured = @{}
 if (Test-Path $timingsFile) {
-    (Get-Content $timingsFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $timings[$_.Name] = [double]$_.Value }
+    (Get-Content $timingsFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $measured[$_.Name] = [double]$_.Value }
 }
 # A test never measured counts as the median of the measured ones (10 s before any measure).
-$known = @($timings.Values | Sort-Object)
+$known = @($measured.Values | Sort-Object)
 $default = if ($known.Count -gt 0) { $known[[int]($known.Count / 2)] } else { 10.0 }
 
 # Longest first, each to the shard with the least time so far.
 $Shards = [Math]::Max(1, [Math]::Min($Shards, $tests.Count))
 $loads = New-Object double[] $Shards
 $assigned = @(for ($i = 0; $i -lt $Shards; $i++) { , (New-Object System.Collections.Generic.List[string]) })
-foreach ($test in ($tests | Sort-Object { if ($timings.ContainsKey($_)) { -$timings[$_] } else { -$default } })) {
+foreach ($test in ($tests | Sort-Object { if ($measured.ContainsKey($_)) { -$measured[$_] } else { -$default } })) {
     $least = 0
     for ($i = 1; $i -lt $Shards; $i++) { if ($loads[$i] -lt $loads[$least]) { $least = $i } }
     $assigned[$least].Add($test)
-    $loads[$least] += $(if ($timings.ContainsKey($test)) { $timings[$test] } else { $default })
+    $loads[$least] += $(if ($measured.ContainsKey($test)) { $measured[$test] } else { $default })
 }
 
 $results = if ($Results) { $Results } else { Join-Path $root "results-$name" }
@@ -96,13 +97,14 @@ for ($i = 0; $i -lt $Shards; $i++) {
     foreach ($case in ([xml](Get-Content $report -Raw)).SelectNodes('//testcase')) {
         $full = if ($case.name -like "$($case.classname).*") { $case.name } else { "$($case.classname).$($case.name)" }
         $full = $full -replace '\(.*$', ''
-        $timings[$full] = [double]$case.time
+        $measured[$full] = [double]$case.time
         if ($case.SelectSingleNode('failure|error')) { $failed.Add($full) }
         elseif ($case.SelectSingleNode('skipped')) { $skipped++ }
         else { $passed++ }
     }
 }
-$timings | ConvertTo-Json | Set-Content $timingsFile -Encoding utf8
+New-Item -ItemType Directory -Force (Split-Path $timingsFile -Parent) | Out-Null
+$measured | ConvertTo-Json | Set-Content $timingsFile -Encoding utf8
 
 # A test that failed beside the other shards runs again alone: one that measures speed (lines per second, a margin in
 # milliseconds) can fail only because the machine was busy. It passes then, and is named as sensitive to load; one that
