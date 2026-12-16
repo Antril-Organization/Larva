@@ -77,6 +77,9 @@ namespace Larva.Llvm
     /// </summary>
     public static unsafe class LlvmBackend
     {
+        /// <summary>How many reference counts (retain, release) one function writes inline; past them, each calls the runtime.</summary>
+        public const int InlineCountsPerFunction = 48;
+
         static LlvmBackend()
         {
             LLVM.LinkInMCJIT();

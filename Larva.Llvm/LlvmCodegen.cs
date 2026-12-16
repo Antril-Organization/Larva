@@ -913,7 +913,7 @@ namespace Larva.Llvm
         /// </summary>
         internal void Retain(LLVMValueRef function, LLVMValueRef handle)
         {
-            if (!inlinePolls)
+            if (!inlinePolls || !InlineCount(function))
             {
                 CallRuntime("larva_gc_retain", handle);
                 return;
@@ -930,6 +930,29 @@ namespace Larva.Llvm
         }
 
         /// <summary>
+        /// How many counts a function writes inline: each is 3–5 blocks (null, domain, the count, the free), so a function
+        /// with thousands of them (a type's description, a big switch over strings) grew several times over, and LLVM's
+        /// passes, slower than linear in blocks, took minutes on it (System.Core as a refcount plugin: 447 s at -O3 against
+        /// 6.6 s traced). Past this many, a count is a call into the runtime, as the x64 back end makes it: functions this
+        /// full of counts are the compiler's own tables, not loops.
+        /// </summary>
+        internal const int InlineCountsPerFunction = LlvmBackend.InlineCountsPerFunction;
+
+        private LLVMValueRef countedFunction;
+        private int countedSites;
+
+        /// <summary>Whether the next count in <paramref name="function"/> is still written inline.</summary>
+        private bool InlineCount(LLVMValueRef function)
+        {
+            if (function.Handle != countedFunction.Handle)
+            {
+                countedFunction = function;
+                countedSites = 0;
+            }
+            return ++countedSites <= InlineCountsPerFunction;
+        }
+
+        /// <summary>
         /// Whether the inline counts are atomic: in a program that starts threads, two threads may share an object (a
         /// plain load-add-store loses counts, and frees live objects). A program without threads keeps the plain update.
         /// </summary>
@@ -940,7 +963,7 @@ namespace Larva.Llvm
         /// </summary>
         internal void ReleaseHandle(LLVMValueRef function, LLVMValueRef handle)
         {
-            if (!inlinePolls)
+            if (!inlinePolls || !InlineCount(function))
             {
                 CallRuntime("larva_gc_release", handle);
                 return;
