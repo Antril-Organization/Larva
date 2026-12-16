@@ -2,7 +2,7 @@
   "name": "larva",
   "displayName": "Larva",
   "description": "The Larva toolchain in VS Code: the language server (larva lsp) for every language installed in Larva, .queen projects, and commands to create, run, check and build projects and to bind native libraries.",
-  "version": "0.9.0",
+  "version": "0.8.0",
   "publisher": "larva",
   "license": "UNLICENSED",
   "engines": {

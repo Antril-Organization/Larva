@@ -1,4 +1,13 @@
 <Project>
+  <!--
+    The version of Larva, of Antril (its Directory.Build.props reads this same file) and of the editor extensions: the
+    VERSION file next to this one, its only copy. A release writes its own there (0.8.0-beta.4); the extensions and the
+    language pack's manifest are text, checked against it by VersionTests.
+  -->
+  <PropertyGroup>
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</Version>
+  </PropertyGroup>
+
   <!-- The compiler's own speed: optimized code in every configuration (Debug keeps its symbols for debugging). -->
   <PropertyGroup>
     <Optimize>true</Optimize>
