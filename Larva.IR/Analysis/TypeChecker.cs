@@ -28,6 +28,8 @@ namespace Larva.IR.Analysis
         RegionNesting,
         /// <summary>A value allocated in (or borrowed from) a region can outlive it.</summary>
         RegionEscape,
+        /// <summary>The checker itself failed on a function: a bug in Larva or in the front end that made the IR, never the program's.</summary>
+        Internal,
     }
 
     public sealed record TypeError(string Item, Location? At, TypeErrorKind Kind, string Message)
@@ -118,7 +120,16 @@ namespace Larva.IR.Analysis
             Parallel.For(0, module.Functions.Length, f =>
             {
                 var found = new List<TypeError>();
-                new FunctionChecker(module.Functions[f], module, gc, found).Run();
+                try
+                {
+                    new FunctionChecker(module.Functions[f], module, gc, found).Run();
+                }
+                catch (Exception e)
+                {
+                    // One function the checker cannot read is that function's error, said where it is, not an exception
+                    // that takes the whole build down (and reaches the user as "One or more errors occurred").
+                    found.Add(new(module.Functions[f].Name, null, TypeErrorKind.Internal, InternalError.Describe(e)));
+                }
                 perFunction[f] = found;
             });
             foreach (var found in perFunction)
@@ -144,14 +155,16 @@ namespace Larva.IR.Analysis
         /// <summary>Validates every type nested in <paramref name="type"/>: parameters in scope, struct arguments, GC availability.</summary>
         private static void CheckType(IrType type, TypeContext context, GcConfig gc, string item, Location? at, List<TypeError> errors)
         {
+            // A parameter out of scope first: it is the one error of the type (a struct around it is not checked against it).
+            if (type.Walk().OfType<GenericParamType>().FirstOrDefault(p => p.Index >= context.Generics.Count) is { } outside)
+            {
+                errors.Add(new(item, at, TypeErrorKind.UnknownGenericParameter, $"generic parameter T{outside.Index} is not in scope"));
+                return;
+            }
             foreach (var nested in type.Walk())
             {
                 switch (nested)
                 {
-                    case GenericParamType p when p.Index >= context.Generics.Count:
-                        errors.Add(new(item, at, TypeErrorKind.UnknownGenericParameter, $"generic parameter T{p.Index} is not in scope"));
-                        return;
-
                     case StructType st:
                         var def = context.Module.Structs[st.Id];
                         CheckArguments(def.Name, def.Generics, st.Arguments, context, item, at, errors, gc);
@@ -175,6 +188,12 @@ namespace Larva.IR.Analysis
             var copies = context.For(gc);
             for (int i = 0; i < parameters.Length; i++)
             {
+                // A type parameter the function does not have has no constraint to compare: that is the error.
+                if (arguments[i].Walk().OfType<GenericParamType>().FirstOrDefault(p => p.Index >= context.Generics.Count) is { } outside)
+                {
+                    errors.Add(new(item, at, TypeErrorKind.UnknownGenericParameter, $"generic parameter T{outside.Index} is not in scope"));
+                    continue;
+                }
                 if (!Constraints.Satisfies(arguments[i], parameters[i].Constraint, copies))
                     errors.Add(new(item, at, TypeErrorKind.UnsatisfiedConstraint,
                         $"`{IrPrinter.FormatType(arguments[i], context.Module, context.Generics)}` does not satisfy " +

@@ -56,7 +56,18 @@ if (args is ["--version"] or ["version"])
 AppDomain.CurrentDomain.UnhandledException += (_, e) =>
 {
     bool debug = Environment.GetEnvironmentVariable("LARVA_DEBUG") is { Length: > 0 };
-    Console.Error.WriteLine($"larva: {(debug || e.ExceptionObject is not Exception error ? e.ExceptionObject : error.Message)}");
+    // An exception out of a parallel phase is an AggregateException ("One or more errors occurred"): the one inside is said.
+    // Most carry a message meant for the user (an argument that does not parse, a file missing); the ones that can only be
+    // a bug in larva say so, with their type.
+    string text = $"{e.ExceptionObject}";
+    if (!debug && e.ExceptionObject is Exception error)
+    {
+        var inner = Larva.IR.InternalError.Innermost(error);
+        text = inner is NullReferenceException or IndexOutOfRangeException or InvalidCastException or System.Collections.Generic.KeyNotFoundException
+            or ArgumentOutOfRangeException or ArgumentNullException or NotImplementedException
+            ? Larva.IR.InternalError.Describe(inner) : inner.Message;
+    }
+    Console.Error.WriteLine($"larva: {text}");
     Environment.Exit(1);
 };
 // A project's sources are the files of the languages installed (their manifests say which extensions).

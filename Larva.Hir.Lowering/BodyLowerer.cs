@@ -50,10 +50,15 @@ namespace Larva.Hir.Lowering
                 lock (Sync)
                     Functions[plan.Function] = function;
             }
-            catch (LoweringException e)
+            catch (Exception e)
             {
-                // At the statement that failed when the HIR says where it is, else at the method's declaration.
-                Error(where, e.Message, e.At.IsKnown ? e.At : method.Location);
+                // At the statement that failed when the HIR says where it is, else at the method's declaration. Anything other
+                // than a LoweringException is a bug of the lowerer: said as one, at the method, never thrown out of a
+                // parallel loop (where it reached the user as "One or more errors occurred").
+                if (e is LoweringException lowering)
+                    Error(where, lowering.Message, lowering.At.IsKnown ? lowering.At : method.Location);
+                else
+                    Error(where, Larva.IR.InternalError.Describe(e), method.Location);
                 var empty = new FunctionBuilder(plan.Name, plan.Result);
                 DeclareGenerics(empty, plan.Generics);
                 empty.Unreachable();

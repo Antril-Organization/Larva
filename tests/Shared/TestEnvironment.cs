@@ -12,7 +12,9 @@ internal static class TestEnvironment
     [ModuleInitializer]
     internal static void Initialize()
     {
-        string config = Path.Combine(Path.GetTempPath(), "larva-tests", AppDomain.CurrentDomain.FriendlyName, "defaults.json");
+        // Several processes of one test assembly run side by side (tools/test-sharded.ps1): each its own settings file.
+        string shard = Environment.GetEnvironmentVariable("LARVA_TEST_SHARD") is { Length: > 0 } n ? "-shard" + n : "";
+        string config = Path.Combine(Path.GetTempPath(), "larva-tests", AppDomain.CurrentDomain.FriendlyName + shard, "defaults.json");
         Directory.CreateDirectory(Path.GetDirectoryName(config)!);
         if (File.Exists(config))
             File.Delete(config);
