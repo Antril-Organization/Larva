@@ -11,7 +11,7 @@ into namespace System.Web
 	public enum JsKind { Undefined, Null, Bool, Number, String, Function, Object, BigInt, Symbol }
 
 	/// An error JavaScript threw: its message, and the value thrown.
-	public class JsError : Exception
+	public class JsException : Exception
 	{
 		JsValue thrown;
 
@@ -21,7 +21,7 @@ into namespace System.Web
 			/// What JavaScript threw (an `Error` object, usually).
 			JsValue Thrown { get => thrown; }
 
-			override TypeName() : str => "System.Web.JsError";
+			override TypeName() : str => "System.Web.JsException";
 	}
 
 	/// A JavaScript value the program holds (until the JsValue is collected, or Dispose).
@@ -63,12 +63,12 @@ into namespace System.Web
 			return new JsValue(handle);
 		}
 
-		static Error(str what) : JsError
+		static Error(str what) : JsException
 		{
 			i64 original = ThrownNative();
 			JsValue thrown = new JsValue(original);
 			str message = TakeText(ErrorTextNative(original));
-			return new JsError(what + ": " + message, thrown);
+			return new JsException(what + ": " + message, thrown);
 		}
 
 		static Push(JsValue[] args)

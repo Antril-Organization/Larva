@@ -212,7 +212,7 @@ namespace Larva.Polyglot
             bytePointer = Local(copy.Parameters[0].Type);
             u64Pointer = new PointerType(U64);
             message = Ref(Core("System.Exception").Declared.First(m => m.Name == "Message"));
-            argumentError = Ref(Core("System.ArgumentError").Declared.First(m => m.Kind == CatalogMemberKind.Constructor && m.Parameters.Count == 1));
+            argumentError = Ref(Core("System.ArgumentException").Declared.First(m => m.Kind == CatalogMemberKind.Constructor && m.Parameters.Count == 1));
 
             enter = Extern("runtime.enter", HirType.Void);
             leave = Extern("runtime.leave", HirType.Void);
@@ -295,7 +295,7 @@ namespace Larva.Polyglot
             new(BinaryOp.NotEqual, new ConvertExpr(pointer, ConversionKind.Pointer, U64), Zero(U64), HirType.Bool);
 
         private ThrowStmt Fails(string message) =>
-            new(new NewExpr(argumentError, [new LiteralExpr(new StringConstant(message), text)], [], Named(Core("System.ArgumentError"))));
+            new(new NewExpr(argumentError, [new LiteralExpr(new StringConstant(message), text)], [], Named(Core("System.ArgumentException"))));
 
         /// <summary><c>Memory.Copy(target, source, bytes)</c> (the pointers as bytes).</summary>
         private ExprStmt CopyBytes(Expr target, Expr source, Expr bytes) =>
@@ -760,7 +760,7 @@ namespace Larva.Polyglot
                 });
                 Export($"{p}_error_type", shape.Parameters, work, textPointer);
                 api.Exports.Add(new CExport($"{p}_error_type", "char *", shape.C,
-                    $"The full name of an error's exception type (`System.FormatError`; free it with {p}_string_free).", "") { Role = ExportRole.ErrorType });
+                    $"The full name of an error's exception type (`System.FormatException`; free it with {p}_string_free).", "") { Role = ExportRole.ErrorType });
             }
             // type_of(handle)
             {

@@ -42,7 +42,7 @@ into namespace System.Web.Server
 					if (pair.Length == 0)
 						continue;
 					if (fields.Count >= 4096)
-						throw new HttpError(400, "too many fields");
+						throw new HttpException(400, "too many fields");
 					i32 equals = pair.IndexOf("=");
 					if (equals < 0)
 						fields.Add(WebUtility.UrlDecode(pair), "");
@@ -198,14 +198,14 @@ into namespace System.Web.Server
 			static Multipart(u8[] body, str contentType) : WebForm
 			{
 				if (Parameter(contentType, "boundary") is not str boundary || boundary.Length == 0 || boundary.Length > 200)
-					throw new HttpError(400, "the form has no boundary");
+					throw new HttpException(400, "the form has no boundary");
 				WebForm form = new WebForm();
 				u8[] mark = ("\r\n--" + boundary).Units();
 				u8[] opening = ("--" + boundary).Units();
 				u8[] blank = "\r\n\r\n".Units();
 				i32 at = Find(body, opening, 0);
 				if (at < 0)
-					throw new HttpError(400, "the form does not have its boundary");
+					throw new HttpException(400, "the form does not have its boundary");
 				at += opening.Length;
 				loop (true)
 				{
@@ -213,14 +213,14 @@ into namespace System.Web.Server
 						return form;
 					i32 head = Find(body, blank, at);
 					if (head < 0)
-						throw new HttpError(400, "a part of the form has no end to its head");
+						throw new HttpException(400, "a part of the form has no end to its head");
 					if (head - at > 16384)
-						throw new HttpError(400, "the head of a part of the form is too long");
+						throw new HttpException(400, "the head of a part of the form is too long");
 					i32 end = Find(body, mark, head + 2);
 					if (end < 0)
-						throw new HttpError(400, "a part of the form has no end");
+						throw new HttpException(400, "a part of the form has no end");
 					if (form.Fields.Count + form.Files.Count >= 4096)
-						throw new HttpError(400, "too many fields");
+						throw new HttpException(400, "too many fields");
 					str disposition = "";
 					str type = "application/octet-stream";
 					loop (str line in new String<u8>(body, at, head - at).Split("\r\n"))
@@ -297,9 +297,9 @@ into namespace System.Web.Server
 			override ToString() : str
 			{
 				if (!HttpHeaders.IsName(Name))
-					throw new ArgumentError("not a cookie's name: " + Name);
+					throw new ArgumentException("not a cookie's name: " + Name);
 				if (Path.IndexOf(";") >= 0 || Domain.IndexOf(";") >= 0)
-					throw new ArgumentError("a cookie's path and domain cannot have a `;`");
+					throw new ArgumentException("a cookie's path and domain cannot have a `;`");
 				StringBuilder text = new StringBuilder();
 				text.Append(Name).Append("=").Append(WebUtility.UrlEncode(Value)).Append("; Path=").Append(Path);
 				if (Domain.Length > 0)
@@ -466,16 +466,16 @@ into namespace System.Web.Server
 
 			ReadText() : str => Encoding.UTF8.GetString(ReadBytes());
 
-			/// The body as JSON; what is not JSON is an HttpError 400.
+			/// The body as JSON; what is not JSON is an HttpException 400.
 			ReadJson() : JsonValue
 			{
 				try
 				{
 					return JsonValue.Parse(ReadText());
 				}
-				catch (FormatError e)
+				catch (FormatException e)
 				{
-					throw new HttpError(400, "the body is not JSON: " + e.Message);
+					throw new HttpException(400, "the body is not JSON: " + e.Message);
 				}
 			}
 
@@ -622,7 +622,7 @@ into namespace System.Web.Server
 			Clear()
 			{
 				if (started)
-					throw new InvalidOperationError("the response was already sent");
+					throw new InvalidOperationException("the response was already sent");
 				kept = new MemoryStream();
 				Headers = new HttpHeaders();
 				Status = 200;
@@ -636,7 +636,7 @@ into namespace System.Web.Server
 					return;
 				}
 				if (ended)
-					throw new InvalidOperationError("the response has ended");
+					throw new InvalidOperationException("the response has ended");
 				if (headOnly || Bodiless(Status) || count == 0)
 					return;
 				if (chunked)
@@ -650,7 +650,7 @@ into namespace System.Web.Server
 					if (owed >= 0)
 					{
 						if (count > owed)
-							throw new InvalidOperationError("the response is longer than Start said");
+							throw new InvalidOperationException("the response is longer than Start said");
 						owed -= count;
 					}
 					connection.Write(bytes, offset, count);
@@ -835,6 +835,6 @@ into namespace System.Web.Server
 			Value(str name) : str => Route.TryGet(name, "");
 
 			/// The answer is an error: the status and, when the handler wrote nothing, the app's page for it.
-			Fail(i32 status) { throw new HttpError(status, ""); }
+			Fail(i32 status) { throw new HttpException(status, ""); }
 	}
 }

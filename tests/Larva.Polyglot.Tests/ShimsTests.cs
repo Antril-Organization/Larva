@@ -111,7 +111,7 @@ public sealed class ShimsTests
     [Fact]
     public void Errors_and_classes_are_told_apart_most_derived_first()
     {
-        Assert.Equal(["Acme.DeepError", "Acme.Oddity", "Acme.ParseError", "Acme.ShapeException", "System.ArgumentError", "System.FormatError", "System.Exception"], Api.ErrorTypes);
+        Assert.Equal(["Acme.DeepError", "Acme.Oddity", "Acme.ParseError", "Acme.ShapeException", "System.ArgumentException", "System.FormatException", "System.Exception"], Api.ErrorTypes);
         Assert.Equal(["Acme.DeepError", "Acme.ParseError", "Acme.Oddity", "Acme.Circle", "Acme.ShapeException", "Acme.Shape", "Acme.Canvas"], Api.Classes.Select(c => c.SourceName));
     }
 

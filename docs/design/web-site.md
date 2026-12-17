@@ -41,6 +41,6 @@ Conviene guardar las respuestas: cada pregunta arranca un proceso.
 
 ## Límites
 
-- **Solo en Windows:** https, AES-GCM, ECDSA y lo que se apoya en ellos, que son las sesiones, las cookies protegidas y la antifalsificación. En otro sistema lanzan `PlatformNotSupportedError`. El servidor http, los archivos y los procesos andan también en Linux.
-- **Un índice fuera de rango en un array o un `str` termina el programa**, y no se puede atrapar. En un servidor eso corta todos los pedidos. `List` sí lanza `IndexError`. Todo índice que salga de un pedido se valida antes.
+- **Solo en Windows:** https, AES-GCM, ECDSA y lo que se apoya en ellos, que son las sesiones, las cookies protegidas y la antifalsificación. En otro sistema lanzan `PlatformNotSupportedException`. El servidor http, los archivos y los procesos andan también en Linux.
+- **Un índice fuera de rango en un array o un `str` termina el programa**, y no se puede atrapar. En un servidor eso corta todos los pedidos. `List` sí lanza `IndexException`. Todo índice que salga de un pedido se valida antes.
 - **HTTP/2 no está.** El servidor habla HTTP/1.1.

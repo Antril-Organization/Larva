@@ -12,7 +12,7 @@ import System.Text;
 into namespace System.Data.Postgres
 {
 	/// What the server refused. Code is 19 for a constraint (as SQLite's: code that asks works with both) and 1 for the rest.
-	public final class PostgresError : DataError
+	public final class PostgresException : DataException
 	{
 		public:
 			/// The server's own code: five characters (`23505` a repeated key, `42P01` no such table).
@@ -102,7 +102,7 @@ into namespace System.Data.Postgres
 						if (equals < 0)
 						{
 							if (pair.Trim().Length > 0)
-								throw new FormatError("not `Name=value`: " + pair.Trim());
+								throw new FormatException("not `Name=value`: " + pair.Trim());
 							continue;
 						}
 						str name = pair.Substring(0, equals).Trim().ToLower().Replace(" ", "");
@@ -122,7 +122,7 @@ into namespace System.Data.Postgres
 						else if (name == "rootcertificate")
 							o.Trusted = TlsCertificate.Public(File.ReadAllText(value));
 						else
-							throw new FormatError("not a setting of a PostgreSQL connection: " + name);
+							throw new FormatException("not a setting of a PostgreSQL connection: " + name);
 					}
 				}
 				if (tls.Length > 0)
@@ -167,7 +167,7 @@ into namespace System.Data.Postgres
 				u8[] bytes = value.Units();
 				loop (u8 c in bytes)
 					if (c == 0)
-						throw new ArgumentError("PostgreSQL's text cannot hold a zero character");
+						throw new ArgumentException("PostgreSQL's text cannot hold a zero character");
 				Raw(bytes);
 				body.WriteByte(0);
 				return this;
@@ -193,7 +193,7 @@ into namespace System.Data.Postgres
 		Need(i32 n)
 		{
 			if (n < 0 || n > data.Length - at)
-				throw new IOError("PostgreSQL: a message is cut short");
+				throw new IOException("PostgreSQL: a message is cut short");
 		}
 
 		public:
@@ -267,7 +267,7 @@ into namespace System.Data.Postgres
 		}
 
 		/// The error of an ErrorResponse.
-		static ErrorOf(PostgresReply reply) : PostgresError
+		static ErrorOf(PostgresReply reply) : PostgresException
 		{
 			str message = "";
 			str code = "";
@@ -285,7 +285,7 @@ into namespace System.Data.Postgres
 				else if (field == 'D')
 					detail = value;
 			}
-			return new PostgresError(message, code, detail);
+			return new PostgresException(message, code, detail);
 		}
 
 		/// SCRAM-SHA-256 (RFC 5802, 7677): the password is proved both ways and never sent.
@@ -296,7 +296,7 @@ into namespace System.Data.Postgres
 				if (offer.Text() == "SCRAM-SHA-256")
 					offered = true;
 			if (!offered)
-				throw new DataError("the server asks for a way to enter this does not know", 1);
+				throw new DataException("the server asks for a way to enter this does not know", 1);
 			str nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(18));
 			str first = "n=,r=" + nonce;
 			u8[] hello = ("n,," + first).Units();
@@ -318,7 +318,7 @@ into namespace System.Data.Postgres
 					rounds = Int32.Parse(part.Substring(2));
 			}
 			if (!whole.StartsWith(nonce) || whole.Length == nonce.Length || salt.Length == 0 || rounds < 1 || rounds > 10000000)
-				throw new DataError("the server's answer to SCRAM is not a good one", 1);
+				throw new DataException("the server's answer to SCRAM is not a good one", 1);
 			u8[] salted = CryptographicOperations.Pbkdf2(options.Password, salt, rounds, HashAlgorithmName.SHA256, 32);
 			u8[] clientKey = HMAC.HashSHA256(salted, "Client Key".Units());
 			u8[] stored = SHA256.HashData(clientKey);
@@ -335,7 +335,7 @@ into namespace System.Data.Postgres
 			str verdict = reply.Raw(reply.Left);
 			u8[] expected = HMAC.HashSHA256(HMAC.HashSHA256(salted, "Server Key".Units()), said);
 			if (!verdict.StartsWith("v=") || !CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(verdict.Substring(2)), expected))
-				throw new DataError("the server does not know the password: it is not the one it says", 1);
+				throw new DataException("the server does not know the password: it is not the one it says", 1);
 		}
 
 		/// The next authentication message, which must be of that kind.
@@ -343,7 +343,7 @@ into namespace System.Data.Postgres
 		{
 			PostgresReply reply = Next();
 			if (reply.Kind != 'R' || reply.Number() != kind)
-				throw new DataError("the server's answer to SCRAM is not the one expected", 1);
+				throw new DataException("the server's answer to SCRAM is not the one expected", 1);
 			return reply;
 		}
 
@@ -374,14 +374,14 @@ into namespace System.Data.Postgres
 				else if (kind == 3)
 				{
 					if (!secret)
-						throw new DataError("the server asks for the password in the clear, over a connection without TLS", 1);
+						throw new DataException("the server asks for the password in the clear, over a connection without TLS", 1);
 					new PostgresMessage().Text(options.Password).WriteTo(stream, 'p');
 					stream.Flush();
 				}
 				else if (kind == 5)
-					throw new DataError("the server asks for the password with MD5: set password_encryption to scram-sha-256 there and the password again", 1);
+					throw new DataException("the server asks for the password with MD5: set password_encryption to scram-sha-256 there and the password again", 1);
 				else
-					throw new DataError("the server asks for a way to enter this does not know (" + kind + ")", 1);
+					throw new DataException("the server asks for a way to enter this does not know (" + kind + ")", 1);
 			}
 		}
 
@@ -394,7 +394,7 @@ into namespace System.Data.Postgres
 			{
 				stream.Close();
 			}
-			catch (IOError e)
+			catch (IOException e)
 			{
 				// It is closed either way.
 			}
@@ -421,7 +421,7 @@ into namespace System.Data.Postgres
 						u8[] answer = new u8[1];
 						stream.ReadExactly(answer, 0, 1);
 						if (answer[0] != 'S')
-							throw new DataError("the server has no TLS (sslmode=disable connects without it)", 1);
+							throw new DataException("the server has no TLS (sslmode=disable connects without it)", 1);
 						stream = TlsStream.Client(client.Stream, options.Host, options.Trusted);
 					}
 					PostgresConnection connection = new PostgresConnection(client, stream);
@@ -444,7 +444,7 @@ into namespace System.Data.Postgres
 					stream.ReadExactly(head, 0, 5);
 					i32 length = ((i32)head[1] << 24 | (i32)head[2] << 16 | (i32)head[3] << 8 | (i32)head[4]) - 4;
 					if (length < 0 || length > 1073741824)
-						throw new IOError("PostgreSQL: not a message of its protocol");
+						throw new IOException("PostgreSQL: not a message of its protocol");
 					u8 kind = head[0];
 					// The room grows with what arrives: a length alone, from who may not be a server, takes no memory.
 					u8[] data = new u8[length < 1048576 ? length : 1048576];
@@ -474,8 +474,8 @@ into namespace System.Data.Postgres
 			Talk(func<Stream> write, func<PostgresReply> read)
 			{
 				if (!open)
-					throw new InvalidOperationError("the connection is closed");
-				PostgresError? error = null;
+					throw new InvalidOperationException("the connection is closed");
+				PostgresException? error = null;
 				bool whole = false;
 				bool sent = false;
 				try
@@ -496,7 +496,7 @@ into namespace System.Data.Postgres
 							if (error == null)
 								read(reply);
 						}
-						catch (PostgresError e)
+						catch (PostgresException e)
 						{
 							// The first is the one that matters; a fatal one ends the connection by itself.
 							if (error == null)
@@ -505,15 +505,15 @@ into namespace System.Data.Postgres
 					}
 					whole = true;
 				}
-				catch (ArgumentError e)
+				catch (ArgumentException e)
 				{
 					// A value that cannot be sent: nothing went. Thrown later, it leaves answers unread.
 					whole = !sent;
 					throw e;
 				}
-				catch (IOError e)
+				catch (IOException e)
 				{
-					if (error is PostgresError said)
+					if (error is PostgresException said)
 					{
 						Broken();
 						throw said;
@@ -526,7 +526,7 @@ into namespace System.Data.Postgres
 					if (!whole)
 						Broken();
 				}
-				if (error is PostgresError thrown)
+				if (error is PostgresException thrown)
 					throw thrown;
 			}
 
@@ -569,7 +569,7 @@ into namespace System.Data.Postgres
 				{
 					str asked = sql.Trim().ToUpper();
 					if (asked.StartsWith("COMMIT") || asked.StartsWith("END"))
-						throw new DataError("the transaction was undone, not kept: a statement in it had failed", 1);
+						throw new DataException("the transaction was undone, not kept: a statement in it had failed", 1);
 				}
 				return changed;
 			}
@@ -597,7 +597,7 @@ into namespace System.Data.Postgres
 					new PostgresMessage().WriteTo(stream, 'X');
 					stream.Flush();
 				}
-				catch (IOError e)
+				catch (IOException e)
 				{
 					// It left first.
 				}
@@ -699,7 +699,7 @@ into namespace System.Data.Postgres
 					{
 						i32 position = Int32.TryParse(name.Substring(1)) ?? 0;
 						if (position < 1 || position > 65535)
-							throw new ArgumentError("a parameter's number is from 1 to 65535");
+							throw new ArgumentException("a parameter's number is from 1 to 65535");
 						loop (names.Count < position)
 							names.Add("");
 					}
@@ -733,7 +733,7 @@ into namespace System.Data.Postgres
 						i++;
 					i32 position = i > digits ? Int32.Parse(sql.Substring(digits, i - digits)) : names.Count + 1; // after every one so far, named or not
 					if (position < 1 || position > 65535)
-						throw new ArgumentError("a parameter's number is from 1 to 65535");
+						throw new ArgumentException("a parameter's number is from 1 to 65535");
 					loop (names.Count < position)
 						names.Add("");
 					result.Append("$").Append((i64)position);
@@ -749,14 +749,14 @@ into namespace System.Data.Postgres
 		Live()
 		{
 			if (!open)
-				throw new InvalidOperationError("the command is closed");
+				throw new InvalidOperationException("the command is closed");
 		}
 
 		Set(i32 index, str? value)
 		{
 			Live();
 			if (index < 1 || index > values.Count)
-				throw new ArgumentOutOfRangeError("the statement has no parameter " + index);
+				throw new ArgumentOutOfRangeException("the statement has no parameter " + index);
 			values[index - 1] = value;
 		}
 
@@ -776,7 +776,7 @@ into namespace System.Data.Postgres
 						u8[] bytes = text.Units();
 						loop (u8 c in bytes)
 							if (c == 0)
-								throw new ArgumentError("PostgreSQL's text cannot hold a zero character");
+								throw new ArgumentException("PostgreSQL's text cannot hold a zero character");
 						bind.Number(bytes.Length).Raw(bytes);
 					}
 					else
@@ -812,9 +812,9 @@ into namespace System.Data.Postgres
 		{
 			Live();
 			if (row < 0 || row >= count)
-				throw new InvalidOperationError("there is no current row (Step)");
+				throw new InvalidOperationException("there is no current row (Step)");
 			if (column < 0 || column >= columns.Count)
-				throw new ArgumentOutOfRangeError("the row has no column " + column);
+				throw new ArgumentOutOfRangeException("the row has no column " + column);
 			return rows[row][column];
 		}
 
@@ -837,7 +837,7 @@ into namespace System.Data.Postgres
 					i += 4;
 				}
 				else
-					throw new FormatError("not bytes as PostgreSQL writes them");
+					throw new FormatException("not bytes as PostgreSQL writes them");
 				bytes[n] = c;
 				n++;
 			}

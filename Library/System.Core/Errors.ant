@@ -13,56 +13,56 @@ into namespace System
 
 			str Message { get => message; }
 
-			/// The full name of the exception's class (`System.IndexError`): each exception class has its own.
+			/// The full name of the exception's class (`System.IndexException`): each exception class has its own.
 			virtual TypeName() : str => "System.Exception";
 
 			override ToString() : str => message.Length == 0 ? TypeName() : TypeName() + ": " + message;
 	}
 
 	/// An argument out of what the method takes.
-	public class ArgumentError : Exception
+	public class ArgumentException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
 	}
 
 	/// An argument outside the values it may take.
-	public class ArgumentOutOfRangeError : ArgumentError
+	public class ArgumentOutOfRangeException : ArgumentException
 	{
 		public:
 			new(str message) : base(message) { }
 	}
 
 	/// An index outside a collection.
-	public class IndexError : Exception
+	public class IndexException : Exception
 	{
 		public:
 			new() : base("the index is outside the collection") { }
 	}
 
 	/// A null where a value had to be: `x!` on a null `x`.
-	public class NullError : Exception
+	public class NullException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
 	}
 
 	/// A key a dictionary does not have.
-	public class KeyNotFoundError : Exception
+	public class KeyNotFoundException : Exception
 	{
 		public:
 			new() : base("the key is not in the dictionary") { }
 	}
 
 	/// Something the object cannot do in its state (an empty list's last element…).
-	public class InvalidOperationError : Exception
+	public class InvalidOperationException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
 	}
 
 	/// A number too big (or too small) for its type, in `checked` arithmetic or a `checked` conversion.
-	public class OverflowError : Exception
+	public class OverflowException : Exception
 	{
 		public:
 			new() : base("the number does not fit its type") { }
@@ -70,7 +70,7 @@ into namespace System
 	}
 
 	/// Text that is not what it should be (a number to parse…).
-	public class FormatError : Exception
+	public class FormatException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
@@ -94,13 +94,13 @@ into namespace System
 			}
 
 			[NoInline]
-			Index() { throw new IndexError(); }
+			Index() { throw new IndexException(); }
 
 			[NoInline]
-			KeyNotFound() { throw new KeyNotFoundError(); }
+			KeyNotFound() { throw new KeyNotFoundException(); }
 
 			/// What `checked` arithmetic calls when a result does not fit.
 			[NoInline]
-			Overflow() { throw new OverflowError(); }
+			Overflow() { throw new OverflowException(); }
 	}
 }

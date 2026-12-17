@@ -1,7 +1,7 @@
 // TLS (System.Net.Security): TlsStream puts it around a connection, as the client (the server's certificate checked
 // against its name and the system's roots) or as the server (a TlsCertificate read from PEM, chosen by the name the
 // client asks for). On Windows through Schannel, with the versions and ciphers the system allows; elsewhere a
-// PlatformNotSupportedError.
+// PlatformNotSupportedException.
 
 import System;
 import System.Collections;
@@ -13,7 +13,7 @@ import System.Threading;
 into namespace System.Net.Security
 {
 	/// A TLS connection that could not be made, or that broke.
-	public class TlsError : IOError
+	public class TlsException : IOException
 	{
 		public:
 			new(str message) : base(message) { }
@@ -139,7 +139,7 @@ into namespace System.Net.Security
 					if (status != 0)
 					{
 						Release(made);
-						throw new TlsError("TLS cannot start: " + Why(status));
+						throw new TlsException("TLS cannot start: " + Why(status));
 					}
 					return (i64)made;
 				}
@@ -296,8 +296,8 @@ into namespace System.Net.Security
 				return Der.Sequence(pieces);
 			}
 			if (pem.IndexOf("-----BEGIN ENCRYPTED PRIVATE KEY-----") >= 0)
-				throw new CryptographicError("TLS: the private key is encrypted (write it without a password)");
-			throw new CryptographicError("TLS: no PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY block in the PEM text");
+				throw new CryptographicException("TLS: the private key is encrypted (write it without a password)");
+			throw new CryptographicException("TLS: no PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY block in the PEM text");
 		}
 
 		/// How many of this program's certificates use each key the system keeps: the last one takes it out.
@@ -330,7 +330,7 @@ into namespace System.Net.Security
 				u8* made = Schannel.CertCreateCertificateContext(1, native, (u32)der.Length);
 				Schannel.Release(native);
 				if (made == null)
-					throw new CryptographicError("TLS: not a certificate the system reads");
+					throw new CryptographicException("TLS: not a certificate the system reads");
 				context = (i64)made;
 				// The name says the certificate and the key: the same pair read again is the same entry, and another never writes
 				// over one in use.
@@ -386,7 +386,7 @@ into namespace System.Net.Security
 				Schannel.Release((u8*)provider);
 				Cng.Check(status, "TLS: reading the private key (NCryptImportKey)");
 				if (set == 0)
-					throw new CryptographicError("TLS: the certificate does not take its private key");
+					throw new CryptographicException("TLS: the certificate does not take its private key");
 			}
 		}
 
@@ -399,13 +399,13 @@ into namespace System.Net.Security
 				i64 store = Schannel.CertOpenSystemStoreW(0, name);
 				Schannel.Release((u8*)name);
 				if (store == 0)
-					throw new CryptographicError("TLS: the system's store of intermediate certificates does not open");
+					throw new CryptographicException("TLS: the system's store of intermediate certificates does not open");
 				u8* native = Schannel.Bytes(certificate);
 				i32 added = Schannel.CertAddEncodedCertificateToStore(store, 1, native, (u32)certificate.Length, 2, null);
 				Schannel.Release(native);
 				Schannel.CertCloseStore(store, 0);
 				if (added == 0)
-					throw new CryptographicError("TLS: the system does not take an intermediate certificate of the chain");
+					throw new CryptographicException("TLS: the system does not take an intermediate certificate of the chain");
 			}
 		}
 
@@ -428,7 +428,7 @@ into namespace System.Net.Security
 				Cng.Require("TLS");
 				List<u8[]> chain = Blocks(certificatePem, "CERTIFICATE");
 				if (chain.Count == 0)
-					throw new CryptographicError("TLS: no CERTIFICATE block in the PEM text");
+					throw new CryptographicException("TLS: no CERTIFICATE block in the PEM text");
 				TlsCertificate made = new TlsCertificate(chain[0]);
 				bool ready = false;
 				try
@@ -457,7 +457,7 @@ into namespace System.Net.Security
 			{
 				List<u8[]> blocks = Blocks(pem, "CERTIFICATE");
 				if (blocks.Count == 0)
-					throw new CryptographicError("TLS: no CERTIFICATE block in the PEM text");
+					throw new CryptographicException("TLS: no CERTIFICATE block in the PEM text");
 				return new TlsCertificate(blocks[0]);
 			}
 
@@ -653,11 +653,11 @@ into namespace System.Net.Security
 		Enter()
 		{
 			if (!Take())
-				throw new IOError("the TLS connection is closed");
+				throw new IOException("the TLS connection is closed");
 			if (closed)
 			{
 				Leave();
-				throw new IOError("the TLS connection is closed");
+				throw new IOException("the TLS connection is closed");
 			}
 		}
 
@@ -697,7 +697,7 @@ into namespace System.Net.Security
 				if (incomingCount + n > incomingSize)
 				{
 					if (incomingSize > 1048576)
-						throw new TlsError("TLS: the other end sent a message too long");
+						throw new TlsException("TLS: the other end sent a message too long");
 					i32 larger = incomingSize * 2 + n;
 					u8* grown = Schannel.Allocate(larger);
 					Schannel.Copy(grown, (u8*)incoming, incomingCount);
@@ -787,7 +787,7 @@ into namespace System.Net.Security
 			loop (true)
 			{
 				if (!first && incomingCount == 0 && !Receive())
-					throw new TlsError("TLS: the other end closed the connection during the handshake");
+					throw new TlsException("TLS: the other end closed the connection during the handshake");
 				i32 status = 0;
 				i32 extra = 0;
 				unsafe
@@ -802,11 +802,11 @@ into namespace System.Net.Security
 				if (code == 0x80090318) // INCOMPLETE_MESSAGE
 				{
 					if (!Receive())
-						throw new TlsError("TLS: the other end closed the connection during the handshake");
+						throw new TlsException("TLS: the other end closed the connection during the handshake");
 					continue;
 				}
 				if (status < 0)
-					throw new TlsError("TLS with " + (server ? "a client" : target) + " failed: " + Schannel.Why(status));
+					throw new TlsException("TLS with " + (server ? "a client" : target) + " failed: " + Schannel.Why(status));
 				if (!first && code != 0x00090320) // INCOMPLETE_CREDENTIALS: asked again with the same input, without a certificate
 					KeepLast(extra);
 				first = false;
@@ -827,7 +827,7 @@ into namespace System.Net.Security
 				largest = (i32)*(u32*)(sizes + 8);
 				Schannel.Release(sizes);
 				if (status != 0)
-					throw new TlsError("TLS: " + Schannel.Why(status));
+					throw new TlsException("TLS: " + Schannel.Why(status));
 				outgoing = (i64)Schannel.Allocate(header + largest + trailer);
 			}
 			wire = new u8[header + largest + trailer];
@@ -843,7 +843,7 @@ into namespace System.Net.Security
 				u8* certificate = *(u8**)found;
 				Schannel.Release(found);
 				if (status != 0 || certificate == null)
-					throw new TlsError("TLS: the server sent no certificate");
+					throw new TlsException("TLS: the server sent no certificate");
 				u8* data = *(u8**)(certificate + 8);
 				u8[] der = new u8[(i32)*(u32*)(certificate + 16)];
 				loop (i32 i = 0..der.Length)
@@ -858,7 +858,7 @@ into namespace System.Net.Security
 		Hello() : u8[]?
 		{
 			if (incomingCount > 131072)
-				throw new TlsError("TLS: the client's first message is too long");
+				throw new TlsException("TLS: the client's first message is too long");
 			// First how much there is: the records waiting, and the length the message says.
 			i32 at = 0;
 			i32 have = 0;
@@ -882,7 +882,7 @@ into namespace System.Net.Security
 					whole = have >= 4 && have >= 4 + wanted;
 				}
 				if (wanted > 65536)
-					throw new TlsError("TLS: the client's first message is too long");
+					throw new TlsException("TLS: the client's first message is too long");
 				if (!whole)
 					return null;
 				u8[] message = new u8[5 + have];
@@ -981,11 +981,11 @@ into namespace System.Net.Security
 				if (code == 0x80090318) // INCOMPLETE_MESSAGE
 				{
 					if (!Receive())
-						throw new TlsError("TLS: the connection closed in the middle of a record");
+						throw new TlsException("TLS: the connection closed in the middle of a record");
 					continue;
 				}
 				if (status < 0)
-					throw new TlsError("TLS: what arrived cannot be decrypted (" + Schannel.Why(status) + ")");
+					throw new TlsException("TLS: what arrived cannot be decrypted (" + Schannel.Why(status) + ")");
 				KeepLast(extra);
 				plainAt = 0;
 				plainEnd = size;
@@ -1063,7 +1063,7 @@ into namespace System.Net.Security
 				{
 					made.Handshake(false);
 					if (trusted is TlsCertificate expected && !CryptographicOperations.FixedTimeEquals(made.Certificate(), expected.RawData))
-						throw new TlsError("TLS with " + host + " failed: its certificate is not the one trusted");
+						throw new TlsException("TLS with " + host + " failed: its certificate is not the one trusted");
 					made.Sizes();
 					ready = true;
 				}
@@ -1091,14 +1091,14 @@ into namespace System.Net.Security
 					loop (hello == null)
 					{
 						if (!made.Receive())
-							throw new TlsError("TLS: the client closed the connection during the handshake");
+							throw new TlsException("TLS: the client closed the connection during the handshake");
 						hello = made.Hello();
 					}
 					str name = AskedName(hello ?? new u8[0]);
 					if (choose(name) is not TlsCertificate certificate)
-						throw new TlsError("TLS: no certificate for " + (name.Length > 0 ? name : "a client that names no host"));
+						throw new TlsException("TLS: no certificate for " + (name.Length > 0 ? name : "a client that names no host"));
 					if (certificate.Credential == 0)
-						throw new TlsError("TLS: the certificate has no private key");
+						throw new TlsException("TLS: the certificate has no private key");
 					made.credential = certificate.Credential;
 					made.ServerName = name;
 					made.Handshake(true);
@@ -1154,7 +1154,7 @@ into namespace System.Net.Security
 			override Read(u8[] buffer, i32 offset, i32 count) : i32
 			{
 				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
-					throw new ArgumentError("TlsStream.Read: the range is outside the buffer");
+					throw new ArgumentException("TlsStream.Read: the range is outside the buffer");
 				if (count == 0)
 					return 0;
 				Enter();
@@ -1176,7 +1176,7 @@ into namespace System.Net.Security
 			override Write(u8[] buffer, i32 offset, i32 count)
 			{
 				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
-					throw new ArgumentError("TlsStream.Write: the range is outside the buffer");
+					throw new ArgumentException("TlsStream.Write: the range is outside the buffer");
 				Enter();
 				try
 				{
@@ -1209,7 +1209,7 @@ into namespace System.Net.Security
 								*(u8**)(s + 248) = o + header + n;
 								i32 status = Schannel.EncryptMessage(s, 0, s + 192, 0);
 								if (status != 0)
-									throw new TlsError("TLS: cannot encrypt (" + Schannel.Why(status) + ")");
+									throw new TlsException("TLS: cannot encrypt (" + Schannel.Why(status) + ")");
 								total = (i32)(*(u32*)(s + 208) + *(u32*)(s + 224) + *(u32*)(s + 240));
 								Schannel.Copy(&wire[0], o, total);
 							}
@@ -1246,7 +1246,7 @@ into namespace System.Net.Security
 							if (!closed)
 								Goodbye();
 						}
-						catch (IOError e)
+						catch (IOException e)
 						{
 							// The other end is gone already.
 						}

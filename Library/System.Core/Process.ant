@@ -168,7 +168,7 @@ into namespace System.Diagnostics
 					guard.Unlock();
 				}
 			}
-			catch (IOError e)
+			catch (IOException e)
 			{
 				// Closed while it waited: the program ran out of time.
 			}
@@ -263,7 +263,7 @@ into namespace System.Diagnostics
 			{
 				i64 handle = StartNative(Unicode.ToUtf16(command), Unicode.ToUtf16(arguments));
 				if (handle < 0)
-					throw new IOError("cannot start " + command);
+					throw new IOException("cannot start " + command);
 				return new Process(handle);
 			}
 
@@ -274,21 +274,21 @@ into namespace System.Diagnostics
 				loop (str name in info.Environment.Keys())
 				{
 					if (name.Length == 0 || name.IndexOf("=") >= 0 || name.IndexOf("\n") >= 0)
-						throw new ArgumentError("an environment variable's name cannot be empty or hold `=` or a line break: " + name);
+						throw new ArgumentException("an environment variable's name cannot be empty or hold `=` or a line break: " + name);
 					str value = info.Environment.Get(name);
 					if (value.IndexOf("\n") >= 0)
-						throw new ArgumentError("an environment variable's value cannot hold a line break: " + name);
+						throw new ArgumentException("an environment variable's value cannot hold a line break: " + name);
 					changes.Append(name + "=" + value + "\n");
 				}
 				i64 flags = (info.RedirectStandardInput ? 1 : 0) | (info.RedirectStandardError ? 2 : 0) | (info.MergeStandardError ? 4 : 0) | (info.KillTree ? 8 : 0);
 				if (info.FileName.Length == 0)
-					throw new ArgumentError("a program to start needs a name (FileName)");
+					throw new ArgumentException("a program to start needs a name (FileName)");
 				// The shell reads the program's name too: a space in it would start another program.
 				str program = OperatingSystem.IsPosix() ? ProcessStartInfo.Quote(info.FileName) : info.FileName;
 				i64 handle = SpawnNative(Unicode.ToUtf16(program), Unicode.ToUtf16(info.Arguments), Unicode.ToUtf16(info.WorkingDirectory),
 					Unicode.ToUtf16(changes.ToString()), flags, info.MemoryLimit);
 				if (handle < 0)
-					throw new IOError("cannot start " + info.FileName);
+					throw new IOException("cannot start " + info.FileName);
 				return new Process(handle);
 			}
 
@@ -314,7 +314,7 @@ into namespace System.Diagnostics
 				{
 					return Follow(process, timeoutMilliseconds, input);
 				}
-				catch (InvalidOperationError e)
+				catch (InvalidOperationException e)
 				{
 					// No thread for one of its pipes: it would wait for ever on the other end.
 					process.Kill();
@@ -343,7 +343,7 @@ into namespace System.Diagnostics
 							}
 							stdin.Close();
 						}
-						catch (IOError e)
+						catch (IOException e)
 						{
 							// It did not read all of it (it ended, or closed its input): what it wrote still counts.
 						}
@@ -390,14 +390,14 @@ into namespace System.Diagnostics
 			/// What the program writes to standard output (reads block until it writes or ends).
 			HandleStream Output { get => output; }
 
-			/// What it writes to standard error, when RedirectStandardError (otherwise an InvalidOperationError).
+			/// What it writes to standard error, when RedirectStandardError (otherwise an InvalidOperationException).
 			HandleStream StandardError
 			{
 				get
 				{
 					if (error is HandleStream e)
 						return e;
-					throw new InvalidOperationError("the program's standard error was not redirected (RedirectStandardError)");
+					throw new InvalidOperationException("the program's standard error was not redirected (RedirectStandardError)");
 				}
 			}
 
@@ -408,7 +408,7 @@ into namespace System.Diagnostics
 				{
 					if (input is HandleStream i)
 						return i;
-					throw new InvalidOperationError("the program's standard input was not redirected (RedirectStandardInput)");
+					throw new InvalidOperationException("the program's standard input was not redirected (RedirectStandardInput)");
 				}
 			}
 

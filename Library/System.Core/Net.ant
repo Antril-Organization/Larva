@@ -1,5 +1,5 @@
 // TCP over the runtime's stream handles: a connection is a NetworkStream (reads block until bytes arrive; 0 when the
-// other end closes; with a receive timeout, a read that waits longer is an IOError), a TcpListener accepts connections on
+// other end closes; with a receive timeout, a read that waits longer is an IOException), a TcpListener accepts connections on
 // one address or on all of them. HTTP is in Http.ant, TLS in Tls.ant.
 
 import System.IO;
@@ -28,7 +28,7 @@ into namespace System.Net
 		Option(i64 option, i64 value)
 		{
 			if (SetOption(stream.Handle, option, value) != 0)
-				throw new IOError("cannot set the connection's option " + option);
+				throw new IOException("cannot set the connection's option " + option);
 		}
 
 		public:
@@ -42,7 +42,7 @@ into namespace System.Net
 			{
 				i64 handle = ConnectTo(Unicode.ToUtf16(host), port);
 				if (handle < 0)
-					throw new IOError("cannot connect to " + host + ":" + port);
+					throw new IOException("cannot connect to " + host + ":" + port);
 				return new TcpClient(handle);
 			}
 
@@ -63,7 +63,7 @@ into namespace System.Net
 				}
 			}
 
-			/// How long a read waits for bytes, in milliseconds (0: as long as it takes); a read that waits longer is an IOError.
+			/// How long a read waits for bytes, in milliseconds (0: as long as it takes); a read that waits longer is an IOException.
 			i32 ReceiveTimeout
 			{
 				get => receiveTimeout;
@@ -130,7 +130,7 @@ into namespace System.Net
 			{
 				handle = ListenOn(port);
 				if (handle < 0)
-					throw new IOError("cannot listen on port " + port);
+					throw new IOException("cannot listen on port " + port);
 			}
 
 			/// Listens on one address, written as numbers: "127.0.0.1" or "::1" this machine only, "0.0.0.0" every IPv4
@@ -139,7 +139,7 @@ into namespace System.Net
 			{
 				handle = ListenAt(Unicode.ToUtf16(address == "0.0.0.0" ? "" : address), port);
 				if (handle < 0)
-					throw new IOError("cannot listen on " + address + " port " + port);
+					throw new IOException("cannot listen on " + address + " port " + port);
 			}
 
 			/// Listens on this machine only (127.0.0.1).
@@ -148,16 +148,16 @@ into namespace System.Net
 			/// The port it listens on.
 			i32 Port { get => (i32)PortOf(handle); }
 
-			/// Waits for the next connection; an IOError once the listener is closed.
+			/// Waits for the next connection; an IOException once the listener is closed.
 			Accept() : TcpClient
 			{
 				i64 connection = AcceptOn(handle);
 				if (connection < 0)
-					throw new IOError("accept failed");
+					throw new IOException("accept failed");
 				return new TcpClient(connection);
 			}
 
-			/// Stops listening (an Accept waiting on another thread ends with an IOError).
+			/// Stops listening (an Accept waiting on another thread ends with an IOException).
 			Close()
 			{
 				if (handle >= 0)

@@ -9,7 +9,7 @@ into namespace System
 	/// An absolute address with a host (`https://antril.org/docs?x=1#top`).
 	public final class Uri
 	{
-		static Bad(str text, str why) { throw new FormatError("not an address (" + why + "): " + text); }
+		static Bad(str text, str why) { throw new FormatException("not an address (" + why + "): " + text); }
 
 		static IsScheme(str text) : bool
 		{
@@ -80,7 +80,7 @@ into namespace System
 			static DefaultPort(str scheme) : i32 =>
 				scheme == "http" || scheme == "ws" ? 80 : scheme == "https" || scheme == "wss" ? 443 : -1;
 
-			/// Reads an absolute address; what is not one is a FormatError.
+			/// Reads an absolute address; what is not one is a FormatException.
 			static Parse(str text) : Uri
 			{
 				loop (u8 c in text.Units())
@@ -162,7 +162,7 @@ into namespace System
 				{
 					return Parse(text);
 				}
-				catch (FormatError e)
+				catch (FormatException e)
 				{
 					return null;
 				}

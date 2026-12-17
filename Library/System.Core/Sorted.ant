@@ -235,10 +235,10 @@ into namespace System.Collections
 		}
 
 		[NoInline]
-		static Missing() { throw new KeyNotFoundError(); }
+		static Missing() { throw new KeyNotFoundException(); }
 
 		[NoInline]
-		static Empty() { throw new InvalidOperationError("the map is empty"); }
+		static Empty() { throw new InvalidOperationException("the map is empty"); }
 
 		public:
 			new()
@@ -263,16 +263,16 @@ into namespace System.Collections
 					count++;
 			}
 
-			/// Adds `key`; an ArgumentError when it is there already.
+			/// Adds `key`; an ArgumentException when it is there already.
 			Add(K key, V value)
 			{
 				root = Insert(root, key, value, false);
 				if (!changed)
-					throw new ArgumentError("the key is in the map already");
+					throw new ArgumentException("the key is in the map already");
 				count++;
 			}
 
-			/// The value of `key`; a KeyNotFoundError when there is none.
+			/// The value of `key`; a KeyNotFoundException when there is none.
 			Get(K key) : V
 			{
 				i32 n = Find(key);
@@ -310,7 +310,7 @@ into namespace System.Collections
 				free = 0;
 			}
 
-			/// The smallest and largest keys (an InvalidOperationError when the map is empty).
+			/// The smallest and largest keys (an InvalidOperationException when the map is empty).
 			MinKey() : K
 			{
 				if (root == 0)
@@ -422,7 +422,7 @@ into namespace System.Collections
 			Remove(T item) : bool => tree.Remove(item);
 			Clear() { tree.Clear(); }
 
-			/// The smallest and largest items (an InvalidOperationError when the set is empty).
+			/// The smallest and largest items (an InvalidOperationException when the set is empty).
 			T Min { get => tree.MinKey(); }
 			T Max { get => tree.MaxKey(); }
 

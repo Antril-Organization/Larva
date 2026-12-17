@@ -21,10 +21,10 @@ into namespace System
 		i64 ticks;
 
 		[NoInline]
-		static TooLong() { throw new OverflowError("TimeSpan: the length is too long"); }
+		static TooLong() { throw new OverflowException("TimeSpan: the length is too long"); }
 
 		[NoInline]
-		static NotANumber() { throw new ArgumentError("TimeSpan: the length is not a number"); }
+		static NotANumber() { throw new ArgumentException("TimeSpan: the length is not a number"); }
 
 		/// `value` units of `scale` ticks, rounded toward zero.
 		static Interval(f64 value, f64 scale) : TimeSpan
@@ -197,12 +197,12 @@ into namespace System
 			ToString(str format) : str => TimeFormat.Span(this, format);
 
 			/// The length `text` writes: `[-]d`, `[-][d.]h:mm[:ss[.fffffff]]` or `[-]d:h:mm:ss[.fffffff]`, spaces around
-			/// allowed; a FormatError when it writes none.
+			/// allowed; a FormatException when it writes none.
 			static Parse(str text) : TimeSpan
 			{
 				TimeSpan? read = TimeFormat.ReadSpan(text);
 				if (read == null)
-					throw new FormatError("String '" + text + "' was not recognized as a valid TimeSpan.");
+					throw new FormatException("String '" + text + "' was not recognized as a valid TimeSpan.");
 				return read.Value;
 			}
 
@@ -218,7 +218,7 @@ into namespace System
 		// The ticks since 0001-01-01 in the low 62 bits, the kind in the top two.
 		u64 data;
 
-		/// Throws an ArgumentOutOfRangeError: the message is made here, so the fast paths that may throw allocate nothing.
+		/// Throws an ArgumentOutOfRangeException: the message is made here, so the fast paths that may throw allocate nothing.
 		[NoInline]
 		static OutOfRange(i32 which)
 		{
@@ -238,7 +238,7 @@ into namespace System
 				11 => "the bits make no DateTime",
 				_ => "the value is out of range",
 			};
-			throw new ArgumentOutOfRangeError("DateTime: " + what);
+			throw new ArgumentOutOfRangeException("DateTime: " + what);
 		}
 
 		/// A DateTime from its bits (ticks already checked).
@@ -264,7 +264,7 @@ into namespace System
 			return ((i64)hour * 3600 + minute * 60 + second) * 10000000;
 		}
 
-		/// This moment `value` ticks later (an ArgumentOutOfRangeError past the calendar's ends).
+		/// This moment `value` ticks later (an ArgumentOutOfRangeException past the calendar's ends).
 		Moved(i64 value) : DateTime
 		{
 			i64 ticks = (i64)(data & 0x3FFFFFFFFFFFFFFF);
@@ -537,7 +537,7 @@ into namespace System
 
 			/// The moment `text` writes: ISO 8601 (`2024-05-01`, `2024-05-01T13:45:30.5Z`, `…+02:00`), the invariant
 			/// culture's `05/01/2024 1:45 PM`, `Wed, 01 May 2024 13:45:30 GMT`, `1 May 2024`, `May 1, 2024`, or a time
-			/// alone (today); a FormatError when it writes none.
+			/// alone (today); a FormatException when it writes none.
 			static Parse(str text) : DateTime => Parse(text, DateTimeStyles.None);
 
 			static Parse(str text, DateTimeStyles styles) : DateTime
@@ -780,7 +780,7 @@ into namespace System
 		static str[] shortMonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 		[NoInline]
-		static BadFormat() { throw new FormatError("Input string was not in a correct format."); }
+		static BadFormat() { throw new FormatException("Input string was not in a correct format."); }
 
 		static Put2(u8[] b, i32 at, i64 v)
 		{
@@ -1187,7 +1187,7 @@ into namespace System
 			}
 
 			[NoInline]
-			NotADate(str text) { throw new FormatError("String '" + text + "' was not recognized as a valid DateTime."); }
+			NotADate(str text) { throw new FormatException("String '" + text + "' was not recognized as a valid DateTime."); }
 
 			// ── Reading ────────────────────────────────────
 

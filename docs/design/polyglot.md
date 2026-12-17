@@ -736,7 +736,7 @@ Hecho:
   - el **export**, mínimo: `runtime.enter`, la llamada a la función interna y `runtime.leave`. No asigna memoria, así que no tiene poll de entrada antes de `enter`.
   - la **función interna**, que convierte los argumentos, llama al miembro, convierte el resultado y captura `Exception` hacia `*error` (si el puntero no es nulo), devolviendo 0.
   - Las conversiones son:
-    - **Handles:** `handle.get` + downcast verificado. Un handle de otro tipo es un error, no un crash, y 0 donde no se admite nulo es un `ArgumentError` que nombra el parámetro.
+    - **Handles:** `handle.get` + downcast verificado. Un handle de otro tipo es un error, no un crash, y 0 donde no se admite nulo es un `ArgumentException` que nombra el parámetro.
     - **Texto que entra:** puntero + longitud UTF-8, con `Marshal.PtrToStringUTF8`.
     - **Texto que sale:** `char *` con `Marshal.StringToHGlobalUTF8`, que se libera con `<prefijo>_string_free`.
     - **Enums:** su entero.
@@ -850,8 +850,8 @@ Pendiente en C#:
 Hecho:
 
 - **Excepciones de .NET.** Un export nuevo, `<prefijo>_error_type(error)`, da el nombre completo del tipo del error. Lo decide una cadena de `is` en el shim, de la clase más derivada a la más general, sin depender de la reflexión, que en una DLL puede estar recortada. En C#:
-  - **Las de System.Core** pasan a la de .NET: `ArgumentError` → `ArgumentException`, `ArgumentOutOfRangeError` → `ArgumentOutOfRangeException`, `IndexError` → `IndexOutOfRangeException`, `KeyNotFoundError` → `KeyNotFoundException`, `InvalidOperationError`, `OverflowError`, `FormatError`, `IO.IOError` → `IOException`, `IO.EndOfStreamError`, `MissingMemberError`, `InvalidCastError` y `NotSupportedError`. Llevan una `LarvaException` en `InnerException`, con `TypeName`.
-  - **Las de la librería** pasan a clases generadas: `ParseError` → `ParseException`, con la misma jerarquía. Si heredan de una de System.Core, la clase deriva de la de .NET (una `ArgumentError` propia es una `ArgumentException`).
+  - **Las de System.Core** pasan a la de .NET: `ArgumentException` → `ArgumentException`, `ArgumentOutOfRangeException` → `ArgumentOutOfRangeException`, `IndexException` → `IndexOutOfRangeException`, `KeyNotFoundException` → `KeyNotFoundException`, `InvalidOperationException`, `OverflowException`, `FormatException`, `IO.IOException` → `IOException`, `IO.EndOfStreamException`, `MissingMemberException`, `InvalidCastException` y `NotSupportedException`. Llevan una `LarvaException` en `InnerException`, con `TypeName`.
+  - **Las de la librería** pasan a clases generadas: `ParseError` → `ParseException`, con la misma jerarquía. Si heredan de una de System.Core, la clase deriva de la de .NET (una `ArgumentException` propia es una `ArgumentException`).
   - **El resto** es `LarvaException(message, typeName)`.
 - **Tipo dinámico.** Otro export nuevo, `<prefijo>_type_of(handle)`, da el número de la clase más derivada que C ve del objeto, otra vez con una cadena de `is`. Un resultado se envuelve con su clase real solo cuando hace falta: si el tipo declarado tiene subclases visibles o es una interfaz (`LarvaNative.Wrap<T>`, que verifica con `IsAssignableFrom`). Si no, con `new T(h)` directo, sin llamada extra.
 - **Interfaces.**
@@ -861,7 +861,7 @@ Hecho:
   - Los miembros de una interfaz ahora entran al modelo aunque su acceso en el HIR no sea `Public`; antes `IBindingProfile` salía vacía.
 - **Constructor implícito.** Una clase que no declara constructores recibe `<tipo>_new`, que usa el constructor que generó el frontend (inicializadores de campos) si existe. En C# es `public X()`. Antes `BindingSettings` y `BindingProfile` no se podían crear desde C#.
 - **Tests de C#:**
-  - System.Bindings: un `IBindingProfile` que es un `BindingProfile` (`is` y llamada por la interfaz), `new BindingSettings()`, y `IndexOutOfRangeException` con `TypeName` `System.IndexError` al leer más allá del final de una `StringList`.
+  - System.Bindings: un `IBindingProfile` que es un `BindingProfile` (`is` y llamada por la interfaz), `new BindingSettings()`, y `IndexOutOfRangeException` con `TypeName` `System.IndexException` al leer más allá del final de una `StringList`.
   - System.Core: `BinaryWriter.BaseStream is MemoryStream`, y `TimeSpan.Parse` de algo inválido como `FormatException`.
 
 Sigue pendiente en C#:
@@ -941,7 +941,7 @@ Hecho:
     - `eval`.
   - **Callbacks**: `js.callback` crea una función de JavaScript a partir de un valor función. El environment queda fijado mientras JavaScript tenga la función; un `FinalizationRegistry` lo libera. Así un manejador de eventos sobrevive aunque se libere su handle.
   - En `larva_rt.c`, `NativeRuntime` y la VM, cada servicio detiene el programa con `larva panic: JavaScript is reached only from WebAssembly (build with --target wasm-llvm)` (pánico 8).
-- **System.Web** (`Library/System.Core/Web.ant`): `JsValue`, `JsKind`, `JsError`, `Document`, `Element`, `Event` y `Window`.
+- **System.Web** (`Library/System.Core/Web.ant`): `JsValue`, `JsKind`, `JsException`, `Document`, `Element`, `Event` y `Window`.
 - **Tests**:
   - `JsEmitterTests` (incluye `node --check` del módulo).
   - En la CLI, la librería usada desde Node (texto, `bigint`, enums, errores, `dispose`) y un programa que usa JavaScript, en Node y como ejecutable nativo, que se detiene.

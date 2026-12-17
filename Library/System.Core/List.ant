@@ -87,7 +87,7 @@ into namespace System.Collections
 			Pop() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Pop on an empty list");
+					throw new InvalidOperationException("Pop on an empty list");
 				count--;
 				T last = items[count];
 				items[count] = default(T);
@@ -152,14 +152,14 @@ into namespace System.Collections
 			/// Sorts the items in place by `order` (negative: a goes first; not stable).
 			Sort(func<T, T> : i32 order) { Array.Sort(items, 0, count, order); }
 
-			/// A new list with the items `match` accepts, in order.
-			Where(func<T> : bool match) : List<T>
+			/// A new list with the items `predicate` accepts, in order.
+			Where(func<T> : bool predicate) : List<T>
 			{
 				List<T> kept = new List<T>();
 				loop (i32 i = 0..count)
 				{
 					T item = items[i];
-					if (match(item))
+					if (predicate(item))
 						kept.Add(item);
 				}
 				return kept;
@@ -174,49 +174,49 @@ into namespace System.Collections
 				return made;
 			}
 
-			/// Whether some item is accepted by `match`.
-			Any(func<T> : bool match) : bool => FindIndex(match) >= 0;
+			/// Whether some item is accepted by `predicate`.
+			Any(func<T> : bool predicate) : bool => FindIndex(predicate) >= 0;
 
-			/// Whether every item is accepted by `match`.
-			All(func<T> : bool match) : bool
+			/// Whether every item is accepted by `predicate`.
+			All(func<T> : bool predicate) : bool
 			{
 				loop (i32 i = 0..count)
 				{
-					if (!match(items[i]))
+					if (!predicate(items[i]))
 						return false;
 				}
 				return true;
 			}
 
-			/// How many items `match` accepts.
-			CountWhere(func<T> : bool match) : i32
+			/// How many items `predicate` accepts.
+			CountWhere(func<T> : bool predicate) : i32
 			{
 				i32 found = 0;
 				loop (i32 i = 0..count)
 				{
-					if (match(items[i]))
+					if (predicate(items[i]))
 						found++;
 				}
 				return found;
 			}
 
-			/// Where the first item that `match` accepts is, or -1.
-			FindIndex(func<T> : bool match) : i32
+			/// Where the first item that `predicate` accepts is, or -1.
+			FindIndex(func<T> : bool predicate) : i32
 			{
 				loop (i32 i = 0..count)
 				{
-					if (match(items[i]))
+					if (predicate(items[i]))
 						return i;
 				}
 				return -1;
 			}
 
-			/// The first item that `match` accepts (InvalidOperationError when there is none).
-			First(func<T> : bool match) : T
+			/// The first item that `predicate` accepts (InvalidOperationException when there is none).
+			First(func<T> : bool predicate) : T
 			{
-				i32 at = FindIndex(match);
+				i32 at = FindIndex(predicate);
 				if (at < 0)
-					throw new InvalidOperationError("First: no item matches");
+					throw new InvalidOperationException("First: no item matches");
 				return items[at];
 			}
 
@@ -227,14 +227,14 @@ into namespace System.Collections
 					action(items[i]);
 			}
 
-			/// Takes out every item `match` accepts; how many it took.
-			RemoveAll(func<T> : bool match) : i32
+			/// Takes out every item `predicate` accepts; how many it took.
+			RemoveAll(func<T> : bool predicate) : i32
 			{
 				i32 kept = 0;
 				loop (i32 i = 0..count)
 				{
 					T item = items[i];
-					if (!match(item))
+					if (!predicate(item))
 					{
 						items[kept] = item;
 						kept++;
@@ -320,7 +320,7 @@ into namespace System.Collections
 			Dequeue() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Dequeue on an empty queue");
+					throw new InvalidOperationException("Dequeue on an empty queue");
 				T item = items[head];
 				items[head] = default(T);
 				head++;
@@ -333,7 +333,7 @@ into namespace System.Collections
 			Peek() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Peek on an empty queue");
+					throw new InvalidOperationException("Peek on an empty queue");
 				return items[head];
 			}
 
@@ -379,7 +379,7 @@ into namespace System.Collections
 			Pop() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Pop on an empty stack");
+					throw new InvalidOperationException("Pop on an empty stack");
 				count--;
 				T top = items[count];
 				items[count] = default(T);
@@ -389,7 +389,7 @@ into namespace System.Collections
 			Peek() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Peek on an empty stack");
+					throw new InvalidOperationException("Peek on an empty stack");
 				return items[count - 1];
 			}
 

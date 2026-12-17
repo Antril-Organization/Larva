@@ -40,7 +40,7 @@ internal sealed class Library
         int message = exceptionDef.AddMethod(new MethodDef("get_Message", str) { Kind = MethodKind.Getter });
         exceptionDef.Properties.Add(new PropertyDef("Message", str) { Getter = message });
 
-        foreach (string error in new[] { "ArgumentError", "FormatError" })
+        foreach (string error in new[] { "ArgumentException", "FormatException" })
         {
             var errorDef = new TypeDef { Namespace = "System", Name = error, Kind = TypeKind.Class, Base = exception };
             errorDef.AddMethod(new MethodDef(".new", Void, new Parameter("message", str)) { Kind = MethodKind.Constructor });

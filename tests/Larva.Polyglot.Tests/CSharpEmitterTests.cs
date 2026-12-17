@@ -769,8 +769,8 @@ public sealed class CSharpEmitterTests
         Has("""
                         return type switch
                         {
-                            "System.ArgumentError" => new global::System.ArgumentException(message, larva),
-                            "System.FormatError" => new global::System.FormatException(message, larva),
+                            "System.ArgumentException" => new global::System.ArgumentException(message, larva),
+                            "System.FormatException" => new global::System.FormatException(message, larva),
                             "Acme.DeepError" => new global::Acme.DeepException(message, type),
                             "Acme.Oddity" => new global::Acme.OddityException(message, type),
                             "Acme.ParseError" => new global::Acme.ParseException(message, type),
@@ -865,6 +865,6 @@ public sealed class CSharpEmitterTests
         Assert.Contains("    public unsafe class Plain : global::Acme.LarvaObject\n", source);
         Assert.Contains("        public void Run()\n        {\n            ulong __error = 0;\n            global::Acme.LarvaNative.acme_plain_run(this.__Handle, &__error);\n", source);
         // System.Core's errors are still told apart.
-        Assert.Contains("                \"System.FormatError\" => new global::System.FormatException(message, larva),\n", source);
+        Assert.Contains("                \"System.FormatException\" => new global::System.FormatException(message, larva),\n", source);
     }
 }

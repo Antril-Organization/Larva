@@ -9,7 +9,7 @@ import System.Threading;
 into namespace System.Data
 {
 	/// What the database refused or could not do: its message and its own error code.
-	public class DataError : Exception
+	public class DataException : Exception
 	{
 		i32 code;
 
@@ -260,7 +260,7 @@ into namespace System.Data
 			Commit()
 			{
 				if (finished)
-					throw new InvalidOperationError("the transaction has already finished");
+					throw new InvalidOperationException("the transaction has already finished");
 				connection.Execute("COMMIT"); // an error when the database undid it instead
 				finished = true;
 			}
@@ -310,7 +310,7 @@ into namespace System.Data
 			new(func : Connection open, i32 most)
 			{
 				if (most < 1)
-					throw new ArgumentError("a pool has room for one connection at least");
+					throw new ArgumentException("a pool has room for one connection at least");
 				this.open = open;
 				idle = new List<Connection>();
 				guard = new Mutex();
@@ -334,7 +334,7 @@ into namespace System.Data
 					}
 					guard.Unlock();
 					if (over)
-						throw new InvalidOperationError("the pool is closed");
+						throw new InvalidOperationException("the pool is closed");
 					func : Connection make = open;
 					Connection connection = taken ?? make();
 					try

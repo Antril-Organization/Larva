@@ -63,7 +63,7 @@ into namespace {{Name}}
 				context.Response.Component(page);
 				return;
 			}
-			throw new HttpError(404, "There is no document with that name.");
+			throw new HttpException(404, "There is no document with that name.");
 		}
 
 		Board(WebContext context, str draft, str error)
@@ -146,7 +146,7 @@ into namespace {{Name}}
 		Confirm(WebContext context, str code, str error)
 		{
 			if (accounts.AddressOf(code) is not str email)
-				throw new HttpError(400, "The link is not good any more.");
+				throw new HttpException(400, "The link is not good any more.");
 			FinishPage page = new FinishPage();
 			page.Token = forms.Token(context);
 			page.Code = code;
@@ -162,7 +162,7 @@ into namespace {{Name}}
 			WebForm form = context.Request.Form;
 			str code = form.Get("code", "");
 			if (accounts.AddressOf(code) is not str email)
-				throw new HttpError(400, "The link is not good any more.");
+				throw new HttpException(400, "The link is not good any more.");
 			str error = accounts.Finish(email, form.Get("name", ""), form.Get("password", ""));
 			if (error.Length > 0)
 				Confirm(context, code, error);
@@ -233,7 +233,7 @@ into namespace {{Name}}
 	{
 		i32 colon = where.LastIndexOf(':');
 		if (colon < 1)
-			throw new FormatError("not an address with a port: " + where);
+			throw new FormatException("not an address with a port: " + where);
 		listen(where.Substring(0, colon), Int32.Parse(where.Substring(colon + 1)));
 	}
 

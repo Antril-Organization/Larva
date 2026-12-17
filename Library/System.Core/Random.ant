@@ -121,7 +121,7 @@ into namespace System
 			Next(i32 max) : i32
 			{
 				if (max < 0)
-					throw new ArgumentError("Random.Next: the maximum is negative");
+					throw new ArgumentException("Random.Next: the maximum is negative");
 				return max <= 1 ? 0 : (i32)Below((u32)max);
 			}
 
@@ -129,7 +129,7 @@ into namespace System
 			Next(i32 min, i32 max) : i32
 			{
 				if (min > max)
-					throw new ArgumentError("Random.Next: the minimum is past the maximum");
+					throw new ArgumentException("Random.Next: the minimum is past the maximum");
 				u32 range = (u32)((i64)max - min);
 				return range <= 1 ? min : (i32)((i64)min + Below(range));
 			}
@@ -147,7 +147,7 @@ into namespace System
 			NextInt64(i64 max) : i64
 			{
 				if (max < 0)
-					throw new ArgumentError("Random.NextInt64: the maximum is negative");
+					throw new ArgumentException("Random.NextInt64: the maximum is negative");
 				return max <= 1 ? 0 : (i64)Below64((u64)max);
 			}
 
@@ -155,7 +155,7 @@ into namespace System
 			NextInt64(i64 min, i64 max) : i64
 			{
 				if (min > max)
-					throw new ArgumentError("Random.NextInt64: the minimum is past the maximum");
+					throw new ArgumentException("Random.NextInt64: the minimum is past the maximum");
 				u64 range = (u64)max - (u64)min;
 				return range <= 1 ? min : (i64)((u64)min + Below64(range));
 			}

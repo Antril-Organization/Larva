@@ -2,7 +2,7 @@
 // and their negations), anchors `^` and `$`, word boundaries `\b` and `\B`, groups (capturing, and `(?:...)`),
 // what comes after or before a place without taking it (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`),
 // alternatives `|`, and the quantifiers `* + ? {n} {n,} {n,m}`, greedy or lazy with a trailing `?`. An escape is one
-// of those, `\n \t \r \f \v` or a punctuation character (`\.`); any other (`\1`, `\x41`) is an ArgumentError.
+// of those, `\n \t \r \f \v` or a punctuation character (`\.`); any other (`\1`, `\x41`) is an ArgumentException.
 // Matching works on bytes: multi-byte characters match literally. `.` and a negated class take a whole character when
 // nothing repeats them; repeated, they count its bytes.
 
@@ -57,7 +57,7 @@ into namespace System.Text
 
 		Fail(str what) : RegexNode
 		{
-			throw new ArgumentError("regex: " + what);
+			throw new ArgumentException("regex: " + what);
 		}
 
 		ParseAlt() : RegexNode
@@ -1032,14 +1032,14 @@ into namespace System.Text
 					i32 end = matchEnd;
 					if (start < 0)
 						break;
-					Match match = new Match(text, starts, ends, start, end);
+					Match found = new Match(text, starts, ends, start, end);
 					result.Append(Match.Slice(text, copied, start));
 					i32 i = 0;
 					loop (i < with.Length)
 					{
 						if (with[i] == '$' && i + 1 < with.Length && with[i + 1] >= '0' && with[i + 1] <= '9')
 						{
-							result.Append(match.Group((i32)(with[i + 1] - '0')));
+							result.Append(found.Group((i32)(with[i + 1] - '0')));
 							i += 2;
 							continue;
 						}

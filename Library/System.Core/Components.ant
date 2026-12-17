@@ -285,7 +285,7 @@ into namespace System.Web.Components
 	}
 
 	/// A page written by a server is not the one the view draws: it is drawn anew.
-	public class HydrationError : Exception
+	public class HydrationException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
@@ -427,7 +427,7 @@ into namespace System.Web.Components
 			if (found != kind || kind == 1 && next.Get("tagName").ToString().ToLower() != tag.ToLower())
 			{
 				str wanted = kind == 1 ? "<" + tag + ">" : kind == 3 ? "text" : "a comment";
-				throw new HydrationError("the page has " + (next.IsNullish ? "nothing" : next.Get("nodeName").ToString()) + " where the view draws " + wanted);
+				throw new HydrationException("the page has " + (next.IsNullish ? "nothing" : next.Get("nodeName").ToString()) + " where the view draws " + wanted);
 			}
 			JsValue after = next.Get("nextSibling");
 			host.Set("$weave", after.IsNullish ? JsValue.Null : after);
@@ -479,7 +479,7 @@ into namespace System.Web.Components
 			{
 				JsValue left = Cursor(((BrowserNode)parent).Js);
 				if (!left.IsNullish)
-					throw new HydrationError("the page has " + left.Get("nodeName").ToString() + " the view does not draw");
+					throw new HydrationException("the page has " + left.Get("nodeName").ToString() + " the view does not draw");
 			}
 
 			override Later(Component component) { mounted.Add(component); }
@@ -1778,7 +1778,7 @@ into namespace System.Web.Components
 		static Host(str selector) : Element
 		{
 			if (Document.Find(selector) is not Element host)
-				throw new ArgumentError("no element " + selector + " in the page");
+				throw new ArgumentException("no element " + selector + " in the page");
 			return host;
 		}
 
@@ -1807,7 +1807,7 @@ into namespace System.Web.Components
 					root.ViewMount(node, null);
 					page.Finish(node);
 				}
-				catch (HydrationError e)
+				catch (HydrationException e)
 				{
 					kept = false;
 				}

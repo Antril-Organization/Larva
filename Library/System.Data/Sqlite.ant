@@ -98,7 +98,7 @@ into namespace System.Data.Sqlite
 			{
 				message = Native.Text(Native.sqlite3_errmsg(db));
 			}
-			throw new DataError(message, Native.sqlite3_extended_errcode(db));
+			throw new DataException(message, Native.sqlite3_extended_errcode(db));
 		}
 
 		public:
@@ -113,7 +113,7 @@ into namespace System.Data.Sqlite
 				// A library built to not start by itself crashes without this; on any other it does nothing.
 				i32 code = Native.sqlite3_initialize();
 				if (code != Native.Ok)
-					throw new DataError("SQLite does not start", code);
+					throw new DataException("SQLite does not start", code);
 				unsafe
 				{
 					code = Native.sqlite3_open_v2(path, &handle, flags | Native.OpenUri, null);
@@ -127,7 +127,7 @@ into namespace System.Data.Sqlite
 					}
 					if (handle != 0)
 						Native.sqlite3_close_v2(handle);
-					throw new DataError($"cannot open {path}: {message}", code);
+					throw new DataException($"cannot open {path}: {message}", code);
 				}
 				return new SqliteConnection(handle);
 			}
@@ -147,7 +147,7 @@ into namespace System.Data.Sqlite
 			override Execute(str sql) : i64
 			{
 				if (db == 0)
-					throw new InvalidOperationError("the connection is closed");
+					throw new InvalidOperationException("the connection is closed");
 				i32 code = Native.sqlite3_exec(db, sql, 0, 0, 0);
 				if (code != Native.Ok)
 					Fail(code);
@@ -157,7 +157,7 @@ into namespace System.Data.Sqlite
 			override Prepare(str sql) : Command
 			{
 				if (db == 0)
-					throw new InvalidOperationError("the connection is closed");
+					throw new InvalidOperationException("the connection is closed");
 				i64 statement = 0;
 				i32 code;
 				unsafe
@@ -167,7 +167,7 @@ into namespace System.Data.Sqlite
 				if (code != Native.Ok)
 					Fail(code);
 				if (statement == 0)
-					throw new DataError("the SQL has no statement", 21);
+					throw new DataException("the SQL has no statement", 21);
 				return new SqliteCommand(this, statement);
 			}
 
@@ -242,7 +242,7 @@ into namespace System.Data.Sqlite
 		Live() : i64
 		{
 			if (statement == 0)
-				throw new InvalidOperationError("the command is closed");
+				throw new InvalidOperationException("the command is closed");
 			return statement;
 		}
 

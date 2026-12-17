@@ -436,7 +436,7 @@ into namespace System.Security.Cryptography
 			static Pbkdf2(u8[] password, u8[] salt, i32 iterations, HashAlgorithmName algorithm, i32 length) : u8[]
 			{
 				if (iterations < 1 || length < 0)
-					throw new ArgumentError("PBKDF2 needs at least one iteration and a length of 0 or more");
+					throw new ArgumentException("PBKDF2 needs at least one iteration and a length of 0 or more");
 				HMAC mac = new HMAC(algorithm, password);
 				i32 size = mac.Length();
 				if (iterations >= 100 && OperatingSystem.IsWindows())

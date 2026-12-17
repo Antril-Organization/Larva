@@ -55,7 +55,7 @@ public sealed class PolyglotCSharpTests : CheckedTest
         // Errors: C#'s for a null argument, the library's as LarvaException.
         try { Names.Pascal(null!); Check("null for a string throws", false); } catch (ArgumentNullException) { }
         try { _ = new StringList()[3]; Check("past the end throws", false); }
-        catch (IndexOutOfRangeException e) { Check("System.Core's IndexError is .NET's, the library's type inside", e.InnerException is LarvaException { TypeName: "System.IndexError" }); }
+        catch (IndexOutOfRangeException e) { Check("System.Core's IndexException is .NET's, the library's type inside", e.InnerException is LarvaException { TypeName: "System.IndexException" }); }
         // An interface: a class of the library is one (explicitly), and what the library gives as one is the class it is.
         IBindingProfile profile = new BindingProfile();
         var settings = new BindingSettings();
@@ -179,7 +179,7 @@ public sealed class PolyglotCSharpTests : CheckedTest
                 Check("BaseStream is the MemoryStream", writer.BaseStream is L.IO.MemoryStream);
                 // System.Core's errors are .NET's.
                 try { L.TimeSpan.Parse("not a span"); Check("TimeSpan.Parse of nonsense throws", false); }
-                catch (FormatException e) { Check("a FormatError is a FormatException", e.InnerException is LarvaCore.System.Core.LarvaException { TypeName: "System.FormatError" }); }
+                catch (FormatException e) { Check("a FormatException is a FormatException", e.InnerException is LarvaCore.System.Core.LarvaException { TypeName: "System.FormatException" }); }
             }
         });
         Console.WriteLine(failures == 0 ? "ok 0" : $"failed {failures}");

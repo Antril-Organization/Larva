@@ -379,7 +379,7 @@ into namespace System
 			Copy<T>(T[] source, i32 sourceIndex, T[] target, i32 targetIndex, i32 length)
 			{
 				if (length < 0 || sourceIndex < 0 || targetIndex < 0 || sourceIndex + length > source.Length || targetIndex + length > target.Length)
-					throw new ArgumentError("Array.Copy: the range is outside an array");
+					throw new ArgumentException("Array.Copy: the range is outside an array");
 				if (sourceIndex < targetIndex)
 				{
 					i32 i = length - 1;
@@ -526,26 +526,26 @@ into namespace System
 				IntroSortBy(items, start, start + count - 1, Depth(count), order);
 			}
 
-			/// Where the first item that `match` accepts is, or -1.
-			FindIndex<T>(T[] items, func<T> : bool match) : i32
+			/// Where the first item that `predicate` accepts is, or -1.
+			FindIndex<T>(T[] items, func<T> : bool predicate) : i32
 			{
 				loop (i32 i = 0..items.Length)
 				{
-					if (match(items[i]))
+					if (predicate(items[i]))
 						return i;
 				}
 				return -1;
 			}
 
-			/// Whether some item is accepted by `match`.
-			Exists<T>(T[] items, func<T> : bool match) : bool => FindIndex(items, match) >= 0;
+			/// Whether some item is accepted by `predicate`.
+			Exists<T>(T[] items, func<T> : bool predicate) : bool => FindIndex(items, predicate) >= 0;
 
-			/// Whether every item is accepted by `match`.
-			TrueForAll<T>(T[] items, func<T> : bool match) : bool
+			/// Whether every item is accepted by `predicate`.
+			TrueForAll<T>(T[] items, func<T> : bool predicate) : bool
 			{
 				loop (i32 i = 0..items.Length)
 				{
-					if (!match(items[i]))
+					if (!predicate(items[i]))
 						return false;
 				}
 				return true;

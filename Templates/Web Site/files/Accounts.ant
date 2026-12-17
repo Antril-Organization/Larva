@@ -42,7 +42,7 @@ into namespace {{Name}}
 			Limit(WebContext context)
 			{
 				if (!tries.Take(context.Request.RemoteAddress))
-					throw new HttpError(429, "Too many tries: wait a minute.");
+					throw new HttpException(429, "Too many tries: wait a minute.");
 			}
 
 			/// Signs in: an error to show, or "".

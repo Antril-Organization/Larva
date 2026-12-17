@@ -612,14 +612,14 @@ into namespace System
 	}
 
 	/// A value of the wrong type given to a member through reflection (or a target that is not the member's).
-	public class InvalidCastError : Exception
+	public class InvalidCastException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
 	}
 
 	/// Something reflection cannot do (setting a field of a boxed value, a value that is not an object).
-	public class NotSupportedError : Exception
+	public class NotSupportedException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
@@ -653,12 +653,12 @@ into namespace System.Reflection
 				}
 				if (arguments.Length == 0 && type.IsValueType)
 					return type.ZeroValue();
-				throw new MissingMemberError(type.FullName + " has no public constructor that takes these arguments");
+				throw new MissingMemberException(type.FullName + " has no public constructor that takes these arguments");
 			}
 	}
 
 	/// A member asked for through reflection is not there (no such constructor or method).
-	public class MissingMemberError : Exception
+	public class MissingMemberException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
@@ -766,14 +766,14 @@ into namespace System.Reflection
 			GetValue(any? target) : any?
 			{
 				if (getter < 0)
-					throw new NotSupportedError(Name + " has no getter");
+					throw new NotSupportedException(Name + " has no getter");
 				return Describer.Invoke(getter, target, []);
 			}
 
 			SetValue(any? target, any? value)
 			{
 				if (setter < 0)
-					throw new NotSupportedError(Name + " has no setter");
+					throw new NotSupportedException(Name + " has no setter");
 				Describer.Invoke(setter, target, [value]);
 			}
 
@@ -859,7 +859,7 @@ into namespace System.Reflection
 		internal Check(any?[] values)
 		{
 			if (values.Length != parameters.Length)
-				throw new ArgumentError(Name + " takes " + parameters.Length + " argument(s), not " + values.Length);
+				throw new ArgumentException(Name + " takes " + parameters.Length + " argument(s), not " + values.Length);
 		}
 
 		public:
@@ -906,7 +906,7 @@ into namespace System.Reflection
 				any?[] given = arguments ?? [];
 				Check(given);
 				if (IsGenericMethod)
-					throw new NotSupportedError(Name + " has type parameters: it cannot be called through reflection");
+					throw new NotSupportedException(Name + " has type parameters: it cannot be called through reflection");
 				return Describer.Invoke(Index, target, given);
 			}
 
@@ -981,11 +981,11 @@ into namespace System.Reflection
 			virtual Documentation(i32 member) : str? => null;
 			/// The name of the type's assembly (null: none, or the program does not ask).
 			virtual AssemblyName() : str? => null;
-			virtual GetField(i32 index, any? target) : any? { throw new NotSupportedError("no field " + index); }
-			virtual SetField(i32 index, any? target, any? value) { throw new NotSupportedError("no field " + index); }
-			virtual Invoke(i32 index, any? target, any?[] arguments) : any? { throw new NotSupportedError("no method " + index); }
+			virtual GetField(i32 index, any? target) : any? { throw new NotSupportedException("no field " + index); }
+			virtual SetField(i32 index, any? target, any? value) { throw new NotSupportedException("no field " + index); }
+			virtual Invoke(i32 index, any? target, any?[] arguments) : any? { throw new NotSupportedException("no method " + index); }
 			/// A new object through constructor `index` (-1: a value type's zero value).
-			virtual Construct(i32 index, any?[] arguments) : any { throw new NotSupportedError("no constructor " + index); }
+			virtual Construct(i32 index, any?[] arguments) : any { throw new NotSupportedException("no constructor " + index); }
 	}
 
 	/// An assembly of the program: the program itself or a library it was built with (System.Core among them), with its
@@ -1062,7 +1062,7 @@ into namespace System.Reflection
 			/// Loads the plugin at `path` (a DLL built with `type: plugin` for this program's runtime and System.Core) and
 			/// gives its assembly, now one of Assembly.Loaded: its types are made, called and looked at through reflection,
 			/// and its objects are this program's (one heap, one collector). Loading the same file again gives the same
-			/// assembly. An AssemblyLoadError says what failed. Native programs on Windows only: the interpreter and
+			/// assembly. An AssemblyLoadException says what failed. Native programs on Windows only: the interpreter and
 			/// WebAssembly load no plugins.
 			static Load(str path) : Assembly
 			{
@@ -1085,7 +1085,7 @@ into namespace System.Reflection
 							return known;
 					}
 				}
-				throw new AssemblyLoadError(Failure(path, code == 0 ? 2 : code));
+				throw new AssemblyLoadException(Failure(path, code == 0 ? 2 : code));
 			}
 
 			/// What a plugin's start gives the program: its assembly, added to Assembly.Loaded (see $Plugin.Main, which the
@@ -1148,7 +1148,7 @@ into namespace System.Reflection
 				{
 					return Load(path);
 				}
-				catch (AssemblyLoadError e)
+				catch (AssemblyLoadException e)
 				{
 					return null;
 				}
@@ -1242,7 +1242,7 @@ into namespace System.Reflection
 
 	/// An assembly that could not be loaded (Assembly.Load): no such file, not a Larva plugin, or a plugin built for another
 	/// runtime or System.Core than the program's.
-	public class AssemblyLoadError : Exception
+	public class AssemblyLoadException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
@@ -1275,15 +1275,15 @@ into namespace System.Reflection
 	internal static class Fail
 	{
 		/// A field or result that is not an object (an array, a pointer, a function) cannot be an `any`.
-		[NoInline] NotAnObject(str what) : any? { throw new NotSupportedError(what + " is not an object: reflection cannot give it as an any"); }
+		[NoInline] NotAnObject(str what) : any? { throw new NotSupportedException(what + " is not an object: reflection cannot give it as an any"); }
 
-		[NoInline] Target(str type) : any { throw new InvalidCastError("the target is not a " + type); }
+		[NoInline] Target(str type) : any { throw new InvalidCastException("the target is not a " + type); }
 
-		[NoInline] Value(str type) : any { throw new InvalidCastError("the value is not a " + type); }
+		[NoInline] Value(str type) : any { throw new InvalidCastException("the value is not a " + type); }
 
-		[NoInline] ValueField(str field) { throw new NotSupportedError(field + " belongs to a value: set it on the value itself, not through a boxed copy"); }
+		[NoInline] ValueField(str field) { throw new NotSupportedException(field + " belongs to a value: set it on the value itself, not through a boxed copy"); }
 
-		[NoInline] Missing(str what) : any? { throw new MissingMemberError(what); }
+		[NoInline] Missing(str what) : any? { throw new MissingMemberException(what); }
 	}
 
 	/// A lock that the thread holding it may take again (the slow path of `typeof` may describe other types meanwhile).

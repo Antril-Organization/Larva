@@ -1,5 +1,5 @@
 // Values as bytes on streams (System.IO): BinaryWriter writes numbers little-endian and str as a 7-bit encoded length
-// then its UTF-8 bytes; BinaryReader reads them back (EndOfStreamError when the stream ends in the middle of one).
+// then its UTF-8 bytes; BinaryReader reads them back (EndOfStreamException when the stream ends in the middle of one).
 
 import System.Text;
 
@@ -29,7 +29,7 @@ into namespace System.IO
 			new(Stream output)
 			{
 				if (!output.CanWrite)
-					throw new ArgumentError("BinaryWriter: the stream cannot be written");
+					throw new ArgumentException("BinaryWriter: the stream cannot be written");
 				stream = output;
 				memory = output is MemoryStream m ? m : null;
 				scratch = new u8[16];
@@ -113,7 +113,7 @@ into namespace System.IO
 			new(Stream input)
 			{
 				if (!input.CanRead)
-					throw new ArgumentError("BinaryReader: the stream cannot be read");
+					throw new ArgumentException("BinaryReader: the stream cannot be read");
 				stream = input;
 				memory = input is MemoryStream m ? m : null;
 				scratch = new u8[16];
@@ -126,7 +126,7 @@ into namespace System.IO
 			{
 				i32 b = stream.ReadByte();
 				if (b < 0)
-					throw new EndOfStreamError();
+					throw new EndOfStreamException();
 				return (u8)b;
 			}
 
@@ -146,7 +146,7 @@ into namespace System.IO
 			{
 				i32 count = Read7BitEncodedInt();
 				if (count < 0)
-					throw new IOError("BinaryReader.ReadString: a negative length");
+					throw new IOException("BinaryReader.ReadString: a negative length");
 				u8[] bytes = new u8[count];
 				stream.ReadExactly(bytes, 0, count);
 				return Encoding.UTF8.GetString(bytes);
@@ -179,7 +179,7 @@ into namespace System.IO
 						return (i32)value;
 					shift += 7;
 				}
-				throw new IOError("BinaryReader: a 7-bit encoded number is too long");
+				throw new IOException("BinaryReader: a 7-bit encoded number is too long");
 			}
 
 			Close() { stream.Close(); }

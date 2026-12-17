@@ -4,7 +4,7 @@
 //
 // What it reads of a grammar: `match`, `begin`/`end`, `name`, `contentName`, the captures (with patterns of their own),
 // `include` (`#name`, `$self`, `$base`, another grammar's scope) and injections. What it does not: `while`, an `end`
-// with `\1`, and what Regex does not support; a rule that uses them is an ArgumentError when a text gets to it.
+// with `\1`, and what Regex does not support; a rule that uses them is an ArgumentException when a text gets to it.
 
 import System;
 import System.Collections;
@@ -155,7 +155,7 @@ into namespace System.Text.Highlighting
 					if (starts is Regex made)
 						return made;
 					if (Unsupported)
-						throw new ArgumentError("grammar " + Owner.ScopeName + ": `while` is not supported");
+						throw new ArgumentException("grammar " + Owner.ScopeName + ": `while` is not supported");
 					Regex regex = Made(Start ?? "");
 					starts = regex;
 					return regex;
@@ -180,9 +180,9 @@ into namespace System.Text.Highlighting
 				{
 					return new Regex(pattern);
 				}
-				catch (ArgumentError e)
+				catch (ArgumentException e)
 				{
-					throw new ArgumentError("grammar " + Owner.ScopeName + ": `" + pattern + "`: " + e.Message);
+					throw new ArgumentException("grammar " + Owner.ScopeName + ": `" + pattern + "`: " + e.Message);
 				}
 			}
 	}
@@ -255,7 +255,7 @@ into namespace System.Text.Highlighting
 				Grammar grammar = new Grammar();
 				grammar.ScopeName = Text(value, "scopeName") ?? "";
 				if (grammar.ScopeName.Length == 0)
-					throw new ArgumentError("a grammar without a scopeName");
+					throw new ArgumentException("a grammar without a scopeName");
 				grammar.Injection = Text(value, "injectionSelector") ?? "";
 				grammar.Root.Patterns = grammar.RulesOf(value);
 				if (value.Get("repository") is JsonValue repository)
@@ -614,7 +614,7 @@ into namespace System.Text.Highlighting
 			AddExtension(str folder)
 			{
 				if (!HasFile(folder, "package.json"))
-					throw new ArgumentError("no extension in `" + folder + "` (no package.json)");
+					throw new ArgumentException("no extension in `" + folder + "` (no package.json)");
 				JsonValue? contributes = JsonValue.Parse(File.ReadAllText(Path.Combine(folder, "package.json"))).Get("contributes");
 				if (contributes is not JsonValue given)
 					return;
@@ -660,7 +660,7 @@ into namespace System.Text.Highlighting
 			Read(str code, str language) : List<CodePiece>
 			{
 				if (!languages.ContainsKey(language) || Named(languages.Get(language)) is not Grammar grammar)
-					throw new ArgumentError("no grammar for `" + language + "`");
+					throw new ArgumentException("no grammar for `" + language + "`");
 				turn.Lock();
 				try
 				{

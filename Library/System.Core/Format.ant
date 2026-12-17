@@ -489,7 +489,7 @@ into namespace System.Text
 			{
 				u8 c = bytes[i];
 				if (c < '0' || c > '9' || value > 99999)
-					throw new FormatError("bad number format: " + format);
+					throw new FormatException("bad number format: " + format);
 				value = value * 10 + (c - '0');
 			}
 			return value;
@@ -658,7 +658,7 @@ into namespace System.Text
 						if (negative)
 							text.Add('-');
 						if (!Digits(text, d, letter, precision, 0, 1000))
-							throw new FormatError("bad number format: " + format);
+							throw new FormatException("bad number format: " + format);
 					},
 				}
 				return text.Made();
@@ -695,7 +695,7 @@ into namespace System.Text
 					return text.Made();
 				}
 				if (!Digits(text, ExactDigits(value), letter, precision, 15, 15))
-					throw new FormatError("bad number format: " + format);
+					throw new FormatException("bad number format: " + format);
 				return text.Made();
 			}
 
@@ -717,7 +717,7 @@ into namespace System.Text
 					return text.Made();
 				}
 				if (!Digits(text, ExactDigits(value), letter, precision, 7, 7))
-					throw new FormatError("bad number format: " + format);
+					throw new FormatException("bad number format: " + format);
 				return text.Made();
 			}
 
@@ -747,7 +747,7 @@ into namespace System.Text
 					return text.Made();
 				}
 				if (!Digits(text, ExactOf(mantissa, e2, negative), letter, precision, 3, 3))
-					throw new FormatError("bad number format: " + format);
+					throw new FormatException("bad number format: " + format);
 				return text.Made();
 			}
 
@@ -784,7 +784,7 @@ into namespace System.Text
 					return text.Made();
 				}
 				if (!Digits(text, ExactWide(mantissa, e2, negative), letter, precision, exact, exact))
-					throw new FormatError("bad number format: " + format);
+					throw new FormatException("bad number format: " + format);
 				return text.Made();
 			}
 

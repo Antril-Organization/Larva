@@ -51,13 +51,13 @@ into namespace System.Web.Server
 				constraints = new List<str>();
 				optional = new List<bool>();
 				if (!pattern.StartsWith("/"))
-					throw new ArgumentError("a route starts with `/`: " + pattern);
+					throw new ArgumentException("a route starts with `/`: " + pattern);
 				loop (str segment in pattern.Split('/'))
 				{
 					if (segment.Length == 0)
 						continue;
 					if (kinds.Count > 0 && kinds[kinds.Count - 1] == 2)
-						throw new ArgumentError("a route's `{*rest}` is its last part: " + pattern);
+						throw new ArgumentException("a route's `{*rest}` is its last part: " + pattern);
 					if (!segment.StartsWith("{"))
 					{
 						texts.Add(segment.ToLower());
@@ -67,7 +67,7 @@ into namespace System.Web.Server
 						continue;
 					}
 					if (!segment.EndsWith("}"))
-						throw new ArgumentError("a route's `{name}` takes a whole part: " + pattern);
+						throw new ArgumentException("a route's `{name}` takes a whole part: " + pattern);
 					str name = segment.Substring(1, segment.Length - 2);
 					bool rest = name.StartsWith("*");
 					if (rest)
@@ -82,7 +82,7 @@ into namespace System.Web.Server
 						constraint = name.Substring(colon + 1);
 						name = name.Substring(0, colon);
 						if (constraint != "int" && constraint != "slug" && constraint != "alpha")
-							throw new ArgumentError("a route's parameter is `:int`, `:slug` or `:alpha`: " + pattern);
+							throw new ArgumentException("a route's parameter is `:int`, `:slug` or `:alpha`: " + pattern);
 					}
 					texts.Add(name);
 					kinds.Add(rest ? 2 : 1);
@@ -235,7 +235,7 @@ into namespace System.Web.Server
 		public:
 			/// Writes the page of an error: the context, the status and a message to show (often empty).
 			func<WebContext, i32, str> ErrorPage;
-			/// Told of what a handler threw that is not an HttpError (with the request's method and path).
+			/// Told of what a handler threw that is not an HttpException (with the request's method and path).
 			func<str> Log;
 
 			new()
@@ -272,7 +272,7 @@ into namespace System.Web.Server
 					{
 						str host = request.HostName;
 						if (!IsHost(host))
-							throw new HttpError(400, "a request without a host");
+							throw new HttpException(400, "a request without a host");
 						context.Response.Redirect("https://" + host + (port == 443 ? "" : ":" + port) + (request.Target.StartsWith("/") ? request.Target : "/"), 308);
 						return;
 					}
@@ -301,7 +301,7 @@ into namespace System.Web.Server
 					if (response.Status >= 400 && !response.HasStarted && response.ContentType.Length == 0)
 						Page(context, response.Status, "");
 				}
-				catch (HttpError e)
+				catch (HttpException e)
 				{
 					if (response.HasStarted)
 						throw e;
@@ -312,7 +312,7 @@ into namespace System.Web.Server
 				{
 					Log(context.Request.Method + " " + context.Request.Path + ": " + (e is Exception x ? x.ToString() : "an error"));
 					if (response.HasStarted)
-						throw new IOError("the answer was cut short");
+						throw new IOException("the answer was cut short");
 					Again(context);
 					Page(context, 500, "");
 				}
@@ -454,7 +454,7 @@ into namespace System.Web.Server
 						{
 							i32 n = file.Read(all, at, all.Length - at);
 							if (n <= 0)
-								throw new IOError("the file changed while it was read: " + path);
+								throw new IOException("the file changed while it was read: " + path);
 							at += n;
 						}
 						response.Write(all);
@@ -490,7 +490,7 @@ into namespace System.Web.Server
 					{
 						i32 n = file.Read(buffer, 0, count < buffer.Length ? (i32)count : buffer.Length);
 						if (n <= 0)
-							throw new IOError("the file changed while it was read: " + path);
+							throw new IOException("the file changed while it was read: " + path);
 						response.Write(buffer, 0, n);
 						count -= n;
 					}
@@ -569,7 +569,7 @@ into namespace System.Web.Server
 					to.Flush();
 				}
 			}
-			catch (IOError e)
+			catch (IOException e)
 			{
 				// One end left: the other is closed by who called.
 			}
@@ -630,7 +630,7 @@ into namespace System.Web.Server
 									visitor.Write(first, 0, n);
 								}
 							}
-							catch (IOError e)
+							catch (IOException e)
 							{
 								// The visitor left: the pump ends by itself.
 							}
@@ -677,9 +677,9 @@ into namespace System.Web.Server
 				{
 					return HttpClient.Open(request);
 				}
-				catch (IOError e)
+				catch (IOException e)
 				{
-					throw new HttpError(502, "the server behind this one does not answer");
+					throw new HttpException(502, "the server behind this one does not answer");
 				}
 			}
 	}

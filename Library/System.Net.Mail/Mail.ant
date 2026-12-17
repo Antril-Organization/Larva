@@ -1,6 +1,6 @@
 // Mail: a message (text, HTML, attachments) written as RFC 5322 and MIME ask, and an SMTP client that gives it to a mail
 // server over TLS. Nothing a message carries can add a header or a recipient: a line break in an address, a name, a
-// subject or a header is a FormatError.
+// subject or a header is a FormatException.
 
 import System;
 import System.Collections;
@@ -27,7 +27,7 @@ into namespace System.Net.Mail
 			new(str address, str name)
 			{
 				if (!IsAddress(address))
-					throw new FormatError("not a mail address: " + address);
+					throw new FormatException("not a mail address: " + address);
 				MailText.Check(name, "a name");
 				Address = address;
 				Name = name.Trim();
@@ -41,7 +41,7 @@ into namespace System.Net.Mail
 				if (open < 0)
 					return new MailAddress(trimmed);
 				if (!trimmed.EndsWith(">"))
-					throw new FormatError("not a mail address: " + text);
+					throw new FormatException("not a mail address: " + text);
 				str name = trimmed.Substring(0, open).Trim();
 				if (name.Length > 1 && name[0] == '"' && name[name.Length - 1] == '"')
 					name = name.Substring(1, name.Length - 2).Replace("\\\"", "\"").Replace("\\\\", "\\");
@@ -103,7 +103,7 @@ into namespace System.Net.Mail
 				MailText.Check(contentType, "a content type");
 				loop (u8 c in contentType.Units())
 					if (c >= 127 || c == '"')
-						throw new FormatError("not a content type: " + contentType);
+						throw new FormatException("not a content type: " + contentType);
 				Name = name;
 				ContentType = contentType;
 				Data = data;
@@ -121,7 +121,7 @@ into namespace System.Net.Mail
 			{
 				loop (u8 c in text.Units())
 					if (c < 32 && c != 9 || c == 127)
-						throw new FormatError(what + " of a message has a control character or a line break");
+						throw new FormatException(what + " of a message has a control character or a line break");
 			}
 
 			static IsPlain(str text) : bool
@@ -316,14 +316,14 @@ into namespace System.Net.Mail
 			AddHeader(str name, str value)
 			{
 				if (name.Length == 0)
-					throw new FormatError("a header without a name");
+					throw new FormatException("a header without a name");
 				loop (u8 c in name.Units())
 					if (!MailText.IsLetterOrDigit(c) && c != '-')
-						throw new FormatError("not a header's name: " + name);
+						throw new FormatException("not a header's name: " + name);
 				str lower = name.ToLower();
 				loop (str own in ["from", "to", "cc", "bcc", "reply-to", "subject", "date", "message-id", "mime-version", "content-type", "content-transfer-encoding"])
 					if (lower == own)
-						throw new ArgumentError("the message writes `" + name + "` itself");
+						throw new ArgumentException("the message writes `" + name + "` itself");
 				MailText.Check(value, "a header");
 				names.Add(name);
 				values.Add(value);
@@ -373,7 +373,7 @@ into namespace System.Net.Mail
 	}
 
 	/// A mail server that refused, with the code it answered (0: it did not answer as a mail server does).
-	public class SmtpError : IOError
+	public class SmtpException : IOException
 	{
 		public:
 			i32 Code { get; private set; }
@@ -419,7 +419,7 @@ into namespace System.Net.Mail
 					if (filled <= 0)
 					{
 						filled = 0;
-						throw new SmtpError(0, "the mail server closed the connection");
+						throw new SmtpException(0, "the mail server closed the connection");
 					}
 				}
 				i32 start = at;
@@ -427,7 +427,7 @@ into namespace System.Net.Mail
 					at++;
 				line.Append(Encoding.UTF8.GetString(buffer, start, at - start));
 				if (line.Length > 4096)
-					throw new SmtpError(0, "the mail server answered a line that is too long");
+					throw new SmtpException(0, "the mail server answered a line that is too long");
 				if (at < filled)
 				{
 					at++;
@@ -453,7 +453,7 @@ into namespace System.Net.Mail
 			{
 				// What came before the encryption may be another's words: it must not count as the server's.
 				if (at != filled)
-					throw new SmtpError(0, "the mail server said more than it was asked before the encryption");
+					throw new SmtpException(0, "the mail server said more than it was asked before the encryption");
 				stream = TlsStream.Client(stream, host, trusted);
 				Encrypted = true;
 			}
@@ -473,12 +473,12 @@ into namespace System.Net.Mail
 				{
 					str line = Line();
 					if (line.Length < 3 || Int32.TryParse(line.Substring(0, 3)) is not i32 code || code < 200 || code > 599)
-						throw new SmtpError(0, "what answered is not a mail server");
+						throw new SmtpException(0, "what answered is not a mail server");
 					Said.Add(line.Length > 4 ? line.Substring(4) : "");
 					if (line.Length == 3 || line[3] != '-')
 						return code;
 					if (Said.Count > 200)
-						throw new SmtpError(0, "the mail server's answer does not end");
+						throw new SmtpException(0, "the mail server's answer does not end");
 				}
 			}
 
@@ -493,7 +493,7 @@ into namespace System.Net.Mail
 			{
 				i32 code = Answer();
 				if (wanted < 100 ? code / 100 != wanted : code != wanted)
-					throw new SmtpError(code, "the mail server refused " + what + ": " + code + " " + String.Join(" ", Said));
+					throw new SmtpException(code, "the mail server refused " + what + ": " + code + " " + String.Join(" ", Said));
 			}
 
 			Close() { stream.Close(); client.Close(); }
@@ -514,7 +514,7 @@ into namespace System.Net.Mail
 		SignIn(SmtpConnection connection)
 		{
 			if (!connection.Encrypted)
-				throw new SmtpError(0, "the password is not sent on a connection without TLS");
+				throw new SmtpException(0, "the password is not sent on a connection without TLS");
 			str offered = "";
 			loop (str line in connection.Said)
 				if (line.ToUpper().StartsWith("AUTH ") || line.ToUpper().StartsWith("AUTH="))
@@ -526,7 +526,7 @@ into namespace System.Net.Mail
 				return;
 			}
 			if (!offered.Contains(" LOGIN "))
-				throw new SmtpError(0, "the mail server takes no password in a way this client knows (PLAIN, LOGIN)");
+				throw new SmtpException(0, "the mail server takes no password in a way this client knows (PLAIN, LOGIN)");
 			connection.Ask("AUTH LOGIN", 334, "the sign-in");
 			connection.Ask(Convert.ToBase64String(User.Units()), 334, "the user");
 			connection.Ask(Convert.ToBase64String(Password.Units()), 235, "the user or the password");
@@ -541,7 +541,7 @@ into namespace System.Net.Mail
 					if (seen.Add(address.Address))
 						recipients.Add(address.Address);
 			if (recipients.Count == 0)
-				throw new ArgumentError("the message is for nobody");
+				throw new ArgumentException("the message is for nobody");
 			str text = message.ToString();
 			connection.Ask("MAIL FROM:<" + message.From.Address + ">", 250, "the sender " + message.From.Address);
 			loop (str recipient in recipients)
@@ -580,7 +580,7 @@ into namespace System.Net.Mail
 				HelloName = "";
 			}
 
-			/// Sends the message: it returns when the server took it for every recipient. One that is refused is an SmtpError,
+			/// Sends the message: it returns when the server took it for every recipient. One that is refused is an SmtpException,
 			/// and then nobody got it.
 			Send(MailMessage message) { Send([message]); }
 
@@ -604,7 +604,7 @@ into namespace System.Net.Mail
 					if (Security == SmtpSecurity.StartTls)
 					{
 						if (!Has(connection, "STARTTLS"))
-							throw new SmtpError(0, "the mail server does not offer TLS (STARTTLS): " + Host + ":" + Port);
+							throw new SmtpException(0, "the mail server does not offer TLS (STARTTLS): " + Host + ":" + Port);
 						connection.Ask("STARTTLS", 220, "to start the encryption");
 						connection.Secure(Host, Trusted);
 						connection.Ask("EHLO " + hello, 250, "the greeting");
@@ -618,7 +618,7 @@ into namespace System.Net.Mail
 					{
 						connection.Ask("QUIT", 2, "to end");
 					}
-					catch (IOError e)
+					catch (IOException e)
 					{
 					}
 				}

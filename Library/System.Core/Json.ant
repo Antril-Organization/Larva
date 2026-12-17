@@ -1,6 +1,6 @@
 // JSON: a value read from text (JsonValue.Parse) or built by hand, and written back (ToString, compact). Objects keep
 // their members in order. Numbers are f64, and integers that fit an i64 are exact (AsInteger; they print without a fraction; nan and the infinities are no JSON:
-// writing one is a FormatError). Text is UTF-8 in and out; `\uXXXX` escapes (surrogate pairs included) become the
+// writing one is a FormatException). Text is UTF-8 in and out; `\uXXXX` escapes (surrogate pairs included) become the
 // character's bytes, a lone surrogate U+FFFD. Nesting is limited to JsonReader.MaxDepth (256).
 
 import System.Collections;
@@ -38,7 +38,7 @@ into namespace System.Text
 		Expect(JsonKind wanted, str what)
 		{
 			if (kind != wanted)
-				throw new FormatError("the JSON value is not " + what);
+				throw new FormatException("the JSON value is not " + what);
 		}
 
 		Items() : List<JsonValue>
@@ -138,7 +138,7 @@ into namespace System.Text
 			else if (kind == JsonKind.Number)
 			{
 				if (number - number != 0)
-					throw new FormatError("JSON has no value for " + number.ToString());
+					throw new FormatException("JSON has no value for " + number.ToString());
 				i64 whole = (i64)number;
 				if ((f64)whole == number && number > -9007199254740992.0 && number < 9007199254740992.0)
 					sb.Append(whole);
@@ -242,7 +242,7 @@ into namespace System.Text
 						return whole;
 					if (!fraction && number > -9007199254740992.0 && number < 9007199254740992.0 && (f64)(i64)number == number)
 						return (i64)number;
-					throw new FormatError("the JSON number is not an integer");
+					throw new FormatException("the JSON number is not an integer");
 				}
 			}
 
@@ -342,7 +342,7 @@ into namespace System.Text
 			}
 	}
 
-	/// Reads a value from UTF-8 units. Arrays and objects nest at most MaxDepth deep (a FormatError beyond).
+	/// Reads a value from UTF-8 units. Arrays and objects nest at most MaxDepth deep (a FormatException beyond).
 	public final class JsonReader
 	{
 		u8[] p;
@@ -387,7 +387,7 @@ into namespace System.Text
 
 			Fail(str what)
 			{
-				throw new FormatError("JSON: " + what + " at " + at);
+				throw new FormatException("JSON: " + what + " at " + at);
 			}
 
 			SkipSpace()

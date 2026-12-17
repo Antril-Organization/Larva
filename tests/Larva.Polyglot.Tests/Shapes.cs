@@ -203,12 +203,12 @@ internal static class Shapes
         // The library's own errors, over System.Core's and over each other.
         var parseError = acme.Class("ParseError", (t, _) =>
         {
-            t.Base = acme.CoreType("System", "FormatError");
+            t.Base = acme.CoreType("System", "FormatException");
             t.Doc = "The text is not a shape.";
         });
         acme.Class("DeepError", (t, _) => t.Base = parseError);
         acme.Class("ShapeException", (t, _) => t.Base = acme.CoreType("System", "Exception"));
-        acme.Class("Oddity", (t, _) => t.Base = acme.CoreType("System", "ArgumentError"));
+        acme.Class("Oddity", (t, _) => t.Base = acme.CoreType("System", "ArgumentException"));
 
         // The namespace's functions and constants; a namespace that offers nothing C can call.
         var module = acme.Module();

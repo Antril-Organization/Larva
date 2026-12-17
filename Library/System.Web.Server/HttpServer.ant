@@ -76,7 +76,7 @@ into namespace System.Web.Server
 				{
 					client = listener.Accept();
 				}
-				catch (IOError e)
+				catch (IOException e)
 				{
 					if (stopping.Load())
 						return;
@@ -167,7 +167,7 @@ into namespace System.Web.Server
 					connection.Deadline.Store(Environment.TickCount64 + KeepAliveTimeout);
 				}
 			}
-			catch (IOError e)
+			catch (IOException e)
 			{
 				// The visitor left, took too long or did not speak TLS: nobody is there to be told.
 			}
@@ -207,27 +207,27 @@ into namespace System.Web.Server
 					line = second;
 				List<str> parts = line.Split(' ');
 				if (parts.Count != 3 || !HttpHeaders.IsName(parts[0]) || parts[1].Length == 0)
-					throw new HttpError(400, "the request's line is not `METHOD /path HTTP/1.1`");
+					throw new HttpException(400, "the request's line is not `METHOD /path HTTP/1.1`");
 				str protocol = parts[2];
 				if (protocol != "HTTP/1.1" && protocol != "HTTP/1.0")
-					throw new HttpError(505, "not HTTP/1.1");
+					throw new HttpException(505, "not HTTP/1.1");
 				str target = parts[1];
 				loop (u8 c in target.Units())
 					if (c <= 32 || c == 127)
-						throw new HttpError(400, "the path has a control character");
+						throw new HttpException(400, "the path has a control character");
 				HttpHeaders headers = reader.ReadHeaders(MaxHead);
 				// An address written whole: its host is the request's.
 				if (target.StartsWith("http://") || target.StartsWith("https://"))
 				{
 					if (Uri.TryParse(target) is not Uri uri)
-						throw new HttpError(400, "a bad address");
+						throw new HttpException(400, "a bad address");
 					headers.Set("Host", uri.Authority);
 					target = uri.PathAndQuery;
 				}
 				else if (target != "*" && !target.StartsWith("/"))
-					throw new HttpError(400, "the path does not start with `/`");
+					throw new HttpException(400, "the path does not start with `/`");
 				if (protocol == "HTTP/1.1" && headers.GetAll("Host").Count != 1)
-					throw new HttpError(400, "a request has one Host");
+					throw new HttpException(400, "a request has one Host");
 				i64 length = HttpReader.BodyLength(headers);
 				HttpBodyStream body = new HttpBodyStream(reader, length == -2 ? 0 : length);
 				body.Limit = MaxBody;
@@ -238,9 +238,9 @@ into namespace System.Web.Server
 				made.Visitor = connection.Client;
 				request = made;
 				if (length > MaxBody)
-					throw new HttpError(413, "the body is too long");
+					throw new HttpException(413, "the body is too long");
 			}
-			catch (HttpError e)
+			catch (HttpException e)
 			{
 				status = e.Status;
 				error = e.Message;
@@ -265,15 +265,15 @@ into namespace System.Web.Server
 			try
 			{
 				if (status != 0)
-					throw new HttpError(status, error);
+					throw new HttpException(status, error);
 				handler(context);
 			}
-			catch (HttpError e)
+			catch (HttpException e)
 			{
 				failed = true;
 				Failed(response, e.Status, e.Message);
 			}
-			catch (IOError e)
+			catch (IOException e)
 			{
 				// The connection's, most times; the handler's own otherwise.
 				Say(asked.Method + " " + asked.Path + ": " + e.ToString());
@@ -310,7 +310,7 @@ into namespace System.Web.Server
 		static Failed(WebResponse response, i32 status, str message)
 		{
 			if (response.HasStarted)
-				throw new IOError("the answer was cut short");
+				throw new IOException("the answer was cut short");
 			response.Clear();
 			response.Status = status;
 			response.Text((message.Length > 0 ? message : status == 404 ? "Not found" : status >= 500 ? "Something went wrong" : "Error " + status) + "\n");
@@ -332,7 +332,7 @@ into namespace System.Web.Server
 					read += n;
 				}
 			}
-			catch (IOError e)
+			catch (IOException e)
 			{
 				return false;
 			}
@@ -351,7 +351,7 @@ into namespace System.Web.Server
 				loop (Environment.TickCount64 < until && client.Stream.Read(buffer, 0, buffer.Length) > 0)
 					continue;
 			}
-			catch (IOError e)
+			catch (IOException e)
 			{
 				// Gone.
 			}
@@ -425,9 +425,9 @@ into namespace System.Web.Server
 			Start()
 			{
 				if (started)
-					throw new InvalidOperationError("the server was started already");
+					throw new InvalidOperationException("the server was started already");
 				if (listeners.Count == 0)
-					throw new InvalidOperationError("the server does not listen anywhere (Listen)");
+					throw new InvalidOperationException("the server does not listen anywhere (Listen)");
 				started = true;
 				// What the program said so far: a service's output is a file, which would keep it until it ends.
 				Console.Out.Flush();
@@ -444,7 +444,7 @@ into namespace System.Web.Server
 					}
 					new Thread(() => Watch()).Start();
 				}
-				catch (InvalidOperationError e)
+				catch (InvalidOperationException e)
 				{
 					// Half a server is none: what started is stopped, and it cannot be started again.
 					Stop(0);
