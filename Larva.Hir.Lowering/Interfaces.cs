@@ -63,6 +63,12 @@ namespace Larva.Hir.Lowering
         /// <summary>The $impl wrapper of each (type, interface method with its arguments): what thunks call.</summary>
         internal readonly Dictionary<(int Type, string Key), int> Wrappers = [];
 
+        /// <summary>
+        /// A struct's wrappers taking it by reference (<c>&amp;mut Self</c>), for its box: a method that changes the value
+        /// (an iterator's <c>Next()</c>) changes the one in the box, not a copy.
+        /// </summary>
+        internal readonly Dictionary<(int Type, string Key), int> RefWrappers = [];
+
         /// <summary>The thunks of each type that implements interfaces, by wrapper key: <c>fn(any self, …)</c>.</summary>
         private readonly Dictionary<(int Type, string Key), int> classThunks = [];
 
@@ -196,7 +202,8 @@ namespace Larva.Hir.Lowering
         /// </summary>
         private IrFunction Thunk(TypeInfo info, string key, string name, Box? box)
         {
-            int wrapper = Wrappers[(info.Index, key)];
+            bool byReference = box is not null && RefWrappers.ContainsKey((info.Index, key));
+            int wrapper = byReference ? RefWrappers[(info.Index, key)] : Wrappers[(info.Index, key)];
             var plan = Plans.First(p => p.Function == wrapper);
             var b = new FunctionBuilder(name, plan.Result) { Unsafe = true, Linkage = Linkage.Internal };
             DeclareGenerics(b, plan.Generics);
@@ -210,6 +217,12 @@ namespace Larva.Hir.Lowering
             if (box is null)
             {
                 b.Assign(receiver, Rvalue.HandleCast(Operand.Copy(self), selfType));
+            }
+            else if (byReference)
+            {
+                int boxed = b.Local(Handle(IrType.Struct(box.Struct, info.OwnArguments)), "box", mutable: true);
+                b.Assign(boxed, Rvalue.HandleCast(Operand.Copy(self), Handle(IrType.Struct(box.Struct, info.OwnArguments))));
+                b.Assign(receiver, Rvalue.RefMut(new Place(boxed).Deref().Field(2)));
             }
             else
             {
