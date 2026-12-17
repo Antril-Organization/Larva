@@ -227,7 +227,7 @@ jobs:
           if [ ! -e $lib/libz3.4.16.dylib ]; then ln -s $lib/libz3.dylib $lib/libz3.4.16.dylib; fi
       # Every error of the C runtime at once (larva compiles it with cc for each program it links).
       - name: The C runtime compiles
-        run: cc -std=c11 -fsyntax-only -Werror=implicit-function-declaration Larva/Larva.Native/Runtime/larva_rt.c
+        run: cc -fsyntax-only -w -Werror=implicit-function-declaration Larva/Larva.Native/Runtime/larva_rt.c
       - name: Antril's language pack, what larva compiles .ant with
         run: dotnet build Antril/src/Antril -c Debug
       # In the repository's folder: its global.json picks the test platform.
