@@ -147,13 +147,13 @@ into namespace System.Collections
 				throw new InvalidOperationError("the list is empty");
 			}
 
-			/// The first node whose value `match` accepts (null when none does).
-			Find(func<T> : bool match) : LinkedListNode<T>?
+			/// The first node whose value `predicate` accepts (null when none does).
+			Find(func<T> : bool predicate) : LinkedListNode<T>?
 			{
 				LinkedListNode<T>? at = first;
 				loop (at is LinkedListNode<T> node)
 				{
-					if (match(node.Value))
+					if (predicate(node.Value))
 						return node;
 					at = node.Next;
 				}

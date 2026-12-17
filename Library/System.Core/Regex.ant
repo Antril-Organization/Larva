@@ -1032,14 +1032,14 @@ into namespace System.Text
 					i32 end = matchEnd;
 					if (start < 0)
 						break;
-					Match match = new Match(text, starts, ends, start, end);
+					Match found = new Match(text, starts, ends, start, end);
 					result.Append(Match.Slice(text, copied, start));
 					i32 i = 0;
 					loop (i < with.Length)
 					{
 						if (with[i] == '$' && i + 1 < with.Length && with[i + 1] >= '0' && with[i + 1] <= '9')
 						{
-							result.Append(match.Group((i32)(with[i + 1] - '0')));
+							result.Append(found.Group((i32)(with[i + 1] - '0')));
 							i += 2;
 							continue;
 						}
