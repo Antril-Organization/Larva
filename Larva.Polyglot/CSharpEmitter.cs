@@ -435,18 +435,18 @@ namespace Larva.Polyglot
         /// <summary>The exception .NET has for each of System.Core's: its type and how it is made from a message.</summary>
         private static readonly Dictionary<string, (string Type, string Arguments)> Known = new(StringComparer.Ordinal)
         {
-            ["System.ArgumentError"] = ("global::System.ArgumentException", "message, inner"),
-            ["System.ArgumentOutOfRangeError"] = ("global::System.ArgumentOutOfRangeException", "message, inner"),
-            ["System.IndexError"] = ("global::System.IndexOutOfRangeException", "message, inner"),
-            ["System.KeyNotFoundError"] = ("global::System.Collections.Generic.KeyNotFoundException", "message, inner"),
-            ["System.InvalidOperationError"] = ("global::System.InvalidOperationException", "message, inner"),
-            ["System.OverflowError"] = ("global::System.OverflowException", "message, inner"),
-            ["System.FormatError"] = ("global::System.FormatException", "message, inner"),
-            ["System.IO.IOError"] = ("global::System.IO.IOException", "message, inner"),
-            ["System.IO.EndOfStreamError"] = ("global::System.IO.EndOfStreamException", "message, inner"),
-            ["System.MissingMemberError"] = ("global::System.MissingMemberException", "message, inner"),
-            ["System.InvalidCastError"] = ("global::System.InvalidCastException", "message, inner"),
-            ["System.NotSupportedError"] = ("global::System.NotSupportedException", "message, inner"),
+            ["System.ArgumentException"] = ("global::System.ArgumentException", "message, inner"),
+            ["System.ArgumentOutOfRangeException"] = ("global::System.ArgumentOutOfRangeException", "message, inner"),
+            ["System.IndexException"] = ("global::System.IndexOutOfRangeException", "message, inner"),
+            ["System.KeyNotFoundException"] = ("global::System.Collections.Generic.KeyNotFoundException", "message, inner"),
+            ["System.InvalidOperationException"] = ("global::System.InvalidOperationException", "message, inner"),
+            ["System.OverflowException"] = ("global::System.OverflowException", "message, inner"),
+            ["System.FormatException"] = ("global::System.FormatException", "message, inner"),
+            ["System.IO.IOException"] = ("global::System.IO.IOException", "message, inner"),
+            ["System.IO.EndOfStreamException"] = ("global::System.IO.EndOfStreamException", "message, inner"),
+            ["System.MissingMemberException"] = ("global::System.MissingMemberException", "message, inner"),
+            ["System.InvalidCastException"] = ("global::System.InvalidCastException", "message, inner"),
+            ["System.NotSupportedException"] = ("global::System.NotSupportedException", "message, inner"),
         };
 
         /// <summary>The library's own exception types (those C# gets a class for): the type and the class's full name.</summary>

@@ -7,7 +7,7 @@ import System.Text;
 into namespace System.IO
 {
 	/// The end of a stream came before what had to be read.
-	public class EndOfStreamError : IOError
+	public class EndOfStreamException : IOException
 	{
 		public:
 			new() : base("the stream ended before what had to be read") { }
@@ -18,7 +18,7 @@ into namespace System.IO
 	/// Where Seek counts from.
 	public enum SeekOrigin { Begin, Current, End }
 
-	/// A sequence of bytes. A stream says what it can do (CanRead, CanWrite, CanSeek); what it cannot do throws IOError.
+	/// A sequence of bytes. A stream says what it can do (CanRead, CanWrite, CanSeek); what it cannot do throws IOException.
 	public base class Stream
 	{
 		public:
@@ -29,26 +29,26 @@ into namespace System.IO
 			virtual bool CanSeek { get => false; }
 
 			/// How many bytes it has (streams that can seek).
-			virtual i64 Length { get { throw new IOError("the stream has no length"); } }
+			virtual i64 Length { get { throw new IOException("the stream has no length"); } }
 
 			/// Where the next byte is read or written (streams that can seek).
 			virtual i64 Position
 			{
-				get { throw new IOError("the stream has no position"); }
-				set { throw new IOError("the stream has no position"); }
+				get { throw new IOException("the stream has no position"); }
+				set { throw new IOException("the stream has no position"); }
 			}
 
 			/// Reads up to `count` bytes into buffer[offset..]: how many (0 only at the end).
-			virtual Read(u8[] buffer, i32 offset, i32 count) : i32 { throw new IOError("the stream cannot be read"); }
+			virtual Read(u8[] buffer, i32 offset, i32 count) : i32 { throw new IOException("the stream cannot be read"); }
 
 			/// Writes buffer[offset..offset + count].
-			virtual Write(u8[] buffer, i32 offset, i32 count) { throw new IOError("the stream cannot be written"); }
+			virtual Write(u8[] buffer, i32 offset, i32 count) { throw new IOException("the stream cannot be written"); }
 
 			/// Moves to `offset` from `origin`: the new position.
-			virtual Seek(i64 offset, SeekOrigin origin) : i64 { throw new IOError("the stream cannot seek"); }
+			virtual Seek(i64 offset, SeekOrigin origin) : i64 { throw new IOException("the stream cannot seek"); }
 
 			/// Makes it `length` bytes long (cutting or adding zeros).
-			virtual SetLength(i64 length) { throw new IOError("the stream cannot change its length"); }
+			virtual SetLength(i64 length) { throw new IOException("the stream cannot change its length"); }
 
 			/// Sends what is buffered to where the stream ends up.
 			virtual Flush() { }
@@ -75,14 +75,14 @@ into namespace System.IO
 
 			Write(u8[] buffer) { Write(buffer, 0, buffer.Length); }
 
-			/// Reads exactly `count` bytes into buffer[offset..] (EndOfStreamError if the stream ends first).
+			/// Reads exactly `count` bytes into buffer[offset..] (EndOfStreamException if the stream ends first).
 			ReadExactly(u8[] buffer, i32 offset, i32 count)
 			{
 				loop (count > 0)
 				{
 					i32 read = Read(buffer, offset, count);
 					if (read == 0)
-						throw new EndOfStreamError();
+						throw new EndOfStreamException();
 					offset += read;
 					count -= read;
 				}
@@ -125,10 +125,10 @@ into namespace System.IO
 
 		/// The throw is kept out of the methods that check (so they stay small enough to inline).
 		[NoInline]
-		static Closed() { throw new IOError("the stream is closed"); }
+		static Closed() { throw new IOException("the stream is closed"); }
 
 		[NoInline]
-		static ReadOnly() { throw new IOError("the memory stream is read-only"); }
+		static ReadOnly() { throw new IOException("the memory stream is read-only"); }
 
 		Check()
 		{
@@ -147,7 +147,7 @@ into namespace System.IO
 		Grow(i32 needed)
 		{
 			if (!growable)
-				throw new IOError("the memory stream cannot grow");
+				throw new IOException("the memory stream cannot grow");
 			i32 capacity = data.Length < 256 ? 256 : data.Length * 2;
 			if (capacity < needed)
 				capacity = needed;
@@ -210,7 +210,7 @@ into namespace System.IO
 				set
 				{
 					if (value < 0 || value > 2147483647)
-						throw new ArgumentError("MemoryStream.Position: out of range");
+						throw new ArgumentException("MemoryStream.Position: out of range");
 					position = (i32)value;
 				}
 			}
@@ -293,7 +293,7 @@ into namespace System.IO
 				Check();
 				i64 at = origin == SeekOrigin.Begin ? offset : origin == SeekOrigin.Current ? position + offset : length + offset;
 				if (at < 0 || at > 2147483647)
-					throw new IOError("MemoryStream.Seek: before the start");
+					throw new IOException("MemoryStream.Seek: before the start");
 				position = (i32)at;
 				return at;
 			}
@@ -302,9 +302,9 @@ into namespace System.IO
 			{
 				Check();
 				if (!writable)
-					throw new IOError("the memory stream is read-only");
+					throw new IOException("the memory stream is read-only");
 				if (newLength < 0 || newLength > 2147483647)
-					throw new ArgumentError("MemoryStream.SetLength: out of range");
+					throw new ArgumentException("MemoryStream.SetLength: out of range");
 				i32 n = (i32)newLength;
 				Reserve(n);
 				loop (i32 i = length..n)
@@ -370,7 +370,7 @@ into namespace System.IO
 			new(Stream stream, i32 bufferSize)
 			{
 				if (bufferSize <= 0)
-					throw new ArgumentError("BufferedStream: the buffer size must be positive");
+					throw new ArgumentException("BufferedStream: the buffer size must be positive");
 				inner = stream;
 				buffer = new u8[bufferSize];
 			}
@@ -483,7 +483,7 @@ into namespace System.IO
 			override Seek(i64 offset, SeekOrigin origin) : i64
 			{
 				if (!inner.CanSeek)
-					throw new IOError("the stream cannot seek");
+					throw new IOException("the stream cannot seek");
 				FlushWrites();
 				if (origin == SeekOrigin.Current)
 					offset -= readEnd - readAt;
@@ -536,7 +536,7 @@ into namespace System.IO
 		Check()
 		{
 			if (handle < 0)
-				throw new IOError("the stream is closed: " + name);
+				throw new IOException("the stream is closed: " + name);
 		}
 
 		public:
@@ -568,7 +568,7 @@ into namespace System.IO
 					Check();
 					i64 length = LengthOf(handle);
 					if (length < 0)
-						throw new IOError("the stream has no length: " + name);
+						throw new IOException("the stream has no length: " + name);
 					return length;
 				}
 			}
@@ -583,10 +583,10 @@ into namespace System.IO
 			{
 				Check();
 				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
-					throw new ArgumentError("Stream.Read: the range is outside the buffer");
+					throw new ArgumentException("Stream.Read: the range is outside the buffer");
 				i64 read = ReadRange(handle, buffer, offset, count);
 				if (read < 0)
-					throw new IOError("cannot read " + name);
+					throw new IOException("cannot read " + name);
 				return (i32)read;
 			}
 
@@ -594,19 +594,19 @@ into namespace System.IO
 			{
 				Check();
 				if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
-					throw new ArgumentError("Stream.Write: the range is outside the buffer");
+					throw new ArgumentException("Stream.Write: the range is outside the buffer");
 				if (WriteRange(handle, buffer, offset, count) != count)
-					throw new IOError("cannot write " + name);
+					throw new IOException("cannot write " + name);
 			}
 
 			override Seek(i64 offset, SeekOrigin origin) : i64
 			{
 				Check();
 				if (!seeks)
-					throw new IOError("the stream cannot seek: " + name);
+					throw new IOException("the stream cannot seek: " + name);
 				i64 at = SeekTo(handle, offset, origin == SeekOrigin.Begin ? 0 : origin == SeekOrigin.Current ? 1 : 2);
 				if (at < 0)
-					throw new IOError("cannot seek in " + name);
+					throw new IOException("cannot seek in " + name);
 				return at;
 			}
 
@@ -658,7 +658,7 @@ into namespace System.IO
 					bits = bits | 2 | 4 | 16;
 				i64 handle = OpenAt(Unicode.ToUtf16(path), bits);
 				if (handle < 0)
-					throw new IOError("cannot open " + path);
+					throw new IOException("cannot open " + path);
 				reads = access != FileAccess.Write;
 				writes = access != FileAccess.Read;
 				buffered = new BufferedStream(new HandleStream(handle, path, reads, writes, true), bufferSize);
@@ -684,7 +684,7 @@ into namespace System.IO
 			override Read(u8[] buffer, i32 offset, i32 count) : i32
 			{
 				if (!reads)
-					throw new IOError("the file was not opened for reading: " + path);
+					throw new IOException("the file was not opened for reading: " + path);
 				return buffered.Read(buffer, offset, count);
 			}
 
@@ -693,7 +693,7 @@ into namespace System.IO
 			override Write(u8[] buffer, i32 offset, i32 count)
 			{
 				if (!writes)
-					throw new IOError("the file was not opened for writing: " + path);
+					throw new IOException("the file was not opened for writing: " + path);
 				buffered.Write(buffer, offset, count);
 			}
 

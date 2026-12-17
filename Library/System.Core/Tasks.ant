@@ -439,11 +439,11 @@ into namespace System.Threading.Tasks
 						bool stuck = inbox.Count == 0 && !task.IsCompleted;
 						sync.Unlock();
 						if (stuck)
-							throw new InvalidOperationError("Task.Wait: the task waits for something that never finishes");
+							throw new InvalidOperationException("Task.Wait: the task waits for something that never finishes");
 						continue;
 					}
 					if (timers.Count == 0)
-						throw new InvalidOperationError("Task.Wait: the task waits for something that never finishes");
+						throw new InvalidOperationException("Task.Wait: the task waits for something that never finishes");
 					Timers();
 				}
 			}

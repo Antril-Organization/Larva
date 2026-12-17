@@ -41,7 +41,7 @@ into namespace System.Collections
 		i32 count;
 
 		[NoInline]
-		static NotHere() { throw new InvalidOperationError("the node is not in this list"); }
+		static NotHere() { throw new InvalidOperationException("the node is not in this list"); }
 
 		Owns(LinkedListNode<T> node)
 		{
@@ -133,7 +133,7 @@ into namespace System.Collections
 					Remove(node);
 					return node.Value;
 				}
-				throw new InvalidOperationError("the list is empty");
+				throw new InvalidOperationException("the list is empty");
 			}
 
 			/// Takes the last node out; its value.
@@ -144,7 +144,7 @@ into namespace System.Collections
 					Remove(node);
 					return node.Value;
 				}
-				throw new InvalidOperationError("the list is empty");
+				throw new InvalidOperationException("the list is empty");
 			}
 
 			/// The first node whose value `predicate` accepts (null when none does).
@@ -215,7 +215,7 @@ into namespace System.Collections
 				{
 					if (current is LinkedListNode<T> node)
 						return node.Value;
-					throw new InvalidOperationError("the iterator is not on a value");
+					throw new InvalidOperationException("the iterator is not on a value");
 				}
 			}
 	}

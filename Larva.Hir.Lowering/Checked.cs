@@ -6,7 +6,7 @@ namespace Larva.Hir.Lowering
     /// <summary>
     /// <c>checked</c>: integer <c>+ - *</c>, negation, <c>++</c>/<c>--</c>, compound assignments and numeric conversions
     /// that may not keep the value test the result and call <c>System.Fail.Overflow()</c> (which throws
-    /// <c>OverflowError</c>) when it does not fit. The tests are plain IR arithmetic (back ends need nothing new):
+    /// <c>OverflowException</c>) when it does not fit. The tests are plain IR arithmetic (back ends need nothing new):
     /// sums and differences by their signs, products through a wider type (or a division back for 64 bits and more),
     /// conversions by converting back.
     /// </summary>

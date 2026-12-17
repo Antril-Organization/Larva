@@ -13,7 +13,7 @@ into namespace System
 		i32 length;
 
 		[NoInline]
-		static OutOfRange() { throw new ArgumentError("Span: the range is outside the span"); }
+		static OutOfRange() { throw new ArgumentException("Span: the range is outside the span"); }
 
 		public:
 			/// The whole array.

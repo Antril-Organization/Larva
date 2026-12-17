@@ -257,7 +257,7 @@ public sealed class PolyglotCommandTests
                     Add(f64 price) : f64
                     {
                         if (price < 0)
-                            throw new ArgumentError("a price is not negative");
+                            throw new ArgumentException("a price is not negative");
                         total += price;
                         return total;
                     }
@@ -400,7 +400,7 @@ public sealed class PolyglotCommandTests
         Assert.Equal("""
             3.5 3.5 Ana 1 Ana: 3.5
             2432902008176640000n ¡Hola, José!
-            true System.ArgumentError a price is not negative
+            true System.ArgumentException a price is not negative
             TypeError this $shop$Cart was disposed
             TypeError owner: a string is needed, not null
 
@@ -425,15 +425,15 @@ public sealed class PolyglotCommandTests
                     Console.WriteLine(list.Call("map", twice).ToString());
                     Console.WriteLine(JsValue.Named("Math").Call("max", JsValue.From(4), JsValue.From(9)).AsNumber());
                     try { JsValue.Eval("null").Get("x"); }
-                    catch (JsError e) { Console.WriteLine("JsError " + (e.Thrown.Get("name").ToString())); }
+                    catch (JsException e) { Console.WriteLine("JsException " + (e.Thrown.Get("name").ToString())); }
                     Console.WriteLine(JsValue.From("text").Kind + " " + JsValue.Undefined.IsNullish + " " + JsValue.From(0).AsBool());
                     JsValue obj = JsValue.Eval("Object.create({x: undefined}, {y: {get() { throw new Error('getter'); }}})");
                     Console.WriteLine(obj.Has("x") + " " + obj.Has("y") + " " + obj.Has("z"));
                     JsValue original = JsValue.Eval("globalThis.original = Object.create(null)");
                     try { JsValue.Eval("throw original"); }
-                    catch (JsError e) { Console.WriteLine(e.Message + " " + e.Thrown.Same(original)); }
+                    catch (JsException e) { Console.WriteLine(e.Message + " " + e.Thrown.Same(original)); }
                     try { JsValue.Eval("throw { get message() { throw new Error('failed to format'); } }"); }
-                    catch (JsError e) { Console.WriteLine(e.Message); }
+                    catch (JsException e) { Console.WriteLine(e.Message); }
                     JsValue target = JsValue.Eval("new EventTarget()");
                     Element element = new Element(target);
                     EventSubscription first = element.On("ping", e => Console.WriteLine("first"));
@@ -465,7 +465,7 @@ public sealed class PolyglotCommandTests
             return;
         var (ran, written) = RunNode(node, folder, "page.js");
         Assert.True(ran == 0, written);
-        Assert.Equal("1-2-3 3\n2,4,6\n9\nJsError TypeError\nString true false\ntrue true false\neval: JavaScript exception true\neval: JavaScript exception\nfirst\nsecond\nsecond\n", written);
+        Assert.Equal("1-2-3 3\n2,4,6\n9\nJsException TypeError\nString true false\ntrue true false\neval: JavaScript exception true\neval: JavaScript exception\nfirst\nsecond\nsecond\n", written);
     }
 
     [Fact]

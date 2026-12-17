@@ -379,7 +379,7 @@ into namespace System
 			Copy<T>(T[] source, i32 sourceIndex, T[] target, i32 targetIndex, i32 length)
 			{
 				if (length < 0 || sourceIndex < 0 || targetIndex < 0 || sourceIndex + length > source.Length || targetIndex + length > target.Length)
-					throw new ArgumentError("Array.Copy: the range is outside an array");
+					throw new ArgumentException("Array.Copy: the range is outside an array");
 				if (sourceIndex < targetIndex)
 				{
 					i32 i = length - 1;

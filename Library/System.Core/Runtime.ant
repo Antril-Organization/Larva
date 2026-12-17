@@ -40,7 +40,7 @@ into namespace System
 				set
 				{
 					if (FileMore(7, Unicode.ToUtf16(value), Unicode.ToUtf16("")) != 0)
-						throw new System.IO.IOError("no folder " + value);
+						throw new System.IO.IOException("no folder " + value);
 				}
 			}
 

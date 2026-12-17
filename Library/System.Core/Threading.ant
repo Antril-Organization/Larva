@@ -26,7 +26,7 @@ into namespace System.Threading
 		i32 number;
 
 		[NoInline]
-		static Misused(str what) { throw new InvalidOperationError("Thread: " + what); }
+		static Misused(str what) { throw new InvalidOperationException("Thread: " + what); }
 
 		/// What the new thread runs: the function, then it says it is done.
 		Run()
@@ -59,7 +59,7 @@ into namespace System.Threading
 				if (handle == 0)
 				{
 					state = 0;
-					throw new InvalidOperationError("cannot start a thread: the system has no room for another");
+					throw new InvalidOperationException("cannot start a thread: the system has no room for another");
 				}
 			}
 
@@ -424,7 +424,7 @@ into namespace System.Threading
 			new(i32 initialCount, i32 maxCount)
 			{
 				if (initialCount < 0 || maxCount <= 0 || initialCount > maxCount)
-					throw new ArgumentOutOfRangeError("SemaphoreSlim: the counts are out of range");
+					throw new ArgumentOutOfRangeException("SemaphoreSlim: the counts are out of range");
 				mutex = new Mutex();
 				changed = new Condition();
 				count = initialCount;
@@ -468,7 +468,7 @@ into namespace System.Threading
 				if (releaseCount < 1 || count > most - releaseCount)
 				{
 					mutex.Unlock();
-					throw new InvalidOperationError("SemaphoreSlim: more permits than its maximum");
+					throw new InvalidOperationException("SemaphoreSlim: more permits than its maximum");
 				}
 				count += releaseCount;
 				mutex.Unlock();
@@ -509,7 +509,7 @@ into namespace System.Threading
 			{
 				i32 now = left.Decrement();
 				if (now < 0)
-					throw new InvalidOperationError("CountdownEvent: signaled more times than its count");
+					throw new InvalidOperationException("CountdownEvent: signaled more times than its count");
 				if (now == 0)
 				{
 					zero.Set();
@@ -579,7 +579,7 @@ into namespace System.Threading
 					started++;
 				}
 			}
-			catch (InvalidOperationError e)
+			catch (InvalidOperationException e)
 			{
 				// Fewer do the work; with none, whoever brought it is told, and the next one tries again.
 				if (started == 0)
@@ -599,7 +599,7 @@ into namespace System.Threading
 					{
 						Begin();
 					}
-					catch (InvalidOperationError e)
+					catch (InvalidOperationException e)
 					{
 						mutex.Unlock();
 						throw e;
@@ -784,7 +784,7 @@ into namespace System.Collections.Concurrent
 				if (completed)
 				{
 					mutex.Unlock();
-					throw new InvalidOperationError("BlockingCollection: adding is complete");
+					throw new InvalidOperationException("BlockingCollection: adding is complete");
 				}
 				items.Enqueue(item);
 				bool wake = waiters > 0;
@@ -802,7 +802,7 @@ into namespace System.Collections.Concurrent
 					if (completed)
 					{
 						mutex.Unlock();
-						throw new InvalidOperationError("BlockingCollection: empty and adding is complete");
+						throw new InvalidOperationException("BlockingCollection: empty and adding is complete");
 					}
 					waiters++;
 					changed.Wait(mutex);

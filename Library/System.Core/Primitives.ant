@@ -30,7 +30,7 @@ into namespace System
 			{
 				i32? value = TryParse(text);
 				if (value == null)
-					throw new FormatError("not an i32: " + text);
+					throw new FormatException("not an i32: " + text);
 				return value.Value;
 			}
 
@@ -328,7 +328,7 @@ into namespace System
 			static IsFinite(f64 x) : bool => x - x == 0;
 
 			/// The number `text` writes (digits, a point, an exponent; `nan`, `inf`, `-inf` as ToString writes them, or
-			/// `NaN`, `Infinity`, `-Infinity`); a FormatError otherwise.
+			/// `NaN`, `Infinity`, `-Infinity`); a FormatException otherwise.
 			static Parse(str text) : f64
 			{
 				str trimmed = text.Trim();
@@ -337,7 +337,7 @@ into namespace System
 				i32 special = Special(trimmed);
 				if (special != 0)
 					return special == 1 ? NaN : special == 2 ? PositiveInfinity : NegativeInfinity;
-				throw new FormatError("not a number: " + text);
+				throw new FormatException("not a number: " + text);
 			}
 
 			/// The number `text` writes, or null when it writes none.
@@ -470,7 +470,7 @@ into namespace System
 			static IsInfinity(f16 x) : bool => x - x != 0 && x == x;
 			static IsFinite(f16 x) : bool => x - x == 0;
 
-			/// The number `text` writes (digits, a point, an exponent), read as an f64 and rounded; a FormatError otherwise.
+			/// The number `text` writes (digits, a point, an exponent), read as an f64 and rounded; a FormatException otherwise.
 			static Parse(str text) : f16 => (f16)Float64.Parse(text);
 
 			/// The number `text` writes, or null when it writes none.
@@ -583,12 +583,12 @@ into namespace System
 			Equals(i128 other) : bool => this == other;
 			CompareTo(i128 other) : i32 => this < other ? -1 : this > other ? 1 : 0;
 
-			/// The integer `text` writes (an optional '-', then decimal digits); a FormatError otherwise.
+			/// The integer `text` writes (an optional '-', then decimal digits); a FormatException otherwise.
 			static Parse(str text) : i128
 			{
 				i128? value = TryParse(text);
 				if (value == null)
-					throw new FormatError("not a number: " + text);
+					throw new FormatException("not a number: " + text);
 				return value.Value;
 			}
 
@@ -644,12 +644,12 @@ into namespace System
 			Equals(u128 other) : bool => this == other;
 			CompareTo(u128 other) : i32 => this < other ? -1 : this > other ? 1 : 0;
 
-			/// The integer `text` writes (decimal digits); a FormatError otherwise.
+			/// The integer `text` writes (decimal digits); a FormatException otherwise.
 			static Parse(str text) : u128
 			{
 				u128? value = TryParse(text);
 				if (value == null)
-					throw new FormatError("not a number: " + text);
+					throw new FormatException("not a number: " + text);
 				return value.Value;
 			}
 
@@ -707,12 +707,12 @@ into namespace System
 			Equals(i256 other) : bool => this == other;
 			CompareTo(i256 other) : i32 => this < other ? -1 : this > other ? 1 : 0;
 
-			/// The integer `text` writes (an optional '-', then decimal digits); a FormatError otherwise.
+			/// The integer `text` writes (an optional '-', then decimal digits); a FormatException otherwise.
 			static Parse(str text) : i256
 			{
 				i256? value = TryParse(text);
 				if (value == null)
-					throw new FormatError("not a number: " + text);
+					throw new FormatException("not a number: " + text);
 				return value.Value;
 			}
 
@@ -768,12 +768,12 @@ into namespace System
 			Equals(u256 other) : bool => this == other;
 			CompareTo(u256 other) : i32 => this < other ? -1 : this > other ? 1 : 0;
 
-			/// The integer `text` writes (decimal digits); a FormatError otherwise.
+			/// The integer `text` writes (decimal digits); a FormatException otherwise.
 			static Parse(str text) : u256
 			{
 				u256? value = TryParse(text);
 				if (value == null)
-					throw new FormatError("not a number: " + text);
+					throw new FormatException("not a number: " + text);
 				return value.Value;
 			}
 
@@ -850,7 +850,7 @@ into namespace System
 			static IsInfinity(f128 x) : bool => x - x != 0 && x == x;
 			static IsFinite(f128 x) : bool => x - x == 0;
 
-			/// The number `text` writes (digits, a point, an exponent; `nan`, `inf`, `-inf`); a FormatError otherwise.
+			/// The number `text` writes (digits, a point, an exponent; `nan`, `inf`, `-inf`); a FormatException otherwise.
 			static Parse(str text) : f128
 			{
 				str trimmed = text.Trim();
@@ -858,7 +858,7 @@ into namespace System
 				if (special != 0)
 					return special == 1 ? NaN : special == 2 ? PositiveInfinity : NegativeInfinity;
 				if (!Float64.IsNumber(trimmed))
-					throw new FormatError("not a number: " + text);
+					throw new FormatException("not a number: " + text);
 				return Read(trimmed.Units());
 			}
 
@@ -1011,7 +1011,7 @@ into namespace System
 			static IsInfinity(f256 x) : bool => x - x != 0 && x == x;
 			static IsFinite(f256 x) : bool => x - x == 0;
 
-			/// The number `text` writes (digits, a point, an exponent; `nan`, `inf`, `-inf`); a FormatError otherwise.
+			/// The number `text` writes (digits, a point, an exponent; `nan`, `inf`, `-inf`); a FormatException otherwise.
 			static Parse(str text) : f256
 			{
 				str trimmed = text.Trim();
@@ -1019,7 +1019,7 @@ into namespace System
 				if (special != 0)
 					return special == 1 ? NaN : special == 2 ? PositiveInfinity : NegativeInfinity;
 				if (!Float64.IsNumber(trimmed))
-					throw new FormatError("not a number: " + text);
+					throw new FormatException("not a number: " + text);
 				return Read(trimmed.Units());
 			}
 
@@ -1232,12 +1232,12 @@ into namespace System
 				loop (value > 0);
 			}
 
-			/// The integer `text` writes (an optional '-', then decimal digits); a FormatError otherwise.
+			/// The integer `text` writes (an optional '-', then decimal digits); a FormatException otherwise.
 			Parse(str text) : i64
 			{
 				i64? value = TryParse(text);
 				if (value == null)
-					throw new FormatError("not a number: " + text);
+					throw new FormatException("not a number: " + text);
 				return value.Value;
 			}
 

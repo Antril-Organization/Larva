@@ -120,7 +120,7 @@ into namespace System.Collections
 					Add(key, value, Tag(key.Hash()));
 			}
 
-			/// The value of `key`; a KeyNotFoundError when there is none.
+			/// The value of `key`; a KeyNotFoundException when there is none.
 			Get(K key) : V
 			{
 				i32 slot = Find(key);

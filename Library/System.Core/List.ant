@@ -87,7 +87,7 @@ into namespace System.Collections
 			Pop() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Pop on an empty list");
+					throw new InvalidOperationException("Pop on an empty list");
 				count--;
 				T last = items[count];
 				items[count] = default(T);
@@ -211,12 +211,12 @@ into namespace System.Collections
 				return -1;
 			}
 
-			/// The first item that `predicate` accepts (InvalidOperationError when there is none).
+			/// The first item that `predicate` accepts (InvalidOperationException when there is none).
 			First(func<T> : bool predicate) : T
 			{
 				i32 at = FindIndex(predicate);
 				if (at < 0)
-					throw new InvalidOperationError("First: no item matches");
+					throw new InvalidOperationException("First: no item matches");
 				return items[at];
 			}
 
@@ -320,7 +320,7 @@ into namespace System.Collections
 			Dequeue() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Dequeue on an empty queue");
+					throw new InvalidOperationException("Dequeue on an empty queue");
 				T item = items[head];
 				items[head] = default(T);
 				head++;
@@ -333,7 +333,7 @@ into namespace System.Collections
 			Peek() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Peek on an empty queue");
+					throw new InvalidOperationException("Peek on an empty queue");
 				return items[head];
 			}
 
@@ -379,7 +379,7 @@ into namespace System.Collections
 			Pop() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Pop on an empty stack");
+					throw new InvalidOperationException("Pop on an empty stack");
 				count--;
 				T top = items[count];
 				items[count] = default(T);
@@ -389,7 +389,7 @@ into namespace System.Collections
 			Peek() : T
 			{
 				if (count == 0)
-					throw new InvalidOperationError("Peek on an empty stack");
+					throw new InvalidOperationException("Peek on an empty stack");
 				return items[count - 1];
 			}
 

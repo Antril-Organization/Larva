@@ -135,11 +135,11 @@ into namespace System.Web.Server
 					continue;
 				List<str> lines = File.ReadAllLines(path);
 				if (lines.Count < 2)
-					throw new FormatError("not a key file: " + path);
+					throw new FormatException("not a key file: " + path);
 				u8[] secret = Convert.FromBase64String(lines[1].Trim());
 				u8[] id = Convert.FromHexString(name.Substring(4, name.Length - 8));
 				if (secret.Length != 32 || id.Length != 8)
-					throw new FormatError("not a key file: " + path);
+					throw new FormatException("not a key file: " + path);
 				keys.Add(new ProtectionKey(id, secret, Int64.Parse(lines[0].Trim())));
 			}
 			return keys;
@@ -248,11 +248,11 @@ into namespace System.Web.Server
 						return null;
 					return new String<u8>(plain, 8, plain.Length - 8);
 				}
-				catch (FormatError e)
+				catch (FormatException e)
 				{
 					return null;
 				}
-				catch (CryptographicError e)
+				catch (CryptographicException e)
 				{
 					return null;
 				}
@@ -298,7 +298,7 @@ into namespace System.Web.Server
 				{
 					whole = Convert.FromBase64String(hashed);
 				}
-				catch (FormatError e)
+				catch (FormatException e)
 				{
 					return false;
 				}
@@ -325,7 +325,7 @@ into namespace System.Web.Server
 					u8[] whole = Convert.FromBase64String(hashed);
 					return whole.Length < 61 || whole[0] != 1 || Four(whole, 1) != 2 || Four(whole, 5) < Iterations;
 				}
-				catch (FormatError e)
+				catch (FormatException e)
 				{
 					return true;
 				}
@@ -493,11 +493,11 @@ into namespace System.Web.Server
 				return protector.Unprotect(token) is str said && CryptographicOperations.FixedTimeEquals(said.Units(), expected.Units());
 			}
 
-			/// An HttpError 400 when it does not.
+			/// An HttpException 400 when it does not.
 			Require(WebContext context)
 			{
 				if (!Good(context))
-					throw new HttpError(400, "The form is no longer good: go back, reload the page and send it again.");
+					throw new HttpException(400, "The form is no longer good: go back, reload the page and send it again.");
 			}
 	}
 

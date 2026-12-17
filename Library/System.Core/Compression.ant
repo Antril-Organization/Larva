@@ -8,7 +8,7 @@ import System.Text;
 into namespace System.IO.Compression
 {
 	/// Compressed data that is not what it should be.
-	public class InvalidDataError : IOError
+	public class InvalidDataException : IOException
 	{
 		public:
 			new(str message) : base(message) { }
@@ -78,7 +78,7 @@ into namespace System.IO.Compression
 				{
 					left = left * 2 - Counts[l];
 					if (left < 0)
-						throw new InvalidDataError("the compressed data is damaged (a code with too many symbols)");
+						throw new InvalidDataException("the compressed data is damaged (a code with too many symbols)");
 				}
 				i32[] offsets = new i32[17];
 				i32[] next = new i32[17];
@@ -124,14 +124,14 @@ into namespace System.IO.Compression
 		static HuffmanDecoder? fixedLengths;
 		static HuffmanDecoder? fixedDistances;
 
-		static Damaged() { throw new InvalidDataError("the compressed data is damaged"); }
+		static Damaged() { throw new InvalidDataException("the compressed data is damaged"); }
 
 		Need(i32 n)
 		{
 			loop (held < n)
 			{
 				if (at >= end)
-					throw new InvalidDataError("the compressed data is cut short");
+					throw new InvalidDataException("the compressed data is cut short");
 				bits |= (u32)source[at] << held;
 				at++;
 				held += 8;
@@ -186,7 +186,7 @@ into namespace System.IO.Compression
 		Room(i32 more)
 		{
 			if (more > limit - count)
-				throw new InvalidDataError("the data is longer than the limit once decompressed");
+				throw new InvalidDataException("the data is longer than the limit once decompressed");
 			if (count + more <= output.Length)
 				return;
 			i64 wanted = (i64)output.Length * 2;
@@ -309,14 +309,14 @@ into namespace System.IO.Compression
 						bits = 0;
 						held = 0;
 						if (at + 4 > end)
-							throw new InvalidDataError("the compressed data is cut short");
+							throw new InvalidDataException("the compressed data is cut short");
 						i32 length = (i32)source[at] | (i32)source[at + 1] << 8;
 						i32 check = (i32)source[at + 2] | (i32)source[at + 3] << 8;
 						at += 4;
 						if ((length ^ 0xFFFF) != check)
 							Damaged();
 						if (at + length > end)
-							throw new InvalidDataError("the compressed data is cut short");
+							throw new InvalidDataException("the compressed data is cut short");
 						Room(length);
 						Array.Copy(source, at, output, count, length);
 						count += length;
@@ -773,7 +773,7 @@ into namespace System.IO.Compression
 		public:
 			static Compress(u8[] data) : u8[] => new Deflater(data.Length / 3).Run(data);
 
-			/// What was compressed; more than `limit` bytes is an InvalidDataError (a small file can hold an endless one).
+			/// What was compressed; more than `limit` bytes is an InvalidDataException (a small file can hold an endless one).
 			static Decompress(u8[] data, i32 limit) : u8[] => new Inflater(data, 0, data.Length, data.Length * 3, limit).Run();
 	}
 
@@ -803,11 +803,11 @@ into namespace System.IO.Compression
 				return whole;
 			}
 
-			/// What was compressed (the first member); more than `limit` bytes is an InvalidDataError.
+			/// What was compressed (the first member); more than `limit` bytes is an InvalidDataException.
 			static Decompress(u8[] data, i32 limit) : u8[]
 			{
 				if (data.Length < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 8)
-					throw new InvalidDataError("not gzip data");
+					throw new InvalidDataException("not gzip data");
 				i32 flags = data[3];
 				i32 at = 10;
 				if ((flags & 4) != 0)
@@ -822,14 +822,14 @@ into namespace System.IO.Compression
 				if ((flags & 2) != 0)
 					at += 2;
 				if (at + 8 > data.Length)
-					throw new InvalidDataError("the gzip data is cut short");
+					throw new InvalidDataException("the gzip data is cut short");
 				Inflater inflater = new Inflater(data, at, data.Length - at, (data.Length - at) * 3, limit);
 				u8[] result = inflater.Run();
 				i32 end = inflater.Position;
 				if (end + 8 > data.Length)
-					throw new InvalidDataError("the gzip data is cut short");
+					throw new InvalidDataException("the gzip data is cut short");
 				if (Four(data, end) != Crc32.Of(result) || Four(data, end + 4) != (u32)result.Length)
-					throw new InvalidDataError("the gzip data does not match its check");
+					throw new InvalidDataException("the gzip data does not match its check");
 				return result;
 			}
 	}
@@ -852,7 +852,7 @@ into namespace System.IO.Compression
 
 			bool IsFolder { get => Name.EndsWith("/"); }
 
-			/// Its content; more than `limit` bytes, or one that does not match its CRC, is an InvalidDataError.
+			/// Its content; more than `limit` bytes, or one that does not match its CRC, is an InvalidDataException.
 			Read(i32 limit) : u8[] => archive.Read(this, limit);
 
 			Read() : u8[] => archive.Read(this, 268435456);
@@ -870,10 +870,10 @@ into namespace System.IO.Compression
 		static NoLink(str path, str name)
 		{
 			if (File.IsLink(path))
-				throw new InvalidDataError("a link is in the way of a file of the archive: " + name);
+				throw new InvalidDataException("a link is in the way of a file of the archive: " + name);
 		}
 
-		static Bad(str why) { throw new InvalidDataError("not a zip archive this reads (" + why + ")"); }
+		static Bad(str why) { throw new InvalidDataException("not a zip archive this reads (" + why + ")"); }
 
 		public:
 			new(u8[] data)
@@ -937,7 +937,7 @@ into namespace System.IO.Compression
 				if (start + entry.CompressedLength > data.Length)
 					Bad("cut short");
 				if (entry.Length > limit)
-					throw new InvalidDataError("the file is longer than the limit: " + entry.Name);
+					throw new InvalidDataException("the file is longer than the limit: " + entry.Name);
 				u8[] content = new u8[0];
 				if (entry.Method == 0)
 				{
@@ -951,12 +951,12 @@ into namespace System.IO.Compression
 				else
 					Bad("method " + entry.Method + ": " + entry.Name);
 				if (content.Length != entry.Length || Crc32.Of(content) != entry.Crc)
-					throw new InvalidDataError("the file does not match its check: " + entry.Name);
+					throw new InvalidDataException("the file does not match its check: " + entry.Name);
 				return content;
 			}
 
 			/// Writes every file under `folder` (made when it is not there). A name that leads out of it, or is not a relative
-			/// one, is an InvalidDataError, before anything is written; so are more than `limit` bytes in all.
+			/// one, is an InvalidDataException, before anything is written; so are more than `limit` bytes in all.
 			ExtractTo(str folder, i64 limit)
 			{
 				i64 total = 0;
@@ -964,14 +964,14 @@ into namespace System.IO.Compression
 				{
 					str name = entry.Name;
 					if (name.Length == 0 || name[0] == '/' || name.IndexOf(":") >= 0 || name.IndexOf("\0") >= 0)
-						throw new InvalidDataError("a file's name is not a relative one: " + name);
+						throw new InvalidDataException("a file's name is not a relative one: " + name);
 					loop (str part in name.Split('/'))
 						if (part == "..")
-							throw new InvalidDataError("a file's name leads out of the folder: " + name);
+							throw new InvalidDataException("a file's name leads out of the folder: " + name);
 					total += entry.Length;
 				}
 				if (total > limit)
-					throw new InvalidDataError("the archive is longer than the limit");
+					throw new InvalidDataException("the archive is longer than the limit");
 				Directory.CreateDirectory(folder);
 				loop (ZipEntry entry in entries)
 				{
@@ -1022,7 +1022,7 @@ into namespace System.IO.Compression
 			Add(str name, u8[] content)
 			{
 				if (count == 65534)
-					throw new InvalidOperationError("ZipWriter: too many files");
+					throw new InvalidOperationException("ZipWriter: too many files");
 				u8[] packed = Deflate.Compress(content);
 				i32 method = packed.Length < content.Length ? 8 : 0;
 				if (method == 0)

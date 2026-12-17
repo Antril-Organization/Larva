@@ -262,7 +262,7 @@ namespace Larva.Polyglot
                 const __HANDLE = Symbol("larva handle");
                 const __released = new FinalizationRegistry(handle => __x.{{p}}_release(handle));
 
-                /** An exception of the library: its message, and the full name of its type (`System.ArgumentError`). */
+                /** An exception of the library: its message, and the full name of its type (`System.ArgumentException`). */
                 export class LarvaError extends Error {
                     constructor(message, type) {
                         super(message);
@@ -364,7 +364,7 @@ namespace Larva.Polyglot
 
                 """);
             dts.Append("""
-                /** An exception of the library: its message, and the full name of its type (`System.ArgumentError`). */
+                /** An exception of the library: its message, and the full name of its type (`System.ArgumentException`). */
                 export declare class LarvaError extends Error {
                     readonly type: string;
                 }

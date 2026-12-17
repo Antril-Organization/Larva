@@ -8,7 +8,7 @@ import System.Collections;
 into namespace System.IO
 {
 	/// A file or folder that could not be read, written, made or found.
-	public class IOError : Exception
+	public class IOException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
@@ -31,7 +31,7 @@ into namespace System.IO
 			{
 				i64 size = ReadInto(Unicode.ToUtf16(path));
 				if (size < 0)
-					throw new IOError("cannot read " + path);
+					throw new IOException("cannot read " + path);
 				u8[] bytes = new u8[(i32)size];
 				TakeInto(bytes);
 				return bytes;
@@ -44,7 +44,7 @@ into namespace System.IO
 			WriteAllBytes(str path, u8[] bytes)
 			{
 				if (WriteFrom(Unicode.ToUtf16(path), bytes, 0) != 0)
-					throw new IOError("cannot write " + path);
+					throw new IOException("cannot write " + path);
 			}
 
 			WriteAllText(str path, str text) { WriteAllBytes(path, Encoding.UTF8.GetBytes(text)); }
@@ -52,7 +52,7 @@ into namespace System.IO
 			AppendAllText(str path, str text)
 			{
 				if (WriteFrom(Unicode.ToUtf16(path), Encoding.UTF8.GetBytes(text), 1) != 0)
-					throw new IOError("cannot write " + path);
+					throw new IOException("cannot write " + path);
 			}
 
 			WriteAllLines(str path, List<str> lines)
@@ -66,26 +66,26 @@ into namespace System.IO
 			Delete(str path)
 			{
 				if (DeleteAt(Unicode.ToUtf16(path)) != 0 && KindOf(Unicode.ToUtf16(path)) != 0)
-					throw new IOError("cannot delete " + path);
+					throw new IOException("cannot delete " + path);
 			}
 
-			/// Gives the file (or folder) another name, in this folder or another. When `to` is there already: an IOError,
+			/// Gives the file (or folder) another name, in this folder or another. When `to` is there already: an IOException,
 			/// or with `overwrite` the file takes its place at once (whoever opens `to` finds the old one or the new one).
 			Move(str path, str to) { Move(path, to, false); }
 
 			Move(str path, str to, bool overwrite)
 			{
 				if (More(overwrite ? 2 : 1, Unicode.ToUtf16(path), Unicode.ToUtf16(to)) != 0)
-					throw new IOError("cannot move " + path + " to " + to);
+					throw new IOException("cannot move " + path + " to " + to);
 			}
 
-			/// Copies the file to `to` (an IOError when that is there, unless `overwrite`).
+			/// Copies the file to `to` (an IOException when that is there, unless `overwrite`).
 			Copy(str path, str to) { Copy(path, to, false); }
 
 			Copy(str path, str to, bool overwrite)
 			{
 				if (More(overwrite ? 4 : 3, Unicode.ToUtf16(path), Unicode.ToUtf16(to)) != 0)
-					throw new IOError("cannot copy " + path + " to " + to);
+					throw new IOException("cannot copy " + path + " to " + to);
 			}
 
 			/// How many bytes the file has.
@@ -93,7 +93,7 @@ into namespace System.IO
 			{
 				i64 size = More(6, Unicode.ToUtf16(path), Unicode.ToUtf16(""));
 				if (size < 0)
-					throw new IOError("no file " + path);
+					throw new IOException("no file " + path);
 				return size;
 			}
 
@@ -105,7 +105,7 @@ into namespace System.IO
 			{
 				i64 time = TimeOf(Unicode.ToUtf16(path));
 				if (time < 0)
-					throw new IOError("no file " + path);
+					throw new IOException("no file " + path);
 				return time;
 			}
 	}
@@ -141,7 +141,7 @@ into namespace System.IO
 			CreateDirectory(str path)
 			{
 				if (CreateAt(Unicode.ToUtf16(path)) != 0 && KindOf(Unicode.ToUtf16(path)) != 2)
-					throw new IOError("cannot make the folder " + path);
+					throw new IOException("cannot make the folder " + path);
 			}
 
 			/// The names of the folder's entries (files and folders), sorted.
@@ -149,7 +149,7 @@ into namespace System.IO
 			{
 				i64 count = ListInto(Unicode.ToUtf16(path));
 				if (count < 0)
-					throw new IOError("cannot list " + path);
+					throw new IOException("cannot list " + path);
 				List<str> names = new List<str>((i32)count);
 				loop (i64 i = 0..count)
 				{
@@ -223,7 +223,7 @@ into namespace System.IO
 						if (KindOf(Unicode.ToUtf16(full)) == 2 && !File.IsLink(full))
 							Delete(full, true);
 						else if (DeleteAt(Unicode.ToUtf16(full)) != 0)
-							throw new IOError("cannot delete " + full);
+							throw new IOException("cannot delete " + full);
 					}
 				}
 				Delete(path);
@@ -233,7 +233,7 @@ into namespace System.IO
 			Delete(str path)
 			{
 				if (DeleteAt(Unicode.ToUtf16(path)) != 0)
-					throw new IOError("cannot delete the folder " + path);
+					throw new IOException("cannot delete the folder " + path);
 			}
 	}
 
@@ -303,9 +303,9 @@ into namespace System.IO
 			GetFullPath(str path) : str
 			{
 				if (path.Length == 0)
-					throw new ArgumentError("an empty path");
+					throw new ArgumentException("an empty path");
 				if (Environment.Place(8, path) is not str full)
-					throw new IOError("not a path: " + path);
+					throw new IOException("not a path: " + path);
 				return full;
 			}
 

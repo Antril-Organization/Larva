@@ -1,6 +1,6 @@
 // What the system's cryptography gives: random bytes for secrets, AES-GCM, ECDSA over P-256 (keys in PEM and DER, the
 // signatures DER as RFC 3279 writes them). On Windows through CNG (bcrypt.dll); elsewhere random bytes come from
-// /dev/urandom, and AES-GCM and ECDSA are a PlatformNotSupportedError.
+// /dev/urandom, and AES-GCM and ECDSA are a PlatformNotSupportedException.
 
 import System.Text;
 import System.IO;
@@ -10,14 +10,14 @@ import System.Runtime.InteropServices;
 into namespace System.Security.Cryptography
 {
 	/// A failure of the system's cryptography, or data that is not what it should be (a key, a tag that does not match).
-	public class CryptographicError : Exception
+	public class CryptographicException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
 	}
 
 	/// What this system cannot do.
-	public class PlatformNotSupportedError : Exception
+	public class PlatformNotSupportedException : Exception
 	{
 		public:
 			new(str message) : base(message) { }
@@ -64,13 +64,13 @@ into namespace System.Security.Cryptography
 			static Check(i32 status, str what)
 			{
 				if (status != 0)
-					throw new CryptographicError(what + " failed (NTSTATUS 0x" + Convert.ToHexString([(u8)(status >> 24), (u8)(status >> 16), (u8)(status >> 8), (u8)status]) + ")");
+					throw new CryptographicException(what + " failed (NTSTATUS 0x" + Convert.ToHexString([(u8)(status >> 24), (u8)(status >> 16), (u8)(status >> 8), (u8)status]) + ")");
 			}
 
 			static Require(str what)
 			{
 				if (!OperatingSystem.IsWindows())
-					throw new PlatformNotSupportedError(what + " needs the system's cryptography, which Larva uses on Windows only");
+					throw new PlatformNotSupportedException(what + " needs the system's cryptography, which Larva uses on Windows only");
 			}
 
 			/// An algorithm provider by its CNG name (`AES`, `ECDSA_P256`).
@@ -169,7 +169,7 @@ into namespace System.Security.Cryptography
 				{
 					i32 n = random.Read(data, done, data.Length - done);
 					if (n <= 0)
-						throw new CryptographicError("/dev/urandom gave no bytes");
+						throw new CryptographicException("/dev/urandom gave no bytes");
 					done += n;
 				}
 				random.Close();
@@ -187,7 +187,7 @@ into namespace System.Security.Cryptography
 			static GetInt32(i32 low, i32 high) : i32
 			{
 				if (high <= low)
-					throw new ArgumentError("GetInt32: the range is empty");
+					throw new ArgumentException("GetInt32: the range is empty");
 				u32 range = (u32)(high - low);
 				u32 limit = (0xFFFFFFFF / range) * range;
 				loop (true)
@@ -241,7 +241,7 @@ into namespace System.Security.Cryptography
 			{
 				Cng.Require("AesGcm");
 				if (secret.Length != 16 && secret.Length != 24 && secret.Length != 32)
-					throw new ArgumentError("AesGcm: a key is 16, 24 or 32 bytes");
+					throw new ArgumentException("AesGcm: a key is 16, 24 or 32 bytes");
 				algorithm = Cng.Open("AES");
 				u16[] property = Cng.Wide("ChainingMode");
 				u16[] mode = Cng.Wide("ChainingModeGCM");
@@ -261,7 +261,7 @@ into namespace System.Security.Cryptography
 			Encrypt(u8[] nonce, u8[] plaintext, u8[] ciphertext, u8[] tag, u8[] associated)
 			{
 				if (nonce.Length != 12 || tag.Length != 16 || ciphertext.Length != plaintext.Length)
-					throw new ArgumentError("AesGcm.Encrypt: a 12-byte nonce, a 16-byte tag, and the ciphertext as long as the plaintext");
+					throw new ArgumentException("AesGcm.Encrypt: a 12-byte nonce, a 16-byte tag, and the ciphertext as long as the plaintext");
 				u8[] input = plaintext.Length > 0 ? plaintext : new u8[1];
 				u8[] output = ciphertext.Length > 0 ? ciphertext : new u8[1];
 				unsafe
@@ -276,12 +276,12 @@ into namespace System.Security.Cryptography
 				}
 			}
 
-			/// `ciphertext` decrypted into `plaintext`; a CryptographicError when the tag does not match (it was changed, or
+			/// `ciphertext` decrypted into `plaintext`; a CryptographicException when the tag does not match (it was changed, or
 			/// another key or nonce).
 			Decrypt(u8[] nonce, u8[] ciphertext, u8[] tag, u8[] plaintext, u8[] associated)
 			{
 				if (nonce.Length != 12 || tag.Length != 16 || ciphertext.Length != plaintext.Length)
-					throw new ArgumentError("AesGcm.Decrypt: a 12-byte nonce, a 16-byte tag, and the plaintext as long as the ciphertext");
+					throw new ArgumentException("AesGcm.Decrypt: a 12-byte nonce, a 16-byte tag, and the plaintext as long as the ciphertext");
 				u8[] input = ciphertext.Length > 0 ? ciphertext : new u8[1];
 				u8[] output = plaintext.Length > 0 ? plaintext : new u8[1];
 				i32 status = 0;
@@ -296,7 +296,7 @@ into namespace System.Security.Cryptography
 				{
 					loop (i32 i = 0..plaintext.Length)
 						plaintext[i] = 0;
-					throw new CryptographicError("AesGcm: the tag does not match (the data was changed, or another key or nonce)");
+					throw new CryptographicException("AesGcm: the tag does not match (the data was changed, or another key or nonce)");
 				}
 			}
 
@@ -316,12 +316,12 @@ into namespace System.Security.Cryptography
 	public static class Der
 	{
 		public:
-			/// The tag at `at`, the start of its content and its length (`[tag, start, length]`); a CryptographicError when it
+			/// The tag at `at`, the start of its content and its length (`[tag, start, length]`); a CryptographicException when it
 			/// does not fit in `data`.
 			static Read(u8[] data, i32 at) : i32[]
 			{
 				if (at + 2 > data.Length)
-					throw new CryptographicError("DER: cut short");
+					throw new CryptographicException("DER: cut short");
 				i32 tag = data[at];
 				i32 first = data[at + 1];
 				i32 start = at + 2;
@@ -330,14 +330,14 @@ into namespace System.Security.Cryptography
 				{
 					i32 bytes = first & 0x7F;
 					if (bytes == 0 || bytes > 3 || start + bytes > data.Length)
-						throw new CryptographicError("DER: a length it cannot read");
+						throw new CryptographicException("DER: a length it cannot read");
 					length = 0;
 					loop (i32 i = 0..bytes)
 						length = length << 8 | data[start + i];
 					start += bytes;
 				}
 				if (start + length > data.Length)
-					throw new CryptographicError("DER: cut short");
+					throw new CryptographicException("DER: cut short");
 				return [tag, start, length];
 			}
 
@@ -485,7 +485,7 @@ into namespace System.Security.Cryptography
 				length--;
 			}
 			if (length > 32)
-				throw new CryptographicError("ECDSA: a number longer than P-256's");
+				throw new CryptographicException("ECDSA: a number longer than P-256's");
 			u8[] value = new u8[32];
 			Array.Copy(data, start, value, 32 - length, length);
 			return value;
@@ -503,7 +503,7 @@ into namespace System.Security.Cryptography
 		Load(u8[] point, i32 at, u8[]? d)
 		{
 			if (at + 65 > point.Length || point[at] != 4)
-				throw new CryptographicError("ECDSA: the public point is not an uncompressed P-256 point");
+				throw new CryptographicException("ECDSA: the public point is not an uncompressed P-256 point");
 			Array.Copy(point, at + 1, x, 0, 32);
 			Array.Copy(point, at + 33, y, 0, 32);
 			hasPrivate = d != null;
@@ -540,7 +540,7 @@ into namespace System.Security.Cryptography
 			at = version[1] + version[2];
 			i32[] secret = Der.Read(der, at);
 			if (secret[0] != 0x04)
-				throw new CryptographicError("ECDSA: no private key in the EC PRIVATE KEY");
+				throw new CryptographicException("ECDSA: no private key in the EC PRIVATE KEY");
 			u8[] d = Fixed32(der, secret[1], secret[2]);
 			at = secret[1] + secret[2];
 			i32 pointAt = -1;
@@ -548,7 +548,7 @@ into namespace System.Security.Cryptography
 			{
 				i32[] field = Der.Read(der, at);
 				if (field[0] == 0xA0 && !Same(der, field[1], CurveOid()))
-					throw new CryptographicError("ECDSA: the key is not on P-256");
+					throw new CryptographicException("ECDSA: the key is not on P-256");
 				if (field[0] == 0xA1)
 				{
 					i32[] bits = Der.Read(der, field[1]);
@@ -557,7 +557,7 @@ into namespace System.Security.Cryptography
 				at = field[1] + field[2];
 			}
 			if (pointAt < 0)
-				throw new CryptographicError("ECDSA: the private key does not carry its public point (write it with it: `openssl ec -in key.pem` does)");
+				throw new CryptographicException("ECDSA: the private key does not carry its public point (write it with it: `openssl ec -in key.pem` does)");
 			Load(der, pointAt, d);
 			loop (i32 i = 0..32)
 				d[i] = 0;
@@ -567,7 +567,7 @@ into namespace System.Security.Cryptography
 		static CheckAlgorithm(u8[] der, i32[] identifier)
 		{
 			if (!Same(der, identifier[1], KeyOid()) || !Same(der, identifier[1] + KeyOid().Length, CurveOid()))
-				throw new CryptographicError("ECDSA: the key is not an EC key on P-256");
+				throw new CryptographicException("ECDSA: the key is not an EC key on P-256");
 		}
 
 		public:
@@ -605,7 +605,7 @@ into namespace System.Security.Cryptography
 					return FromPkcs8PrivateKey(pkcs8);
 				if (Der.FromPem(pem, "PUBLIC KEY") is u8[] spki)
 					return FromSubjectPublicKeyInfo(spki);
-				throw new CryptographicError("ECDSA: no PRIVATE KEY, EC PRIVATE KEY or PUBLIC KEY block in the PEM text");
+				throw new CryptographicException("ECDSA: no PRIVATE KEY, EC PRIVATE KEY or PUBLIC KEY block in the PEM text");
 			}
 
 			/// A private key from PKCS #8 DER: `SEQUENCE { 0, AlgorithmIdentifier, OCTET STRING ECPrivateKey }`.
@@ -629,7 +629,7 @@ into namespace System.Security.Cryptography
 				CheckAlgorithm(der, identifier);
 				i32[] bits = Der.Read(der, identifier[1] + identifier[2]);
 				if (bits[0] != 0x03)
-					throw new CryptographicError("ECDSA: no public key in the SubjectPublicKeyInfo");
+					throw new CryptographicException("ECDSA: no public key in the SubjectPublicKeyInfo");
 				ECDsa key = new ECDsa();
 				key.Load(der, bits[1] + 1, null);
 				return key;
@@ -662,7 +662,7 @@ into namespace System.Security.Cryptography
 			ExportECPrivateKeyPem() : str
 			{
 				if (!hasPrivate)
-					throw new CryptographicError("ECDSA: a public key has no private key to export");
+					throw new CryptographicException("ECDSA: a public key has no private key to export");
 				u16[] type = Cng.Wide("ECCPRIVATEBLOB");
 				u8[] blob = new u8[104];
 				unsafe
@@ -696,7 +696,7 @@ into namespace System.Security.Cryptography
 			SignHash(u8[] hash) : u8[]
 			{
 				if (!hasPrivate)
-					throw new CryptographicError("ECDSA: a public key cannot sign");
+					throw new CryptographicException("ECDSA: a public key cannot sign");
 				u8[] raw = new u8[64];
 				unsafe
 				{
@@ -731,7 +731,7 @@ into namespace System.Security.Cryptography
 					Array.Copy(Fixed32(signature, r[1], r[2]), 0, raw, 0, 32);
 					Array.Copy(Fixed32(signature, s[1], s[2]), 0, raw, 32, 32);
 				}
-				catch (CryptographicError e)
+				catch (CryptographicException e)
 				{
 					return false;
 				}

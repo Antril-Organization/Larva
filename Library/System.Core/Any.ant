@@ -16,7 +16,7 @@ into namespace System
 				return Undescribed();
 			}
 
-		[NoInline] static Undescribed() : Type { throw new InvalidOperationError("GetType: the program's types are not described"); }
+		[NoInline] static Undescribed() : Type { throw new InvalidOperationException("GetType: the program's types are not described"); }
 
 		public:
 

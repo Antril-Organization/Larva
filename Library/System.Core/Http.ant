@@ -11,7 +11,7 @@ import System.Text;
 into namespace System.Net
 {
 	/// HTTP that is not what it should be; Status is what a server answers it with.
-	public class HttpError : IOError
+	public class HttpException : IOException
 	{
 		public:
 			i32 Status;
@@ -45,10 +45,10 @@ into namespace System.Net
 		static Check(str name, str value)
 		{
 			if (!IsName(name))
-				throw new ArgumentError("not a header's name: " + name);
+				throw new ArgumentException("not a header's name: " + name);
 			loop (u8 c in value.Units())
 				if (c == 13 || c == 10 || c == 0)
-					throw new ArgumentError("the value of the header " + name + " has a line break or a zero");
+					throw new ArgumentException("the value of the header " + name + " has a line break or a zero");
 		}
 
 		public:
@@ -203,7 +203,7 @@ into namespace System.Net
 			}
 
 			/// A line without its end (`\r\n`, or `\n`), or null at the connection's end. One longer than `most` bytes is an
-			/// HttpError 431.
+			/// HttpException 431.
 			ReadLine(i32 most) : str?
 			{
 				StringBuilder? long = null;
@@ -214,14 +214,14 @@ into namespace System.Net
 					{
 						if (total == 0)
 							return null;
-						throw new HttpError(400, "the connection closed in the middle of a line");
+						throw new HttpException(400, "the connection closed in the middle of a line");
 					}
 					i32 from = at;
 					loop (at < end && buffer[at] != 10)
 						at++;
 					total += at - from;
 					if (total > most)
-						throw new HttpError(431, "a line of the head is too long");
+						throw new HttpException(431, "a line of the head is too long");
 					bool whole = at < end;
 					str piece = new String<u8>(buffer, from, at - from);
 					if (whole)
@@ -239,7 +239,7 @@ into namespace System.Net
 				}
 			}
 
-			/// The headers up to the empty line. More than `most` bytes of them is an HttpError 431, a bad one a 400.
+			/// The headers up to the empty line. More than `most` bytes of them is an HttpException 431, a bad one a 400.
 			ReadHeaders(i32 most) : HttpHeaders
 			{
 				HttpHeaders headers = new HttpHeaders();
@@ -247,18 +247,18 @@ into namespace System.Net
 				loop (true)
 				{
 					if (ReadLine(left) is not str line)
-						throw new HttpError(400, "the connection closed in the middle of the head");
+						throw new HttpException(400, "the connection closed in the middle of the head");
 					if (line.Length == 0)
 						return headers;
 					left -= line.Length + 2;
 					if (left < 0 || headers.Count >= 200)
-						throw new HttpError(431, "the head is too long");
+						throw new HttpException(431, "the head is too long");
 					i32 colon = line.IndexOf(":");
 					if (colon <= 0 || !HttpHeaders.IsName(line.Substring(0, colon)))
-						throw new HttpError(400, "a header is not `Name: value`");
+						throw new HttpException(400, "a header is not `Name: value`");
 					str value = line.Substring(colon + 1).Trim();
 					if (value.IndexOf("\r") >= 0 || value.IndexOf((u8)0) >= 0)
-						throw new HttpError(400, "a header's value has a line break or a zero");
+						throw new HttpException(400, "a header's value has a line break or a zero");
 					headers.Add(line.Substring(0, colon), value);
 				}
 			}
@@ -272,7 +272,7 @@ into namespace System.Net
 				if (codings.Count > 0)
 				{
 					if (lengths.Count > 0 || codings.Count > 1 || codings[0].ToLower() != "chunked")
-						throw new HttpError(400, "the body's coding is not one this end reads");
+						throw new HttpException(400, "the body's coding is not one this end reads");
 					return -1;
 				}
 				if (lengths.Count == 0)
@@ -280,14 +280,14 @@ into namespace System.Net
 				str text = lengths[0];
 				loop (i32 i = 1; i < lengths.Count; i++)
 					if (lengths[i] != text)
-						throw new HttpError(400, "two lengths for one body");
+						throw new HttpException(400, "two lengths for one body");
 				if (text.Length == 0 || text.Length > 18)
-					throw new HttpError(400, "a bad Content-Length");
+					throw new HttpException(400, "a bad Content-Length");
 				i64 length = 0;
 				loop (u8 c in text.Units())
 				{
 					if (c < '0' || c > '9')
-						throw new HttpError(400, "a bad Content-Length");
+						throw new HttpException(400, "a bad Content-Length");
 					length = length * 10 + (c - '0');
 				}
 				return length;
@@ -311,22 +311,22 @@ into namespace System.Net
 			if (total > 0)
 			{
 				if (reader.ReadLine(16) is not str gap)
-					throw new HttpError(400, "the connection closed in the middle of the body");
+					throw new HttpException(400, "the connection closed in the middle of the body");
 				if (gap.Length > 0)
-					throw new HttpError(400, "a chunk is longer than it says");
+					throw new HttpException(400, "a chunk is longer than it says");
 			}
 			if (reader.ReadLine(1024) is not str line)
-				throw new HttpError(400, "the connection closed in the middle of the body");
+				throw new HttpException(400, "the connection closed in the middle of the body");
 			i32 extension = line.IndexOf(";");
 			str size = (extension >= 0 ? line.Substring(0, extension) : line).Trim();
 			if (size.Length == 0 || size.Length > 15)
-				throw new HttpError(400, "a bad chunk size");
+				throw new HttpException(400, "a bad chunk size");
 			i64 length = 0;
 			loop (u8 c in size.Units())
 			{
 				i32 digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 				if (digit < 0)
-					throw new HttpError(400, "a bad chunk size");
+					throw new HttpException(400, "a bad chunk size");
 				length = length * 16 + digit;
 			}
 			left = length;
@@ -348,7 +348,7 @@ into namespace System.Net
 				Limit = 9223372036854775807;
 			}
 
-			/// The most bytes it gives: one more is an HttpError 413.
+			/// The most bytes it gives: one more is an HttpException 413.
 			i64 Limit { get; set; }
 
 			/// Whether all of it was read.
@@ -369,16 +369,16 @@ into namespace System.Net
 				if (n <= 0)
 				{
 					if (left >= 0)
-						throw new HttpError(400, "the connection closed in the middle of the body");
+						throw new HttpException(400, "the connection closed in the middle of the body");
 					// Only close_notify says the other end finished: without it, anybody on the way may have cut the answer.
 					if (Secure is TlsStream tls && !tls.Finished)
-						throw new HttpError(502, "the connection was cut before the end of the body");
+						throw new HttpException(502, "the connection was cut before the end of the body");
 					ended = true;
 					return 0;
 				}
 				total += n;
 				if (total > Limit)
-					throw new HttpError(413, "the body is too long");
+					throw new HttpException(413, "the body is too long");
 				if (left >= 0)
 				{
 					left -= n;
@@ -519,7 +519,7 @@ into namespace System.Net
 			Uri? uri = Uri.TryParse(url);
 			if (uri is Uri known && (known.Scheme == "http" || known.Scheme == "https"))
 				return known;
-			throw new ArgumentError("HttpClient: not an http or https address: " + url);
+			throw new ArgumentException("HttpClient: not an http or https address: " + url);
 		}
 
 		/// Whether a header says nothing of who asks.
@@ -530,10 +530,10 @@ into namespace System.Net
 		static Exchange(HttpRequest request, Uri uri, str method, u8[]? body, bool sameOrigin) : HttpExchange
 		{
 			if (!HttpHeaders.IsName(method))
-				throw new ArgumentError("HttpClient: not a method: " + method);
+				throw new ArgumentException("HttpClient: not a method: " + method);
 			// The certificate asked for is checked by TLS only: without it, nobody would look.
 			if (request.Trusted != null && uri.Scheme != "https")
-				throw new ArgumentError("HttpClient: Trusted needs an https address: " + uri.Origin);
+				throw new ArgumentException("HttpClient: Trusted needs an https address: " + uri.Origin);
 			StringBuilder head = new StringBuilder();
 			head.Append(method).Append(" ").Append(uri.PathAndQuery).Append(" HTTP/1.1\r\n");
 			if (!request.Headers.Contains("Host"))
@@ -587,11 +587,11 @@ into namespace System.Net
 				loop (true)
 				{
 					if (reader.ReadLine(8192) is not str line)
-						throw new HttpError(502, "the server closed the connection without an answer: " + uri.Authority);
+						throw new HttpException(502, "the server closed the connection without an answer: " + uri.Authority);
 					if (!line.StartsWith("HTTP/1.") || line.Length < 12)
-						throw new HttpError(502, "what the server answered is not HTTP/1.1: " + uri.Authority);
+						throw new HttpException(502, "what the server answered is not HTTP/1.1: " + uri.Authority);
 					if (Int32.TryParse(line.Substring(9, 3)) is not i32 status)
-						throw new HttpError(502, "the server answered without a status: " + uri.Authority);
+						throw new HttpException(502, "the server answered without a status: " + uri.Authority);
 					str reason = line.Length > 13 ? line.Substring(13) : "";
 					HttpHeaders headers = reader.ReadHeaders(65536);
 					if (status >= 100 && status < 200 && status != 101)
@@ -656,7 +656,7 @@ into namespace System.Net
 				}
 			}
 
-			/// GET of an address. One that is not http or https, or without a host, is an ArgumentError.
+			/// GET of an address. One that is not http or https, or without a host, is an ArgumentException.
 			static Get(str url) : HttpResponse => Send(new HttpRequest("GET", url));
 
 			/// POST of a JSON body.

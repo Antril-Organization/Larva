@@ -101,7 +101,7 @@ into namespace System.IO
 			new(Stream stream, i32 bufferSize)
 			{
 				if (!stream.CanWrite)
-					throw new ArgumentError("StreamWriter: the stream cannot be written");
+					throw new ArgumentException("StreamWriter: the stream cannot be written");
 				this.stream = stream;
 				buffer = new u8[bufferSize < 16 ? 16 : bufferSize];
 			}
@@ -331,7 +331,7 @@ into namespace System.IO
 			new(Stream stream, i32 bufferSize)
 			{
 				if (!stream.CanRead)
-					throw new ArgumentError("StreamReader: the stream cannot be read");
+					throw new ArgumentException("StreamReader: the stream cannot be read");
 				this.stream = stream;
 				buffer = new u8[bufferSize < 16 ? 16 : bufferSize];
 				pending = new u8[0];

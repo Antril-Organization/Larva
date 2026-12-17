@@ -112,7 +112,7 @@ into namespace System
 			new(T[] codeUnits, i32 start, i32 count) : fixed(count < 0 ? 0 : count)
 			{
 				if (start < 0 || count < 0 || start > codeUnits.Length - count)
-					throw new ArgumentError("String: the range is outside the array");
+					throw new ArgumentException("String: the range is outside the array");
 				MoveIn(this, 0, codeUnits, start, count);
 			}
 
@@ -186,7 +186,7 @@ into namespace System
 			Substring(i32 start, i32 length) : String<T>
 			{
 				if (start < 0 || length < 0 || start > units.Length - length)
-					throw new ArgumentError("Substring: the range is outside the string");
+					throw new ArgumentException("Substring: the range is outside the string");
 				return Slice(start, length);
 			}
 
@@ -216,7 +216,7 @@ into namespace System
 			IndexOf(String<T> part, i32 start) : i32
 			{
 				if (start < 0 || start > units.Length)
-					throw new ArgumentError("IndexOf: the start is outside the string");
+					throw new ArgumentException("IndexOf: the start is outside the string");
 				loop (i32 i = start..units.Length - part.units.Length + 1)
 				{
 					if (MatchesAt(i, part))
@@ -229,7 +229,7 @@ into namespace System
 			IndexOf(T unit, i32 start) : i32
 			{
 				if (start < 0 || start > units.Length)
-					throw new ArgumentError("IndexOf: the start is outside the string");
+					throw new ArgumentException("IndexOf: the start is outside the string");
 				loop (i32 i = start..units.Length)
 				{
 					if (units[i] == unit)
@@ -451,7 +451,7 @@ into namespace System
 			CopyTo(i32 start, T[] target, i32 at, i32 count)
 			{
 				if (start < 0 || count < 0 || at < 0 || start > units.Length - count || at > target.Length - count)
-					throw new ArgumentError("CopyTo: the range is outside the string or the array");
+					throw new ArgumentException("CopyTo: the range is outside the string or the array");
 				if (count <= Short)
 				{
 					loop (i32 i = 0..count)
