@@ -77,6 +77,34 @@ namespace Larva.IR.Lowering
 
         private sealed class Instantiator(IrModule module, bool[] shared, IReadOnlySet<int>? roots, IdSlots? slots)
         {
+            /// <summary>
+            /// How deeply type arguments may nest (<c>i32[][]…</c>): far beyond what a program writes, and reached only by a
+            /// generic that instantiates itself with a larger argument each time, whose copies would never end.
+            /// </summary>
+            private const int MaxTypeDepth = 64;
+
+            private static int Depth(IrType type) => type switch
+            {
+                ReferenceType r => 1 + Depth(r.Pointee),
+                GcType g => 1 + Depth(g.Pointee),
+                BoxType b => 1 + Depth(b.Pointee),
+                PointerType p => 1 + Depth(p.Pointee),
+                ArrayType a => 1 + Depth(a.Element),
+                FixedArrayType f => 1 + Depth(f.Element),
+                OptionalType o => 1 + Depth(o.Inner),
+                StructType s => 1 + s.Arguments.Select(Depth).DefaultIfEmpty(0).Max(),
+                FunctionType f => 1 + f.Parameters.Append(f.Result).Select(Depth).Max(),
+                _ => 1,
+            };
+
+            /// <summary>A function's or a type's name as written (<c>$Module.Deep</c>: <c>Deep</c>).</summary>
+            private static string Shown(string name)
+            {
+                int tick = name.IndexOf('`');
+                name = tick < 0 ? name : name[..tick];
+                return name.StartsWith("$Module.", StringComparison.Ordinal) ? name["$Module.".Length..] : name.Replace(".$Module.", ".", StringComparison.Ordinal);
+            }
+
             private readonly List<StructDef> structs = [.. module.Structs];
             private readonly Dictionary<StructType, int> structInstances = [];
             private readonly Dictionary<int, StructType> structOrigins = [];
@@ -177,6 +205,10 @@ namespace Larva.IR.Lowering
             private int Instantiate(int function, IrType[] arguments, bool specialize = false)
             {
                 bool isShared = shared[function] && !specialize;
+                if (!isShared && arguments.Any(a => Depth(a) > MaxTypeDepth))
+                    throw new InvalidOperationException(
+                        $"`{Shown(module.Functions[function].Name)}` calls itself with a larger type argument each time (`T[]` or `Box<T>` for `T`): "
+                        + "its copies, one per type, never end. The VM runs it (it shares one copy among types); a native build cannot");
                 string key = isShared ? $"{function}<shared>" : $"{function}<{string.Join(",", arguments.Select(a => a.ToString()))}>";
                 if (functionInstances.TryGetValue(key, out int index))
                     return index;
@@ -965,6 +997,10 @@ namespace Larva.IR.Lowering
             {
                 // Arguments may already be instances (`gc struct#N`): one key per instantiation, in source numbering.
                 generic = (StructType)Unmap(generic);
+                if (generic.Arguments.Any(a => Depth(a) > MaxTypeDepth))
+                    throw new InvalidOperationException(
+                        $"`{Shown(module.Structs[generic.Id].Name)}` holds itself with a larger type argument each time (`Node<T[]>` in `Node<T>`): "
+                        + "its copies, one per type, never end. The VM runs it (it shares one copy among types); a native build cannot");
                 if (structInstances.TryGetValue(generic, out int id))
                     return id;
 
