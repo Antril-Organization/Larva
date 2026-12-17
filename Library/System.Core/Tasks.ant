@@ -155,9 +155,10 @@ into namespace System.Threading.Tasks
 					throw failure;
 			}
 
-			/// A task done after `milliseconds` (measured by the scheduler, which sleeps when nothing else is ready).
-			static Delay(i32 milliseconds) : Task
+			/// A task done after `delay` (measured by the scheduler, which sleeps when nothing else is ready).
+			static Delay(TimeSpan delay) : Task
 			{
+				i32 milliseconds = delay.TimeoutMilliseconds;
 				Task task = new Task();
 				Scheduler.After(task, milliseconds);
 				return task;
@@ -493,7 +494,7 @@ into namespace System.Threading.Tasks
 			}
 			if (!threaded)
 			{
-				Thread.Sleep((i32)(soon - now));
+				Thread.Sleep(TimeSpan.FromMilliseconds(soon - now));
 				Due(soon);
 				return;
 			}
@@ -501,7 +502,7 @@ into namespace System.Threading.Tasks
 			if (inbox.Count == 0)
 			{
 				sleepers++;
-				changed.Wait(sync, (i32)(soon - now));
+				changed.Wait(sync, TimeSpan.FromMilliseconds(soon - now));
 				sleepers--;
 			}
 			sync.Unlock();

@@ -2,9 +2,36 @@
 
 into namespace System
 {
+	/// What `loop (T x in …)` walks: `Next()` moves to the next value (false when there is none), `Current` is it.
+	/// A collection's own iterator is a `value` (walking it allocates nothing); through this interface it is boxed.
+	public interface IIterator<T>
+	{
+		Next() : bool;
+		T Current { base get; }
+	}
+
+	/// What can be walked: `Iterator()` starts a walk. Lists, sets, dictionaries, strings and the functions with
+	/// `yield` are; `Where`, `Select`, `Take`… are written once for all of them (see Sequences).
+	public interface IIterable<T>
+	{
+		Iterator() : IIterator<T>;
+	}
+
+	/// What `x[key]` reads: `At(key)`. A list is read by position (`IIndexable<i32, T>`), a dictionary by key.
+	public interface IIndexable<K, V>
+	{
+		At(K key) : V;
+	}
+
+	/// What `x[key] = v` writes too: `SetAt(key, v)`.
+	public interface IMutableIndexable<K, V> : IIndexable<K, V>
+	{
+		SetAt(K key, V value);
+	}
+
 	/// The values of a function with `yield`, made one at a time: each `Next()` runs the function on to its next
 	/// `yield`. `loop (T x in F())` walks them. An iterator runs once (call the function again to start over).
-	public base class Iterator<T>
+	public base class Iterator<T> : IIterator<T>, IIterable<T>
 	{
 		inherited:
 			/// The value the last `yield` gave.

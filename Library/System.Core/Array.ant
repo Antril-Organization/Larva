@@ -538,10 +538,10 @@ into namespace System
 			}
 
 			/// Whether some item is accepted by `predicate`.
-			Exists<T>(T[] items, func<T> : bool predicate) : bool => FindIndex(items, predicate) >= 0;
+			Any<T>(T[] items, func<T> : bool predicate) : bool => FindIndex(items, predicate) >= 0;
 
 			/// Whether every item is accepted by `predicate`.
-			TrueForAll<T>(T[] items, func<T> : bool predicate) : bool
+			All<T>(T[] items, func<T> : bool predicate) : bool
 			{
 				loop (i32 i = 0..items.Length)
 				{

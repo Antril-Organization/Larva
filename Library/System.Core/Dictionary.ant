@@ -11,7 +11,7 @@ into namespace System.Collections
 			new(K Key, V Value);
 	}
 
-	public class Dictionary<K : IHashable<K>, V>
+	public class Dictionary<K : IHashable<K>, V> : IIterable<KeyValuePair<K, V>>, IMutableIndexable<K, V>
 	{
 		K[] keys;
 		V[] values;
@@ -135,11 +135,11 @@ into namespace System.Collections
 			/// `map[key] = value`.
 			SetAt(K key, V value) { Set(key, value); }
 
-			/// The value of `key`, or `fallback` when there is none.
-			TryGet(K key, V fallback) : V
+			/// The value of `key`, or null when there is none (`map.TryGet(key) ?? fallback`).
+			TryGet(K key) : V?
 			{
 				i32 slot = Find(key);
-				return slot < 0 ? fallback : values[slot];
+				return slot < 0 ? null : values[slot];
 			}
 
 			ContainsKey(K key) : bool => Find(key) >= 0;
@@ -175,9 +175,22 @@ into namespace System.Collections
 				return list;
 			}
 
+			/// The values, in the table's order (the order of Keys()).
+			Values() : List<V>
+			{
+				List<V> list = new List<V>(count);
+				loop (i32 i = 0..tags.Length)
+				{
+					if ((tags[i] & 1) == 1)
+						list.Add(values[i]);
+				}
+				return list;
+			}
+
 			/// `loop (KeyValuePair<K, V> pair in map)`, in the table's order.
 			Iterator() : DictionaryIterator<K, V> => new DictionaryIterator<K, V>(this);
 
+		internal:
 			/// The slots (for the iterator).
 			Holds(i32 slot) : bool => (tags[slot] & 1) == 1;
 			KeyAt(i32 slot) : K => keys[slot];
@@ -186,7 +199,7 @@ into namespace System.Collections
 	}
 
 	/// The pairs of a dictionary, in the table's order.
-	public value DictionaryIterator<K : IHashable<K>, V>
+	public value DictionaryIterator<K : IHashable<K>, V> : IIterator<KeyValuePair<K, V>>
 	{
 		Dictionary<K, V> map;
 		i32 slot;
@@ -207,7 +220,7 @@ into namespace System.Collections
 	}
 
 	/// A set of values by hash: Add, Contains, Remove, and `loop (T item in set)`.
-	public class HashSet<T : IHashable<T>>
+	public class HashSet<T : IHashable<T>> : IIterable<T>
 	{
 		Dictionary<T, bool> items;
 

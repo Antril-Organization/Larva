@@ -101,21 +101,21 @@ into namespace System.Web.Components
 
 		Int(JsonValue o, str key, i32 fallback) : i32
 		{
-			if (o.Get(key) is JsonValue v)
+			if (o.TryGet(key) is JsonValue v)
 				return (i32)v.AsNumber;
 			return fallback;
 		}
 
 		Text(JsonValue o, str key) : str
 		{
-			if (o.Get(key) is JsonValue v)
+			if (o.TryGet(key) is JsonValue v)
 				return v.AsString;
 			return "";
 		}
 
 		Flag(JsonValue o, str key) : bool
 		{
-			if (o.Get(key) is JsonValue v)
+			if (o.TryGet(key) is JsonValue v)
 				return v.AsBool;
 			return false;
 		}
@@ -135,8 +135,8 @@ into namespace System.Web.Components
 			node.Text = Text(o, "v");
 			node.Fragment = Int(o, "f", -1);
 			node.Key = Int(o, "key", -1);
-			node.Kids = Nodes(o.Get("kids"));
-			if (o.Get("attrs") is JsonValue attrs)
+			node.Kids = Nodes(o.TryGet("kids"));
+			if (o.TryGet("attrs") is JsonValue attrs)
 			{
 				loop (i32 i = 0; i < attrs.Count; i++)
 				{
@@ -148,7 +148,7 @@ into namespace System.Web.Components
 					attr.Prevent = Flag(a, "prevent");
 					attr.Stop = Flag(a, "stop");
 					attr.Once = Flag(a, "once");
-					if (a.Get("parts") is JsonValue parts)
+					if (a.TryGet("parts") is JsonValue parts)
 					{
 						loop (i32 p = 0; p < parts.Count; p++)
 						{
@@ -159,15 +159,15 @@ into namespace System.Web.Components
 					node.Attrs.Add(attr);
 				}
 			}
-			if (o.Get("branches") is JsonValue branches)
+			if (o.TryGet("branches") is JsonValue branches)
 			{
 				loop (i32 i = 0; i < branches.Count; i++)
 				{
 					JsonValue b = branches.At(i);
-					node.Branches.Add(new ViewBranch(Int(b, "f", -1), Nodes(b.Get("kids"))));
+					node.Branches.Add(new ViewBranch(Int(b, "f", -1), Nodes(b.TryGet("kids"))));
 				}
 			}
-			if (o.Get("props") is JsonValue props)
+			if (o.TryGet("props") is JsonValue props)
 			{
 				loop (i32 i = 0; i < props.Count; i++)
 				{
@@ -175,7 +175,7 @@ into namespace System.Web.Components
 					node.PropSets.Add(Int(props.At(i), "s", -1));
 				}
 			}
-			if (o.Get("events") is JsonValue events)
+			if (o.TryGet("events") is JsonValue events)
 			{
 				loop (i32 i = 0; i < events.Count; i++)
 				{

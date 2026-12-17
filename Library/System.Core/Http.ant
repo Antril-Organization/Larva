@@ -77,17 +77,23 @@ into namespace System.Net
 			NameAt(i32 index) : str => names[index];
 			ValueAt(i32 index) : str => values[index];
 
+			/// The first value of a header; a KeyNotFoundException when there is none (TryGet gives null).
+			Get(str name) : str
+			{
+				str? found = TryGet(name);
+				if (found == null)
+					throw new KeyNotFoundException("no header `" + name + "`");
+				return found;
+			}
+
 			/// The first value of a header, or null.
-			Get(str name) : str?
+			TryGet(str name) : str?
 			{
 				loop (i32 i = 0..names.Count)
 					if (Same(names[i], name))
 						return values[i];
 				return null;
 			}
-
-			/// The first value of a header, or `fallback`.
-			Get(str name, str fallback) : str => Get(name) ?? fallback;
 
 			/// Every value of a header, in order.
 			GetAll(str name) : List<str>
@@ -99,7 +105,7 @@ into namespace System.Net
 				return found;
 			}
 
-			Contains(str name) : bool => Get(name) != null;
+			Contains(str name) : bool => TryGet(name) != null;
 
 			/// Whether a header that is a list (`Connection: keep-alive, Upgrade`) has `word`, case ignored.
 			HasToken(str name, str word) : bool
@@ -631,7 +637,7 @@ into namespace System.Net
 					{
 						i32 status = exchange.Status;
 						bool moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
-						if (moved && redirects < request.MaxRedirects && exchange.Headers.Get("Location") is str location)
+						if (moved && redirects < request.MaxRedirects && exchange.Headers.TryGet("Location") is str location)
 						{
 							Uri to = uri.Resolve(location);
 							if ((to.Scheme == "http" || to.Scheme == "https") && !(uri.Scheme == "https" && to.Scheme == "http"))

@@ -40,7 +40,7 @@ into namespace {{Name}}
 						continue;
 					MarkdownDocument read = MarkdownDocument.Parse(File.ReadAllText(path), MarkdownOptions.ForOwn());
 					str name = Path.GetFileNameWithoutExtension(path);
-					all.Add(new Document(name, read.FrontMatter.TryGet("title", name), Int32.TryParse(read.FrontMatter.TryGet("order", "")) ?? 1000, read.ToHtml()));
+					all.Add(new Document(name, (read.FrontMatter.TryGet("title") ?? name), Int32.TryParse(read.FrontMatter.TryGet("order") ?? "") ?? 1000, read.ToHtml()));
 				}
 				all.Sort((a, b) => a.Order - b.Order);
 				return all;

@@ -80,7 +80,7 @@ into namespace System.Web.Server
 				{
 					if (stopping.Load())
 						return;
-					Thread.Sleep(50); // too many open files, a visitor gone already
+					Thread.Sleep(TimeSpan.FromMilliseconds(50)); // too many open files, a visitor gone already
 					continue;
 				}
 				if (client is not TcpClient taken)
@@ -129,7 +129,7 @@ into namespace System.Web.Server
 		/// Cuts the connections whose time is over, once a second.
 		Watch()
 		{
-			loop (!stopped.WaitOne(1000))
+			loop (!stopped.WaitOne(TimeSpan.FromMilliseconds(1000)))
 			{
 				i64 now = Environment.TickCount64;
 				guard.Lock();
@@ -233,7 +233,7 @@ into namespace System.Web.Server
 				body.Limit = MaxBody;
 				keep = protocol == "HTTP/1.1" ? !headers.HasToken("Connection", "close") : headers.HasToken("Connection", "keep-alive");
 				WebRequest made = new WebRequest(parts[0], target, protocol, headers, body, stream, address, tls);
-				continues = protocol == "HTTP/1.1" && headers.Get("Expect", "").ToLower() == "100-continue";
+				continues = protocol == "HTTP/1.1" && (headers.TryGet("Expect") ?? "").ToLower() == "100-continue";
 				made.ExpectsContinue = continues;
 				made.Visitor = connection.Client;
 				request = made;
@@ -464,9 +464,9 @@ into namespace System.Web.Server
 				try
 				{
 					Start();
-					loop (!stopped.WaitOne(0))
+					loop (!stopped.WaitOne(TimeSpan.FromMilliseconds(0)))
 					{
-						if (ProgramHost.WaitForEnd(250))
+						if (ProgramHost.WaitForEnd(TimeSpan.FromMilliseconds(250)))
 							Stop();
 					}
 					code = 0;
@@ -496,10 +496,10 @@ into namespace System.Web.Server
 					guard.Unlock();
 					if (left == 0 || Environment.TickCount64 >= until + 2000)
 						break;
-					Thread.Sleep(10);
+					Thread.Sleep(TimeSpan.FromMilliseconds(10));
 				}
 				loop (Thread thread in accepting)
-					thread.Join(1000);
+					thread.Join(TimeSpan.FromMilliseconds(1000));
 				stopped.Set();
 			}
 

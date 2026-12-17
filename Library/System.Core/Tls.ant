@@ -310,7 +310,7 @@ into namespace System.Net.Security
 			sharing.Lock();
 			try
 			{
-				i32 count = shared.TryGet(name, 0) + change;
+				i32 count = (shared.TryGet(name) ?? 0) + change;
 				shared.Set(name, count);
 				return count;
 			}

@@ -63,7 +63,7 @@ into namespace System.Text
 		Find(str key) : i32
 		{
 			if (index is Dictionary<str, i32> map)
-				return map.TryGet(key, -1);
+				return map.TryGet(key) ?? -1;
 			if (keys is List<str> list)
 			{
 				i32 count = list.Count;
@@ -80,7 +80,7 @@ into namespace System.Text
 				loop (i32 i = 0..count)
 					made.Set(list[i], i);
 				index = made;
-				return made.TryGet(key, -1);
+				return made.TryGet(key) ?? -1;
 			}
 			return -1;
 		}
@@ -293,8 +293,17 @@ into namespace System.Text
 
 			Has(str key) : bool => kind == JsonKind.Object && Find(key) >= 0;
 
+			/// An obj's member; a KeyNotFoundException when there is none (TryGet gives null).
+			Get(str key) : JsonValue
+			{
+				JsonValue? found = TryGet(key);
+				if (found == null)
+					throw new KeyNotFoundException("no member `" + key + "`");
+				return found;
+			}
+
 			/// An obj's member, or null when there is none.
-			Get(str key) : JsonValue?
+			TryGet(str key) : JsonValue?
 			{
 				if (kind != JsonKind.Object)
 					return null;

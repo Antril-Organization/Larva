@@ -192,13 +192,13 @@ into namespace System.Text.Highlighting
 	{
 		static Text(JsonValue value, str key) : str?
 		{
-			JsonValue? found = value.Get(key);
+			JsonValue? found = value.TryGet(key);
 			return found is JsonValue text && text.Kind == JsonKind.String ? text.AsString : null;
 		}
 
 		Captured(JsonValue value, str key) : Dictionary<i32, GrammarRule>?
 		{
-			if (value.Get(key) is not JsonValue captures || captures.Kind != JsonKind.Object)
+			if (value.TryGet(key) is not JsonValue captures || captures.Kind != JsonKind.Object)
 				return null;
 			Dictionary<i32, GrammarRule> rules = new Dictionary<i32, GrammarRule>();
 			loop (i32 i = 0..captures.Count)
@@ -210,7 +210,7 @@ into namespace System.Text.Highlighting
 		RulesOf(JsonValue value) : List<GrammarRule>
 		{
 			List<GrammarRule> rules = new List<GrammarRule>();
-			if (value.Get("patterns") is JsonValue patterns && patterns.Kind == JsonKind.Array)
+			if (value.TryGet("patterns") is JsonValue patterns && patterns.Kind == JsonKind.Array)
 				loop (i32 i = 0..patterns.Count)
 					rules.Add(Rule(patterns.At(i)));
 			return rules;
@@ -258,7 +258,7 @@ into namespace System.Text.Highlighting
 					throw new ArgumentException("a grammar without a scopeName");
 				grammar.Injection = Text(value, "injectionSelector") ?? "";
 				grammar.Root.Patterns = grammar.RulesOf(value);
-				if (value.Get("repository") is JsonValue repository)
+				if (value.TryGet("repository") is JsonValue repository)
 					loop (i32 i = 0..repository.Count)
 						grammar.Repository.Set(repository.KeyAt(i), grammar.Rule(repository.ValueAt(i)));
 				return grammar;
@@ -615,30 +615,30 @@ into namespace System.Text.Highlighting
 			{
 				if (!HasFile(folder, "package.json"))
 					throw new ArgumentException("no extension in `" + folder + "` (no package.json)");
-				JsonValue? contributes = JsonValue.Parse(File.ReadAllText(Path.Combine(folder, "package.json"))).Get("contributes");
+				JsonValue? contributes = JsonValue.Parse(File.ReadAllText(Path.Combine(folder, "package.json"))).TryGet("contributes");
 				if (contributes is not JsonValue given)
 					return;
-				if (given.Get("grammars") is JsonValue listed)
+				if (given.TryGet("grammars") is JsonValue listed)
 				{
 					loop (i32 i = 0..listed.Count)
 					{
 						JsonValue one = listed.At(i);
-						if (one.Get("path") is JsonValue path)
-							Add(Grammar.Parse(File.ReadAllText(Path.Combine(folder, path.AsString))), one.Get("language") is JsonValue language ? language.AsString : "");
+						if (one.TryGet("path") is JsonValue path)
+							Add(Grammar.Parse(File.ReadAllText(Path.Combine(folder, path.AsString))), one.TryGet("language") is JsonValue language ? language.AsString : "");
 					}
 				}
-				if (given.Get("languages") is JsonValue named)
+				if (given.TryGet("languages") is JsonValue named)
 				{
 					loop (i32 i = 0..named.Count)
 					{
 						JsonValue one = named.At(i);
-						if (one.Get("id") is not JsonValue id || !languages.ContainsKey(id.AsString))
+						if (one.TryGet("id") is not JsonValue id || !languages.ContainsKey(id.AsString))
 							continue;
-						if (one.Get("aliases") is JsonValue aliases)
+						if (one.TryGet("aliases") is JsonValue aliases)
 							loop (i32 a = 0..aliases.Count)
 								Alias(aliases.At(a).AsString, id.AsString);
 						// A file's extension is a name too: `ant`.
-						if (one.Get("extensions") is JsonValue extensions)
+						if (one.TryGet("extensions") is JsonValue extensions)
 							loop (i32 e = 0..extensions.Count)
 								Alias(extensions.At(e).AsString.Substring(1), id.AsString);
 					}

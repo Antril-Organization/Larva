@@ -412,7 +412,7 @@ into namespace System.Bindings
 			/// An enum made from the constants that match `pattern` and not `except` (`SDL_WINDOW_*`, `SDL_WINDOW_SURFACE_*`).
 			MakeEnum(str name, str pattern, str except, bool flags) : CEnum
 			{
-				List<CConstant> taken = Constants.Where(c => Names.Matches(c.CName, pattern) && (except.Length == 0 || !Names.Matches(c.CName, except)));
+				List<CConstant> taken = Constants.Where(c => Names.Matches(c.CName, pattern) && (except.Length == 0 || !Names.Matches(c.CName, except))).ToList();
 				CEnum made = new CEnum(name, taken.Count > 0 ? taken[0].Header : "", "i32", flags);
 				i64 low = 0;
 				i64 high = 0;

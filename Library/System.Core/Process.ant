@@ -192,7 +192,7 @@ into namespace System.Diagnostics
 					reading.Join();
 					return true;
 				}
-				return reading.Join((i32)milliseconds);
+				return reading.Join(TimeSpan.FromMilliseconds(milliseconds));
 			}
 
 			str Text
@@ -301,12 +301,13 @@ into namespace System.Diagnostics
 			}
 
 			/// Runs a program as `info` says, its input written and its output and its error read at the same time (so no pipe
-			/// fills up and stops it), for at most `timeoutMilliseconds` (0: as long as it takes). A program past its time is
+			/// fills up and stops it), for at most `timeout` (TimeSpan.Infinite or zero: as long as it takes). A program past its time is
 			/// killed (with what it started, when KillTree) and its result says TimedOut, with what it had written; so is one
 			/// that ended but left another program holding its output. Its standard input, when redirected, is closed at once
 			/// (`input`, when not null, is written to it first).
-			static Run(ProcessStartInfo info, i32 timeoutMilliseconds, str? input) : ProcessResult
+			static Run(ProcessStartInfo info, TimeSpan timeout, str? input) : ProcessResult
 			{
+				i32 timeoutMilliseconds = timeout.TimeoutMilliseconds < 0 ? 0 : timeout.TimeoutMilliseconds;
 				if (input != null)
 					info.RedirectStandardInput = true;
 				Process process = Start(info);
@@ -354,7 +355,7 @@ into namespace System.Diagnostics
 				bool late = false;
 				if (timeoutMilliseconds > 0)
 				{
-					bool ended = process.PollExit(timeoutMilliseconds) && output.Ended(Left(since, timeoutMilliseconds))
+					bool ended = process.PollExit(TimeSpan.FromMilliseconds(timeoutMilliseconds)) && output.Ended(Left(since, timeoutMilliseconds))
 						&& (!(error is Capture e) || e.Ended(Left(since, timeoutMilliseconds)));
 					if (!ended)
 					{
@@ -374,7 +375,7 @@ into namespace System.Diagnostics
 				}
 				i32 code = process.WaitForExit(); // and its pipes closed: no thread waits for them any more
 				if (writer is Thread w)
-					w.Join(1000);
+					w.Join(TimeSpan.FromSeconds((i64)1));
 				return new ProcessResult(code, output.Text, error is Capture e4 ? e4.Text : "", late);
 			}
 
@@ -385,7 +386,7 @@ into namespace System.Diagnostics
 				return left > 0 ? left : 0;
 			}
 
-			static Run(ProcessStartInfo info, i32 timeoutMilliseconds) : ProcessResult => Run(info, timeoutMilliseconds, null);
+			static Run(ProcessStartInfo info, TimeSpan timeout) : ProcessResult => Run(info, timeout, null);
 
 			/// What the program writes to standard output (reads block until it writes or ends).
 			HandleStream Output { get => output; }
@@ -427,12 +428,13 @@ into namespace System.Diagnostics
 				return exitCode;
 			}
 
-			/// Waits up to `milliseconds` for the program to end: whether it did (ExitCode then has its code).
-			WaitForExit(i32 milliseconds) : bool => PollExit(milliseconds);
+			/// Waits up to `timeout` for the program to end: whether it did (ExitCode then has its code).
+			WaitForExit(TimeSpan timeout) : bool => PollExit(timeout);
 
-			/// Waits up to `milliseconds`: whether it ended.
-			PollExit(i32 milliseconds) : bool
+			/// Waits up to `timeout`: whether it ended.
+			PollExit(TimeSpan timeout) : bool
 			{
+				i32 milliseconds = timeout.TimeoutMilliseconds;
 				if (exited)
 					return true;
 				i64 code = PollNative(handle, milliseconds);
@@ -444,7 +446,7 @@ into namespace System.Diagnostics
 			}
 
 			/// Whether it has ended.
-			bool HasExited { get => PollExit(0); }
+			bool HasExited { get => PollExit(TimeSpan.Zero); }
 
 			i32 ExitCode { get => WaitForExit(); }
 

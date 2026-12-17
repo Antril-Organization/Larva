@@ -1090,7 +1090,7 @@ into namespace System.Text.Markdown
 					if (kind == MarkdownKind.Heading && options.Anchors)
 					{
 						str anchor = Anchor(child.PlainText());
-						i32 seen = anchors.TryGet(anchor, 0);
+						i32 seen = anchors.TryGet(anchor) ?? 0;
 						anchors.Set(anchor, seen + 1);
 						child.Info = seen == 0 ? anchor : anchor + "-" + seen;
 					}

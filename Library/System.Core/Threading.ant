@@ -76,9 +76,10 @@ into namespace System.Threading
 				}
 			}
 
-			/// Waits at most `milliseconds`: whether the thread has finished.
-			Join(i32 milliseconds) : bool
+			/// Waits at most `timeout`: whether the thread has finished.
+			Join(TimeSpan timeout) : bool
 			{
+				i32 milliseconds = timeout.TimeoutMilliseconds;
 				if (state == 0)
 					Misused("it was not started");
 				if (state == 2)
@@ -99,8 +100,8 @@ into namespace System.Threading
 			/// The number of the thread that asks.
 			static i32 CurrentId { get => (i32)CurrentNative(); }
 
-			/// Sleeps `milliseconds` (other threads run).
-			static Sleep(i32 milliseconds) { SleepFor(milliseconds); }
+			/// Sleeps for `timeout` (other threads run).
+			static Sleep(TimeSpan timeout) { SleepFor(timeout.TimeoutMilliseconds); }
 
 			/// Lets another thread run.
 			static Yield() { YieldNative(); }
@@ -195,8 +196,8 @@ into namespace System.Threading
 
 			Wait(Mutex mutex) { WaitNative(handle, mutex.Handle, -1); }
 
-			/// Waits at most `milliseconds`: false when the time ran out.
-			Wait(Mutex mutex, i32 milliseconds) : bool => WaitNative(handle, mutex.Handle, milliseconds) != 0;
+			/// Waits at most `timeout`: false when the time ran out.
+			Wait(Mutex mutex, TimeSpan timeout) : bool => WaitNative(handle, mutex.Handle, timeout.TimeoutMilliseconds) != 0;
 
 			Signal() { SignalNative(handle); }
 			Broadcast() { BroadcastNative(handle); }
@@ -350,9 +351,10 @@ into namespace System.Threading
 				mutex.Unlock();
 			}
 
-			/// Waits at most `milliseconds`: whether it was set.
-			virtual WaitOne(i32 milliseconds) : bool
+			/// Waits at most `timeout`: whether it was set.
+			virtual WaitOne(TimeSpan timeout) : bool
 			{
+				i32 milliseconds = timeout.TimeoutMilliseconds;
 				i64 until = Environment.TickCount64 + milliseconds;
 				mutex.Lock();
 				loop (!set)
@@ -360,7 +362,7 @@ into namespace System.Threading
 					i64 left = until - Environment.TickCount64;
 					if (left <= 0)
 						break;
-					changed.Wait(mutex, (i32)left);
+					changed.Wait(mutex, TimeSpan.FromMilliseconds(left));
 				}
 				bool result = set;
 				mutex.Unlock();
@@ -392,8 +394,9 @@ into namespace System.Threading
 				mutex.Unlock();
 			}
 
-			override WaitOne(i32 milliseconds) : bool
+			override WaitOne(TimeSpan timeout) : bool
 			{
+				i32 milliseconds = timeout.TimeoutMilliseconds;
 				i64 until = Environment.TickCount64 + milliseconds;
 				mutex.Lock();
 				loop (!set)
@@ -401,7 +404,7 @@ into namespace System.Threading
 					i64 left = until - Environment.TickCount64;
 					if (left <= 0)
 						break;
-					changed.Wait(mutex, (i32)left);
+					changed.Wait(mutex, TimeSpan.FromMilliseconds(left));
 				}
 				bool result = set;
 				set = false;
@@ -440,9 +443,10 @@ into namespace System.Threading
 				mutex.Unlock();
 			}
 
-			/// Waits at most `milliseconds`: whether it took a permit.
-			Wait(i32 milliseconds) : bool
+			/// Waits at most `timeout`: whether it took a permit.
+			Wait(TimeSpan timeout) : bool
 			{
+				i32 milliseconds = timeout.TimeoutMilliseconds;
 				i64 until = Environment.TickCount64 + milliseconds;
 				mutex.Lock();
 				loop (count == 0)
@@ -453,7 +457,7 @@ into namespace System.Threading
 						mutex.Unlock();
 						return false;
 					}
-					changed.Wait(mutex, (i32)left);
+					changed.Wait(mutex, TimeSpan.FromMilliseconds(left));
 				}
 				count--;
 				mutex.Unlock();
@@ -522,7 +526,7 @@ into namespace System.Threading
 			AddCount() { left.Increment(); }
 
 			Wait() { zero.WaitOne(); }
-			Wait(i32 milliseconds) : bool => zero.WaitOne(milliseconds);
+			Wait(TimeSpan timeout) : bool => zero.WaitOne(timeout);
 
 			i32 CurrentCount { get => left.Load(); }
 			bool IsSet { get => left.Load() == 0; }

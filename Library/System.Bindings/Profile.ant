@@ -101,9 +101,9 @@ into namespace System.Bindings
 					}
 				}
 				model.Enums = enums;
-				model.Structs = model.Structs.Where(x => profile.Struct(x));
-				model.Constants = model.Constants.Where(c => profile.Constant(c));
-				model.Functions = model.Functions.Where(f => profile.Function(f));
+				model.Structs = model.Structs.Where(x => profile.Struct(x)).ToList();
+				model.Constants = model.Constants.Where(c => profile.Constant(c)).ToList();
+				model.Functions = model.Functions.Where(f => profile.Function(f)).ToList();
 
 				// 2. What C wrote with an enum's typedef takes the enum (`u32 flags` of `SDL_InitFlags` → `InitFlags flags`).
 				Dictionary<str, str> typedefs = new Dictionary<str, str>();

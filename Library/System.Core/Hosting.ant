@@ -28,8 +28,8 @@ into namespace System
 					Environment.CurrentDirectory = Environment.ProgramDirectory;
 			}
 
-			/// Waits up to `milliseconds` (-1: as long as it takes): whether the program was told to end.
-			WaitForEnd(i32 milliseconds) : bool => Wait(milliseconds) == 1;
+			/// Waits up to `timeout` (TimeSpan.Infinite: as long as it takes): whether the program was told to end.
+			WaitForEnd(TimeSpan timeout) : bool => Wait(timeout.TimeoutMilliseconds) == 1;
 
 			/// Says the program finished (the service manager waits for it); `code` is not 0 when it failed.
 			End(i32 code) { Ended(code); }
@@ -43,7 +43,7 @@ into namespace System
 				try
 				{
 					start();
-					WaitForEnd(-1);
+					WaitForEnd(TimeSpan.Infinite);
 					stop();
 					code = 0;
 				}

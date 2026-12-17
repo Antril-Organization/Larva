@@ -49,7 +49,15 @@ into namespace System
 			return new TimeSpan(value * scale);
 		}
 
+		internal:
+			/// For the runtime's waits: whole milliseconds (rounded down, at most i32's largest), or -1 when negative
+			/// (TimeSpan.Infinite: as long as it takes).
+			i32 TimeoutMilliseconds { get => ticks < 0 ? -1 : ticks / 10000 > 2147483647 ? 2147483647 : (i32)(ticks / 10000); }
+
 		public:
+			/// A wait with no end: what the waits that take a TimeSpan read as "as long as it takes".
+			static TimeSpan Infinite { get => new TimeSpan(-10000); }
+
 			static i64 TicksPerMicrosecond { get => 10; }
 			static i64 TicksPerMillisecond { get => 10000; }
 			static i64 TicksPerSecond { get => 10000000; }
