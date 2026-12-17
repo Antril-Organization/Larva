@@ -489,7 +489,9 @@ into namespace Tareas
         var (code, output) = larva.Run("build", "--check", "TodoApp.ant", "TodoApp.weave", "Counter.weave", "Broken.weave");
         Assert.Equal(1, code);
         Assert.Contains("TodoApp.weave(20,51): error AN2039: `Task` has no member `Texto`", output);
-        Assert.Contains("TodoApp.weave(10,57): error AN2084: a `i32` is not a `str`", output);
+        // Said where the page has it; the words ("expected `str`, found `i32`") are the language's.
+        Assert.Contains("TodoApp.weave(10,57): error AN2084: ", output);
+        Assert.Matches(@"AN2084: (expected `str`, found `i32`|a `i32` is not a `str`)", output);
         Assert.Contains("Broken.weave(2,7): error AN1014: unknown type `Missing`", output);
 
         var (_, reading) = Folder("view-syntax", ("Bad.weave", "@language antril\n<p>{Value</p>\n"));
