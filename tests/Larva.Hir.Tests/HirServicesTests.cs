@@ -708,7 +708,7 @@ public sealed class HirServicesTests : CheckedTest
         Check("a local the language gave no type: void", service.Hover(document, 10)?.Signature == "local untyped: void");
         Check("a type parameter: its name", service.Hover(document, 3) == new HoverInfo("T", null, spot));
         Check("a type: its header, documentation and place", service.Hover(document, 4) == new HoverInfo("public class Lib.Shape : Lib.IShape", "A shape.\nOf any kind.", new SourceSpot("Lib/Shapes.ant", 10, 1)));
-        Check("a member: its signature, documentation and place", service.Hover(document, 5) == new HoverInfo("method Area() -> f64", "The area.", new SourceSpot("Lib/Shapes.ant", 20, 5)));
+        Check("a member: its signature, the type it is in, documentation and place", service.Hover(document, 5) == new HoverInfo("method Area() -> f64", "In class `Shape`.\n\nThe area.", new SourceSpot("Lib/Shapes.ant", 20, 5)), service.Hover(document, 5)?.ToString());
         Check("a member through its receiver's type arguments", service.Hover(document, 9)?.Signature == "method Add(item: i32) -> void");
         Check("a namespace", service.Hover(document, 6) == new HoverInfo("namespace Lib.Inner", null, null));
         Check("a type or a member the language could not name: no hover", service.Hover(document, 7) is null && service.Hover(document, 8) is null);

@@ -67,6 +67,15 @@ namespace Larva.Hir.Services
         public virtual string Parameter(Parameter parameter, HirCatalog catalog, GenericNames names) =>
             $"{parameter.Name}: {Type(parameter.Type, catalog, names)}";
 
+        /// <summary>
+        /// A local's, parameter's or type parameter's hover from what <see cref="Local"/> writes, with what it is
+        /// (<paramref name="kind"/>) when the language's form does not say it.
+        /// </summary>
+        public virtual string Hovered(string kind, string written) => written;
+
+        /// <summary>What a keyword does, in markdown (its hover), with a link to the language's documentation; null when it is not one.</summary>
+        public virtual string? Keyword(string word) => null;
+
         /// <summary>The language's keywords (what completion offers where a statement or an expression starts).</summary>
         public virtual IReadOnlyList<string> Keywords => [];
 
