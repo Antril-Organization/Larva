@@ -162,7 +162,7 @@ public sealed unsafe class HirLoweringTests : CheckedTest
         Log($"{methods} methods ({lowered.Module!.Functions.Length} IR functions): lowering {oneThread} ms on one thread, {parallel} ms on {Environment.ProcessorCount}; then LVM build {vmBuild} ms, x64 build {x64Build} ms");
         // Wall time, in a Debug build: 2 s leaves room for a smaller or busier machine (a 4-core CI runner) and still catches
         // lowering going back to the seconds it once took.
-        Check($"lowering {methods} methods takes under 2 s", parallel < 2000, $"{parallel} ms");
+        Check($"lowering {methods} methods takes under 2 s", parallel < 2000 * TestEnvironment.TimeScale, $"{parallel} ms");
     }
 
     /// <summary>The benchmarks on LLVM -O3, x64 and the LVM, against the same programs on .NET.</summary>

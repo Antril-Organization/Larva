@@ -3747,23 +3747,27 @@ static __declspec(noinline) void scan_stack(void (*visit)(uintptr_t)) {
 
 #else
 /* The top (highest address) of the main thread's stack: where the conservative scan ends. */
+/* The top (highest address) of the calling thread's stack. */
+static uintptr_t this_stack_high(void) {
+#ifdef __APPLE__
+    return (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+#else
+    pthread_attr_t attributes;
+    void *address;
+    size_t size;
+    pthread_getattr_np(pthread_self(), &attributes);
+    pthread_attr_getstack(&attributes, &address, &size);
+    pthread_attr_destroy(&attributes);
+    return (uintptr_t)address + size;
+#endif
+}
+
 static uintptr_t stack_top(void) {
     if (this_thread && this_thread->stack_high)
         return this_thread->stack_high;
     static uintptr_t top;
-    if (!top) {
-#ifdef __APPLE__
-        top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
-#else
-        pthread_attr_t attributes;
-        void *address;
-        size_t size;
-        pthread_getattr_np(pthread_self(), &attributes);
-        pthread_attr_getstack(&attributes, &address, &size);
-        pthread_attr_destroy(&attributes);
-        top = (uintptr_t)address + size;
-#endif
-    }
+    if (!top)
+        top = this_stack_high();
     return top;
 }
 
@@ -3873,7 +3877,14 @@ static int64_t cas_word(volatile int64_t *at, int64_t expected, int64_t value) {
     __atomic_compare_exchange_n(at, &expected, value, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     return expected;
 }
+/* A spinning thread's pause: x86's pause, ARM's yield (macOS on Apple silicon, Linux on ARM). */
+#if defined(__x86_64__) || defined(__i386__)
 #define GC_PAUSE() __builtin_ia32_pause()
+#elif defined(__aarch64__) || defined(__arm__)
+#define GC_PAUSE() __asm__ __volatile__("yield")
+#else
+#define GC_PAUSE() ((void)0)
+#endif
 #endif
 /* The collector copies alone at first; once it has copied WAKE_AFTER objects in a collection the helpers join (a small
    collection does not pay for waking them). */
@@ -8065,15 +8076,7 @@ static void *thread_main(void *argument) {
     GetCurrentThreadStackLimits(&low, &high);
     me->stack_high = (uintptr_t)high;
 #else
-    {
-        pthread_attr_t attributes;
-        void *address;
-        size_t size;
-        pthread_getattr_np(pthread_self(), &attributes);
-        pthread_attr_getstack(&attributes, &address, &size);
-        pthread_attr_destroy(&attributes);
-        me->stack_high = (uintptr_t)address + size;
-    }
+    me->stack_high = this_stack_high();
 #endif
     /* Counted as stopped until now (its record was listed by the thread that made it): it runs once no collection is on. */
     become_running(me);
@@ -8208,15 +8211,7 @@ static LarvaThread *attach_thread(void) {
     GetCurrentThreadStackLimits(&low, &high);
     me->stack_high = (uintptr_t)high;
 #else
-    {
-        pthread_attr_t attributes;
-        void *address;
-        size_t size;
-        pthread_getattr_np(pthread_self(), &attributes);
-        pthread_attr_getstack(&attributes, &address, &size);
-        pthread_attr_destroy(&attributes);
-        me->stack_high = (uintptr_t)address + size;
-    }
+    me->stack_high = this_stack_high();
 #endif
     me->saved_sp = me->stack_high;  /* nothing of Larva's on its stack yet */
     this_thread = me;
