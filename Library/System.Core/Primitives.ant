@@ -353,7 +353,7 @@ into namespace System
 	}
 
 	[Primitive("f32")]
-	public value Float32 : ISignedNumber<f32>, IComparable<f32>, IToString
+	public value Float32 : ISignedNumber<f32>, IHashable<f32>, IComparable<f32>, IToString
 	{
 		public:
 			static f32 Zero { get => 0.0; }
@@ -377,6 +377,9 @@ into namespace System
 			ToString() : str => NumberFormat.FormatSingle(this, "R");
 			/// A total order: the usual one, nan above every number and equal to itself, -0 equal to +0 (what sorting uses).
 			CompareTo(f32 other) : i32 => this < other ? -1 : this > other ? 1 : this == other ? 0 : this != this ? (other != other ? 0 : 1) : -1;
+			/// Equal as numbers, and NaN to NaN (a key found again); -0 and 0 hash alike, as they are equal.
+			Equals(f32 other) : bool => this == other || this != this && other != other;
+			Hash() : u64 => (u64)Bits(this == 0 ? 0 : this);
 
 			/// The IEEE 754 bits of `value` (an f32 is exact as an f64: its bits are rebuilt from those).
 			static Bits(f32 value) : u32
@@ -422,7 +425,7 @@ into namespace System
 	}
 
 	[Primitive("f16")]
-	public value Float16 : ISignedNumber<f16>, IComparable<f16>, IToString
+	public value Float16 : ISignedNumber<f16>, IHashable<f16>, IComparable<f16>, IToString
 	{
 		public:
 			static f16 Zero { get => 0; }
