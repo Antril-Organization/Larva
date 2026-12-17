@@ -3873,7 +3873,14 @@ static int64_t cas_word(volatile int64_t *at, int64_t expected, int64_t value) {
     __atomic_compare_exchange_n(at, &expected, value, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     return expected;
 }
+/* A spinning thread's pause: x86's pause, ARM's yield (macOS on Apple silicon, Linux on ARM). */
+#if defined(__x86_64__) || defined(__i386__)
 #define GC_PAUSE() __builtin_ia32_pause()
+#elif defined(__aarch64__) || defined(__arm__)
+#define GC_PAUSE() __asm__ __volatile__("yield")
+#else
+#define GC_PAUSE() ((void)0)
+#endif
 #endif
 /* The collector copies alone at first; once it has copied WAKE_AFTER objects in a collection the helpers join (a small
    collection does not pay for waking them). */
