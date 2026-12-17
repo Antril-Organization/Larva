@@ -137,17 +137,24 @@ namespace Larva.Hir.Services
         {
             CatalogMemberKind.EnumValue => SemanticKind.EnumMember,
             CatalogMemberKind.Constant => SemanticKind.Variable,
-            CatalogMemberKind.Field => SemanticKind.Field,
+            // A namespace's field is a variable, as where it is declared.
+            CatalogMemberKind.Field => member.Type.IsModule ? SemanticKind.Variable : SemanticKind.Field,
             CatalogMemberKind.Event => SemanticKind.Event,
             CatalogMemberKind.Property or CatalogMemberKind.Indexer => SemanticKind.Property,
             CatalogMemberKind.Constructor => Of(member.Type),
             _ => member.Type.IsModule ? SemanticKind.Function : SemanticKind.Method,
         };
 
+        /// <summary>
+        /// The modifiers of a member where it is used, as its declaration reads: an extension's method is called on its
+        /// receiver (static only in the compiled code; a `static ext` block's are static), a namespace's functions and fields
+        /// are not marked static.
+        /// </summary>
         public static SemanticModifiers Modifiers(CatalogMember member, CatalogAssembly program)
         {
             var modifiers = SemanticModifiers.None;
-            if (member.IsStatic && member.Kind != CatalogMemberKind.EnumValue && !member.Type.IsModule || member.Kind == CatalogMemberKind.Constant)
+            if (member.IsStatic && member.Kind != CatalogMemberKind.EnumValue && !member.Type.IsModule && !(member.Type.IsExtension && !member.Type.IsStatic)
+                || member.Kind == CatalogMemberKind.Constant)
                 modifiers |= SemanticModifiers.Static;
             if (member.Kind is CatalogMemberKind.Constant or CatalogMemberKind.EnumValue || member.Field is { } f && (f.Flags & FieldFlags.Readonly) != 0
                 || member.Property is { Setter: < 0 })

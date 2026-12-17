@@ -15,7 +15,6 @@
     <Nullable>enable</Nullable>
     <AssemblyName>LarvaSetup</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.8.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- What Windows shows in the file's Properties > Details. -->
     <Product>Larva</Product>

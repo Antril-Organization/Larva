@@ -15,7 +15,6 @@
     <AssemblyName>larva-launcher</AssemblyName>
     <RootNamespace>Larva.Launcher</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.8.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <PublishAot>true</PublishAot>
     <IsAotCompatible>true</IsAotCompatible>
