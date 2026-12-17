@@ -1000,7 +1000,7 @@ namespace Larva.IR.Lowering
                 if (generic.Arguments.Any(a => Depth(a) > MaxTypeDepth))
                     throw new InvalidOperationException(
                         $"`{Shown(module.Structs[generic.Id].Name)}` holds itself with a larger type argument each time (`Node<T[]>` in `Node<T>`): "
-                        + "its copies, one per type, never end. The VM runs it (it shares one copy among types); a native build cannot");
+                        + "its copies, one per type, never end. Give the field the type's own arguments (`Node<T>`), or another type");
                 if (structInstances.TryGetValue(generic, out int id))
                     return id;
 

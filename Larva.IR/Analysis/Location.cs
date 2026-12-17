@@ -69,7 +69,9 @@ namespace Larva.IR.Analysis
         /// </summary>
         public static bool ContainsReference(this IrType type, TypeContext context) => ContainsReference(type, context, []);
 
-        private static bool ContainsReference(IrType type, TypeContext context, HashSet<StructType> visiting) => type switch
+        // Each struct's fields are looked at once, whatever its arguments: a struct met again (`Node<T[]>` in `Node<T>`,
+        // whose arguments grow without end) holds a borrow only through its arguments, which are looked at instead.
+        private static bool ContainsReference(IrType type, TypeContext context, HashSet<int> visiting) => type switch
         {
             ReferenceType => true,
             // A parameter holds references unless its constraint rules them out (`plain`, or a closed set of types without them).
@@ -80,8 +82,9 @@ namespace Larva.IR.Analysis
             BoxType box => ContainsReference(box.Pointee, context, visiting),
             OptionalType optional => ContainsReference(optional.Inner, context, visiting),
             GcType gc => ContainsReference(gc.Pointee, context, visiting),
-            StructType st when visiting.Add(st) => context.Module.Structs[st.Id].Fields
+            StructType st when visiting.Add(st.Id) => context.Module.Structs[st.Id].Fields
                 .Any(f => ContainsReference(f.Substitute(st.Arguments), context, visiting)),
+            StructType st => st.Arguments.Any(a => ContainsReference(a, context, visiting)),
             _ => false,
         };
     }
