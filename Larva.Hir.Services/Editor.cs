@@ -168,7 +168,19 @@ namespace Larva.Hir.Services
     public enum ProblemSeverity : byte { Error, Warning }
 
     /// <summary>A diagnostic of the document (lines and columns from 1).</summary>
-    public sealed record Problem(ProblemSeverity Severity, string Code, string Message, int Line, int Column, int EndLine, int EndColumn);
+    public sealed record Problem(ProblemSeverity Severity, string Code, string Message, int Line, int Column, int EndLine, int EndColumn)
+    {
+        /// <summary>Other places of the document the problem is about (1-based, as the problem's own).</summary>
+        public IReadOnlyList<ProblemPlace> Related { get; init; } = [];
+
+        /// <summary>Edits that fix it (an editor's quick fixes), the likeliest first.</summary>
+        public IReadOnlyList<ProblemFix> Fixes { get; init; } = [];
+    }
+
+    public sealed record ProblemPlace(int Line, int Column, int EndLine, int EndColumn, string Message);
+
+    /// <summary><see cref="Text"/> in place of the range (empty: inserted there).</summary>
+    public sealed record ProblemFix(string Title, int Line, int Column, int EndLine, int EndColumn, string Text);
 
     /// <summary>
     /// What a language knows about one document once analyzed: what is at a position. The language implements it (it
@@ -191,6 +203,9 @@ namespace Larva.Hir.Services
 
         /// <summary>Every name of the document with what it is, in order, none overlapping.</summary>
         IReadOnlyList<SemanticToken> Tokens { get; }
+
+        /// <summary>The word of the source at <paramref name="offset"/> (a keyword's hover), when the language knows it.</summary>
+        string? WordAt(int offset) => null;
     }
 
     public sealed record HoverInfo(string Signature, string? Doc, SourceSpot? Definition);
@@ -395,17 +410,38 @@ namespace Larva.Hir.Services
         public HoverInfo? Hover(IDocumentAnalysis document, int offset)
         {
             if (document.SymbolAt(offset) is not { } symbol)
-                return null;
+            {
+                // Not a name: a keyword says what it does, with a link to where the documentation says more.
+                return document.WordAt(offset) is { } word && View.Keyword(word) is { } said ? new HoverInfo(word, said, null) : null;
+            }
             var catalog = document.Catalog;
             return symbol.Kind switch
             {
-                SymbolKind.Local or SymbolKind.Parameter => new HoverInfo(View.Local(symbol.Name, symbol.Type ?? HirType.Void, catalog, symbol.Kind == SymbolKind.Parameter), null, symbol.Declared),
-                SymbolKind.TypeParameter => new HoverInfo(symbol.Name, null, symbol.Declared),
+                SymbolKind.Local or SymbolKind.Parameter =>
+                    new HoverInfo(View.Hovered(symbol.Kind == SymbolKind.Parameter ? "parameter" : "local", View.Local(symbol.Name, symbol.Type ?? HirType.Void, catalog, symbol.Kind == SymbolKind.Parameter)), null, symbol.Declared),
+                SymbolKind.TypeParameter => new HoverInfo(View.Hovered("type parameter", symbol.Name), null, symbol.Declared),
                 SymbolKind.Type when symbol.CatalogType is { } type => new HoverInfo(View.Header(type), type.Doc, type.Location),
-                SymbolKind.Member when symbol.Member is { } member => new HoverInfo(View.Signature(member, symbol.View), member.Doc, member.Location),
+                SymbolKind.Member when symbol.Member is { } member => new HoverInfo(
+                    // A member of an extension block as it is called (no `static`, no receiver among its parameters).
+                    member.Type.IsExtension ? View.ExtensionSignature(member) : View.Signature(member, symbol.View),
+                    Joined(Owner(member.Type), member.Doc), member.Location),
                 SymbolKind.Namespace => new HoverInfo($"namespace {symbol.Name}", null, null),
                 _ => null,
             };
+
+            static string? Joined(string? first, string? second) => first is null ? second : second is null ? first : first + "\n\n" + second;
+        }
+
+        /// <summary>The type a member belongs to, in words: "In class `Shop`." (a namespace's function: its namespace).</summary>
+        private string? Owner(CatalogType owner)
+        {
+            if (owner.IsModule)
+                return owner.Namespace.Length == 0 ? null : $"In namespace `{owner.Namespace}`.";
+            if (owner.IsExtension)
+                return owner.Extended is { } extended ? $"Extends `{View.Type(extended, owner.Catalog, GenericNames.None)}`." : null;
+            string name = owner.Name;
+            int tick = name.IndexOf('`');
+            return $"In {View.KindWord(owner)} `{(tick < 0 ? name : name[..tick])}`.";
         }
 
         /// <summary>Where the symbol at <paramref name="offset"/> is declared (null: nowhere a source file says).</summary>

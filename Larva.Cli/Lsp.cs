@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 /// Larva. larva keeps the protocol, the documents, the `.queen` projects (and binding profiles, whose features it answers
 /// itself) and the decompiled files; each source file's features come from its language's pack (<c>lsp.*</c> requests):
 /// errors as you type, completion, hover, go to definition (into decompiled library types when their source is not at
-/// hand), references and rename (in the documents open), formatting, highlights, folding, inlay hints, semantic tokens (whole or as a delta), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
+/// hand), references and rename (in the documents open), formatting, quick fixes, highlights, folding, inlay hints, semantic tokens (whole or as a delta), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
 /// (no reflection: the published <c>larva</c> is native code).
 /// </summary>
 internal sealed class LspServer
@@ -372,6 +372,9 @@ internal sealed class LspServer
             case "textDocument/definition":
                 Reply(id!, Definition(At(parameters!, "lsp.definition")));
                 return true;
+            case "textDocument/codeAction":
+                Reply(id!, CodeActions(parameters!));
+                return true;
             case "textDocument/formatting":
                 Reply(id!, Formatting(parameters!["textDocument"]!["uri"]!.GetValue<string>()));
                 return true;
@@ -508,6 +511,7 @@ internal sealed class LspServer
                 ["definitionProvider"] = true,
                 ["referencesProvider"] = true,
                 ["documentFormattingProvider"] = true,
+                ["codeActionProvider"] = new JsonObject { ["codeActionKinds"] = new JsonArray("quickfix") },
                 ["documentHighlightProvider"] = true,
                 ["foldingRangeProvider"] = true,
                 ["inlayHintProvider"] = true,
@@ -1519,6 +1523,41 @@ internal sealed class LspServer
             result.Add(new JsonObject { ["uri"] = uri, ["range"] = Range(line, character, line, character + length) });
         }
         return result;
+    }
+
+    /// <summary>
+    /// <c>textDocument/codeAction</c>: the quick fixes of the diagnostics the editor sends back (their <c>data.fixes</c>,
+    /// which the language put there when it analyzed the document): each an edit of this document.
+    /// </summary>
+    private static JsonArray CodeActions(JsonObject parameters)
+    {
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        var actions = new JsonArray();
+        foreach (var diagnostic in parameters["context"]?["diagnostics"] as JsonArray ?? [])
+        {
+            if (diagnostic?["data"]?["fixes"] is not JsonArray fixes)
+                continue;
+            foreach (var fix in fixes)
+            {
+                if (fix?["title"]?.GetValue<string>() is not { } title || fix["range"] is not JsonObject range)
+                    continue;
+                actions.Add(new JsonObject
+                {
+                    ["title"] = title,
+                    ["kind"] = "quickfix",
+                    ["diagnostics"] = new JsonArray(diagnostic.DeepClone()),
+                    ["isPreferred"] = fixes.Count == 1,
+                    ["edit"] = new JsonObject
+                    {
+                        ["changes"] = new JsonObject
+                        {
+                            [uri] = new JsonArray(new JsonObject { ["range"] = range.DeepClone(), ["newText"] = fix["newText"]?.GetValue<string>() ?? "" }),
+                        },
+                    },
+                });
+            }
+        }
+        return actions;
     }
 
     /// <summary><c>textDocument/documentHighlight</c>: the places of the name under the cursor in this document.</summary>
