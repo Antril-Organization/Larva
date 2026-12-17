@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 /// Larva. larva keeps the protocol, the documents, the `.queen` projects (and binding profiles, whose features it answers
 /// itself) and the decompiled files; each source file's features come from its language's pack (<c>lsp.*</c> requests):
 /// errors as you type, completion, hover, go to definition (into decompiled library types when their source is not at
-/// hand), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
+/// hand), references and rename (in the documents open), formatting, highlights, folding, inlay hints, semantic tokens (whole or as a delta), signature help, the outline, semantic tokens and workspace symbols. Messages are read and written as JSON nodes
 /// (no reflection: the published <c>larva</c> is native code).
 /// </summary>
 internal sealed class LspServer
@@ -19,6 +19,10 @@ internal sealed class LspServer
     /// <summary>The semantic token legend (every language's, one after the other) and where each language's starts.</summary>
     private readonly List<string> tokenTypes = [];
     private readonly Dictionary<LanguagePack, int> tokenOffset = [];
+
+    /// <summary>The semantic tokens last sent for each document, under their result id, for the next delta.</summary>
+    private readonly Dictionary<string, (string Id, int[] Data)> sentTokens = new(StringComparer.Ordinal);
+    private int nextTokensId;
     private string? coreFolder;
     private bool shutdown;
 
@@ -92,6 +96,12 @@ internal sealed class LspServer
             {
                 if (Handle(message) is false)
                     return shutdown ? 0 : 1;
+            }
+            catch (LspError e)
+            {
+                // A request the editor may not make here (a library's name to rename): said to the person, not a failure.
+                if (message["id"] is { } id)
+                    Send(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["error"] = new JsonObject { ["code"] = -32803, ["message"] = e.Message } });
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
@@ -332,6 +342,7 @@ internal sealed class LspServer
                 string uri = parameters!["textDocument"]!["uri"]!.GetValue<string>();
                 documents.Remove(uri);
                 due.Remove(uri);
+                sentTokens.Remove(uri);
                 if (analyzed.Remove(uri, out var pack))
                     Ask(pack, "lsp.close", new JsonObject { ["uri"] = uri });
                 Notify("textDocument/publishDiagnostics", new JsonObject { ["uri"] = uri, ["diagnostics"] = new JsonArray() });
@@ -361,6 +372,18 @@ internal sealed class LspServer
             case "textDocument/definition":
                 Reply(id!, Definition(At(parameters!, "lsp.definition")));
                 return true;
+            case "textDocument/formatting":
+                Reply(id!, Formatting(parameters!["textDocument"]!["uri"]!.GetValue<string>()));
+                return true;
+            case "textDocument/references":
+                Reply(id!, References(At(parameters!, "lsp.references"), parameters!["context"]?["includeDeclaration"]?.GetValue<bool>() ?? true, parameters!));
+                return true;
+            case "textDocument/prepareRename":
+                Reply(id!, PrepareRename(At(parameters!, "lsp.references"), parameters!));
+                return true;
+            case "textDocument/rename":
+                Reply(id!, Rename(At(parameters!, "lsp.references"), parameters!["newName"]?.GetValue<string>() ?? ""));
+                return true;
             case "textDocument/signatureHelp":
                 Reply(id!, At(parameters!, "lsp.signatures"));
                 return true;
@@ -371,7 +394,19 @@ internal sealed class LspServer
                 Reply(id!, DecompiledTokens(parameters!) ?? new JsonObject { ["data"] = new JsonArray() });
                 return true;
             case "textDocument/semanticTokens/full":
-                Reply(id!, Tokens(parameters!) ?? new JsonObject { ["data"] = new JsonArray() });
+                Reply(id!, Remembered(parameters!, Tokens(parameters!) as JsonObject ?? new JsonObject { ["data"] = new JsonArray() }));
+                return true;
+            case "textDocument/semanticTokens/full/delta" when !IsDecompiled(parameters!):
+                Reply(id!, TokensDelta(parameters!));
+                return true;
+            case "textDocument/documentHighlight":
+                Reply(id!, Highlights(At(parameters!, "lsp.references"), parameters!["textDocument"]!["uri"]!.GetValue<string>()));
+                return true;
+            case "textDocument/foldingRange":
+                Reply(id!, Of(parameters!, "lsp.folding") as JsonArray ?? new JsonArray());
+                return true;
+            case "textDocument/inlayHint":
+                Reply(id!, InlayHints(Of(parameters!, "lsp.hints") as JsonArray, parameters!["range"]));
                 return true;
             case "workspace/symbol":
                 Reply(id!, WorkspaceSymbols(parameters?["query"]?.GetValue<string>() ?? ""));
@@ -471,6 +506,12 @@ internal sealed class LspServer
                 ["completionProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray(".", ":", "/", "[", "@") },
                 ["hoverProvider"] = true,
                 ["definitionProvider"] = true,
+                ["referencesProvider"] = true,
+                ["documentFormattingProvider"] = true,
+                ["documentHighlightProvider"] = true,
+                ["foldingRangeProvider"] = true,
+                ["inlayHintProvider"] = true,
+                ["renameProvider"] = new JsonObject { ["prepareProvider"] = true },
                 ["signatureHelpProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray("(", ",") },
                 ["documentSymbolProvider"] = true,
                 ["workspaceSymbolProvider"] = true,
@@ -481,7 +522,7 @@ internal sealed class LspServer
                         ["tokenTypes"] = new JsonArray([.. tokenTypes.Select(t => (JsonNode)t)]),
                         ["tokenModifiers"] = new JsonArray("declaration", "static", "readonly", "defaultLibrary"),
                     },
-                    ["full"] = true,
+                    ["full"] = new JsonObject { ["delta"] = true },
                 },
             },
             ["serverInfo"] = new JsonObject { ["name"] = "larva", ["version"] = LarvaVersion.Current },
@@ -1440,6 +1481,159 @@ internal sealed class LspServer
         return file;
     }
 
+    /// <summary>
+    /// <c>textDocument/formatting</c>: the document in its language's one style (its pack's <c>format</c>), as one edit of
+    /// the whole text; none when it is already so, or its language does not format.
+    /// </summary>
+    private JsonNode Formatting(string uri)
+    {
+        var edits = new JsonArray();
+        if (!documents.TryGetValue(uri, out var text) || PackOf(uri) is not { } pack
+            || Ask(pack, "format", new JsonObject { ["text"] = text })?["text"]?.GetValue<string>() is not { } formatted || formatted == text)
+            return edits;
+        int lines = text.Count(c => c == '\n');
+        int last = text.Length - (text.LastIndexOf('\n') + 1);
+        edits.Add(new JsonObject { ["range"] = Range(0, 0, lines, last), ["newText"] = formatted });
+        return edits;
+    }
+
+    /// <summary>The places a language found for a name, as the editor's locations (each place's whole name).</summary>
+    private static IEnumerable<(string Uri, int Line, int Character, int Length)> Places(JsonNode? found) =>
+        found?["places"] is JsonArray places
+            ? places.Select(p => (p!["uri"]!.GetValue<string>(), p["line"]!.GetValue<int>(), p["character"]!.GetValue<int>(), p["length"]!.GetValue<int>()))
+            : [];
+
+    /// <summary>
+    /// <c>textDocument/references</c>: every place the name means the symbol, in the documents open with it. Without the
+    /// declaration when the editor asks so (the place the symbol's definition is).
+    /// </summary>
+    private JsonNode References(JsonNode? found, bool declaration, JsonObject parameters)
+    {
+        var result = new JsonArray();
+        JsonNode? definition = declaration ? null : Definition(At(parameters, "lsp.definition"));
+        foreach (var (uri, line, character, length) in Places(found))
+        {
+            if (definition?["uri"]?.GetValue<string>() is { } declaredIn && string.Equals(Path.GetFullPath(PathOf(declaredIn)), Path.GetFullPath(PathOf(uri)), StringComparison.OrdinalIgnoreCase)
+                && definition["range"]?["start"]?["line"]?.GetValue<int>() == line && definition["range"]?["start"]?["character"]?.GetValue<int>() == character)
+                continue;
+            result.Add(new JsonObject { ["uri"] = uri, ["range"] = Range(line, character, line, character + length) });
+        }
+        return result;
+    }
+
+    /// <summary><c>textDocument/documentHighlight</c>: the places of the name under the cursor in this document.</summary>
+    private static JsonArray Highlights(JsonNode? found, string uri)
+    {
+        var result = new JsonArray();
+        foreach (var (at, line, character, length) in Places(found))
+            if (at == uri)
+                result.Add(new JsonObject { ["range"] = Range(line, character, line, character + length), ["kind"] = 1 });
+        return result;
+    }
+
+    /// <summary><c>textDocument/inlayHint</c>: the language's hints in the range the editor shows.</summary>
+    private static JsonArray InlayHints(JsonArray? hints, JsonNode? range)
+    {
+        var result = new JsonArray();
+        int from = range?["start"]?["line"]?.GetValue<int>() ?? 0, to = range?["end"]?["line"]?.GetValue<int>() ?? int.MaxValue;
+        foreach (var hint in hints ?? [])
+        {
+            if (hint is not JsonObject h || h["line"]?.GetValue<int>() is not int line || line < from || line > to)
+                continue;
+            var entry = new JsonObject
+            {
+                ["position"] = new JsonObject { ["line"] = line, ["character"] = h["character"]?.GetValue<int>() ?? 0 },
+                ["label"] = h["label"]?.DeepClone(),
+            };
+            foreach (string key in new[] { "kind", "paddingLeft", "paddingRight", "tooltip" })
+                if (h[key] is { } value)
+                    entry[key] = value.DeepClone();
+            result.Add(entry);
+        }
+        return result;
+    }
+
+    /// <summary>Semantic tokens with a result id, kept to answer the next delta from.</summary>
+    private JsonObject Remembered(JsonObject parameters, JsonObject tokens)
+    {
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        int[] data = [.. (tokens["data"] as JsonArray ?? []).Select(n => n!.GetValue<int>())];
+        string resultId = (++nextTokensId).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        sentTokens[uri] = (resultId, data);
+        tokens["resultId"] = resultId;
+        return tokens;
+    }
+
+    /// <summary>
+    /// <c>textDocument/semanticTokens/full/delta</c>: what changed since the tokens the editor has, as one edit (what is
+    /// the same at both ends is kept); all the tokens when it has others than the last ones sent.
+    /// </summary>
+    private JsonObject TokensDelta(JsonObject parameters)
+    {
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        var known = sentTokens.GetValueOrDefault(uri);
+        var tokens = Remembered(parameters, Tokens(parameters) as JsonObject ?? new JsonObject { ["data"] = new JsonArray() });
+        if (known.Data is null || parameters["previousResultId"]?.GetValue<string>() != known.Id)
+            return tokens;
+        int[] old = known.Data, now = sentTokens[uri].Data;
+        int start = 0;
+        while (start < old.Length && start < now.Length && old[start] == now[start])
+            start++;
+        int end = 0;
+        while (end < old.Length - start && end < now.Length - start && old[^(end + 1)] == now[^(end + 1)])
+            end++;
+        var edits = new JsonArray();
+        if (start < old.Length - end || start < now.Length - end)
+        {
+            edits.Add(new JsonObject
+            {
+                ["start"] = start,
+                ["deleteCount"] = old.Length - end - start,
+                ["data"] = new JsonArray([.. now[start..(now.Length - end)].Select(n => (JsonNode)n)]),
+            });
+        }
+        return new JsonObject { ["resultId"] = tokens["resultId"]!.GetValue<string>(), ["edits"] = edits };
+    }
+
+    /// <summary>
+    /// <c>textDocument/prepareRename</c>: the name under the cursor and its range, when it can be renamed (declared in the
+    /// program's own source); else an error the editor shows.
+    /// </summary>
+    private JsonNode? PrepareRename(JsonNode? found, JsonObject parameters)
+    {
+        if (found is null)
+            return null;
+        if (found["renamable"]?.GetValue<bool>() != true)
+            throw new LspError("this name is declared in a library: it cannot be renamed here");
+        string uri = parameters["textDocument"]!["uri"]!.GetValue<string>();
+        int line = parameters["position"]!["line"]!.GetValue<int>(), character = parameters["position"]!["character"]!.GetValue<int>();
+        foreach (var place in Places(found))
+        {
+            if (place.Uri == uri && place.Line == line && place.Character <= character && character <= place.Character + place.Length)
+                return new JsonObject { ["range"] = Range(place.Line, place.Character, place.Line, place.Character + place.Length), ["placeholder"] = found["name"]?.GetValue<string>() ?? "" };
+        }
+        return null;
+    }
+
+    /// <summary><c>textDocument/rename</c>: every place of the name, in the documents open with it, written as the new name.</summary>
+    private JsonNode? Rename(JsonNode? found, string newName)
+    {
+        if (found is null)
+            return null;
+        if (found["renamable"]?.GetValue<bool>() != true)
+            throw new LspError("this name is declared in a library: it cannot be renamed here");
+        if (newName.Length == 0 || !(char.IsLetter(newName[0]) || newName[0] == '_') || !newName.All(c => char.IsLetterOrDigit(c) || c == '_'))
+            throw new LspError($"`{newName}` is not a name: letters, digits and `_`, not starting with a digit");
+        var changes = new JsonObject();
+        foreach (var (uri, line, character, length) in Places(found))
+        {
+            if (changes[uri] is not JsonArray edits)
+                changes[uri] = edits = [];
+            edits.Add(new JsonObject { ["range"] = Range(line, character, line, character + length), ["newText"] = newName });
+        }
+        return new JsonObject { ["changes"] = changes };
+    }
+
     private static JsonObject Location(string uri, int line, int character) =>
         new() { ["uri"] = uri, ["range"] = Range(line, character, line, character) };
 
@@ -1474,3 +1668,6 @@ internal sealed class LspServer
         return result;
     }
 }
+
+/// <summary>A request refused with a reason for the person (the editor shows its message): <c>RequestFailed</c>.</summary>
+internal sealed class LspError(string message) : Exception(message);

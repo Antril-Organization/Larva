@@ -103,6 +103,116 @@ public sealed class LspTests
     }
 
     /// <summary>
+    /// References and rename over two open files of a project: every place a function is named (its declaration with the
+    /// editor's `includeDeclaration`, without it when not), renamed in both files at once; a library's name is not
+    /// renamed, and a new name that is not a name is refused. Then formatting, in the editor and with `larva fmt`.
+    /// </summary>
+    [Fact]
+    public void References_and_rename_cover_the_open_files()
+    {
+        var world = new LanguageWorld("lsp-references");
+        world.Approve("0.8.0");
+        world.Larva.Ok("languages", "install", "antril", "--provider", world.Registry);
+        string app = Path.Combine(world.Root, "app");
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "project.queen"), "queen 1.0;\nchunk PROJ:\n   name: App\nchunk BUILD:\n   output: out/App.exe\n");
+        string tools = Path.Combine(app, "Tools.ant"), main = Path.Combine(app, "Program.ant");
+        const string toolsText = "into namespace App\n{\n    Twice(i32 n) : i32 => n * 2;\n    Mix(i32 a, i32 b) : i32 => a + b;\n}\n";
+        const string mainText = "import System;\n\ninto namespace App\n{\n    Main()\n    {\n        Console.WriteLine(Twice(Twice(1)));\n        Console.WriteLine(Mix(2, 3));\n    }\n}\n";
+        File.WriteAllText(tools, toolsText);
+        File.WriteAllText(main, mainText);
+
+        using var server = new Server(world.Larva);
+        var capabilities = server.Request("initialize", new JsonObject { ["processId"] = null, ["rootUri"] = Uri(app), ["capabilities"] = new JsonObject() })?["capabilities"];
+        Assert.True(capabilities?["referencesProvider"]?.GetValue<bool>() == true && capabilities["renameProvider"]?["prepareProvider"]?.GetValue<bool>() == true
+            && capabilities["documentHighlightProvider"]?.GetValue<bool>() == true && capabilities["foldingRangeProvider"]?.GetValue<bool>() == true
+            && capabilities["inlayHintProvider"]?.GetValue<bool>() == true && capabilities["semanticTokensProvider"]?["full"]?["delta"]?.GetValue<bool>() == true, capabilities?.ToJsonString());
+        server.Notify("initialized", new JsonObject());
+        foreach (var (file, text) in new[] { (tools, toolsText), (main, mainText) })
+        {
+            server.Notify("textDocument/didOpen", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = Uri(file), ["languageId"] = "antril", ["version"] = 0, ["text"] = text },
+            });
+            Assert.NotNull(server.Diagnostics(Uri(file)));
+        }
+        JsonObject At(int line, int character, JsonObject? more = null)
+        {
+            var request = new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = Uri(main) },
+                ["position"] = new JsonObject { ["line"] = line, ["character"] = character },
+            };
+            foreach (var (key, value) in more ?? [])
+                request[key] = value?.DeepClone();
+            return request;
+        }
+        string Where(JsonNode? locations) => string.Join(" ", (locations as JsonArray ?? []).Select(l =>
+            $"{System.Uri.UnescapeDataString(l!["uri"]!.GetValue<string>()).Split('/', '\\')[^1]}:{l["range"]!["start"]!["line"]}:{l["range"]!["start"]!["character"]}-{l["range"]!["end"]!["character"]}"));
+
+        var all = server.Request("textDocument/references", At(6, 26, new JsonObject { ["context"] = new JsonObject { ["includeDeclaration"] = true } }));
+        Assert.True(Where(all) == "Program.ant:6:26-31 Program.ant:6:32-37 Tools.ant:2:4-9", Where(all) + "\n" + server.Log);
+        var uses = server.Request("textDocument/references", At(6, 26, new JsonObject { ["context"] = new JsonObject { ["includeDeclaration"] = false } }));
+        Assert.Equal("Program.ant:6:26-31 Program.ant:6:32-37", Where(uses));
+
+        var prepared = server.Request("textDocument/prepareRename", At(6, 28));
+        Assert.True(prepared?["placeholder"]?.GetValue<string>() == "Twice" && prepared["range"]!["start"]!["character"]!.GetValue<int>() == 26, prepared?.ToJsonString());
+        var renamed = server.Request("textDocument/rename", At(6, 28, new JsonObject { ["newName"] = "Double" }))?["changes"] as JsonObject;
+        Assert.True(renamed is not null && renamed.Count == 2 && (renamed[Uri(main)] as JsonArray)!.Count == 2 && (renamed[Uri(tools)] as JsonArray)!.Count == 1
+            && renamed.SelectMany(c => (c.Value as JsonArray)!).All(e => e!["newText"]!.GetValue<string>() == "Double"), renamed?.ToJsonString());
+
+        // A library's member is not renamed, and a new name must be a name: both are refused (with no result).
+        Assert.Null(server.Request("textDocument/prepareRename", At(6, 18)));
+        Assert.Null(server.Request("textDocument/rename", At(6, 28, new JsonObject { ["newName"] = "2x" })));
+
+        // Highlights: the name's places in this document only.
+        var highlights = server.Request("textDocument/documentHighlight", At(6, 28)) as JsonArray;
+        Assert.True(highlights is { Count: 2 } && highlights.All(h => h!["range"]!["start"]!["line"]!.GetValue<int>() == 6), highlights?.ToJsonString());
+        // Folding: each block, to the line before its `}`.
+        var folds = server.Request("textDocument/foldingRange", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = Uri(main) } }) as JsonArray;
+        Assert.Equal("5-7 3-8", string.Join(" ", (folds ?? []).Select(f => $"{f!["startLine"]}-{f["endLine"]}")));
+        // Inlay hints: the parameters' names before literal arguments (not for a function of one parameter), in the range asked.
+        JsonObject Lines(int from, int to) => new()
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(main) },
+            ["range"] = new JsonObject { ["start"] = new JsonObject { ["line"] = from, ["character"] = 0 }, ["end"] = new JsonObject { ["line"] = to, ["character"] = 0 } },
+        };
+        var hints = server.Request("textDocument/inlayHint", Lines(0, 10)) as JsonArray;
+        Assert.Equal("7:30a: 7:33b:", string.Join(" ", (hints ?? []).Select(h => $"{h!["position"]!["line"]}:{h["position"]!["character"]}{h["label"]}")));
+        Assert.Empty((server.Request("textDocument/inlayHint", Lines(0, 6)) as JsonArray)!);
+        // Semantic tokens with a result id, then as a delta: nothing when nothing changed, an edit when the text did.
+        var full = server.Request("textDocument/semanticTokens/full", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = Uri(main) } });
+        string? resultId = full?["resultId"]?.GetValue<string>();
+        JsonObject Delta(string? previous) => new() { ["textDocument"] = new JsonObject { ["uri"] = Uri(main) }, ["previousResultId"] = previous };
+        var same = server.Request("textDocument/semanticTokens/full/delta", Delta(resultId));
+        Assert.True(resultId is not null && same?["edits"] is JsonArray { Count: 0 } && same["resultId"]?.GetValue<string>() != resultId, same?.ToJsonString());
+        server.Notify("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(main), ["version"] = 1 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = mainText.Replace("Mix(2, 3)", "Mix(2, Twice(3))") }),
+        });
+        Assert.NotNull(server.Diagnostics(Uri(main)));
+        var changed = server.Request("textDocument/semanticTokens/full/delta", Delta(same!["resultId"]!.GetValue<string>()));
+        Assert.True(changed?["edits"] is JsonArray { Count: 1 } edits1 && edits1[0]!["data"] is JsonArray { Count: > 0 }, changed?.ToJsonString());
+        var unknown = server.Request("textDocument/semanticTokens/full/delta", Delta("old"));
+        Assert.True(unknown?["data"] is JsonArray { Count: > 0 }, "an unknown result id gets all the tokens: " + unknown?.ToJsonString());
+
+        // Formatting: the document in Antril's one style (tabs), as one edit of the whole text.
+        var edits = server.Request("textDocument/formatting", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = Uri(tools) }, ["options"] = new JsonObject { ["tabSize"] = 4, ["insertSpaces"] = true } }) as JsonArray;
+        Assert.True(edits is { Count: 1 } && edits[0]!["newText"]!.GetValue<string>() == toolsText.Replace("    ", "\t") && edits[0]!["range"]!["end"]!["line"]!.GetValue<int>() == 5, edits?.ToJsonString());
+        server.Request("shutdown", null);
+        server.Notify("exit", null);
+
+        // larva fmt: --check names what is not formatted (exit 1); without it the files are written, then nothing is left.
+        var (code, said) = world.Larva.Run("fmt", "--check", app);
+        Assert.True(code == 1 && said.Contains("Tools.ant") && said.Contains("Program.ant") && File.ReadAllText(tools) == toolsText, said);
+        Assert.Contains("2 files written", world.Larva.Ok("fmt", app));
+        Assert.Equal(toolsText.Replace("    ", "\t"), File.ReadAllText(tools));
+        (code, said) = world.Larva.Run("fmt", "--check", app);
+        Assert.True(code == 0 && said.Contains("2 files formatted"), said);
+    }
+
+    /// <summary>
     /// A Weave page in the editor: what is wrong in its code is said where it is in the page; in braces it is completed,
     /// hovered and followed as its language's code (with the class it joins and the components beside it); its markup
     /// has none of that; and the class's own file is not told what is wrong in the page.

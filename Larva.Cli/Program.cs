@@ -33,6 +33,7 @@ const string Usage = """
            larva show   [--lang <language>|hir] [--no-bodies] [--public] [--lib X.dll]... [source file]... <Type>...
            larva search [--lang <language>|hir] [--lib X.dll]... [source file]... <query>
            larva tokens [--lang <language>] <source file|->...    a text's parts as JSON, to color it
+           larva fmt [--check] [<file or folder>...]          source files in their language's one style (--check: only say which are not)
            larva languages                                    the language packs installed, checked
            larva languages search [<text>] | install <id>[@<version>] | update [<id>] | remove <id>   [--provider <url>]   languages from a registry
            larva languages publish <folder> [--key <author.pem>] | status <request-id>   [--provider <url>]   publish a language (larva languages: details)
@@ -89,6 +90,8 @@ if (args.Length >= 1 && args[0] == "lsp")
     return LspServer.Run(args[1..]);
 if (args.Length >= 1 && args[0] == "tokens")
     return TokensCommand.Run(args[1..]);
+if (args.Length >= 1 && args[0] == "fmt")
+    return FmtCommand.Run(args[1..]);
 if (args.Length >= 1 && args[0] is "types" or "show" or "search")
     return TypeCommands.Run(args[0], args[1..]);
 if (args.Length >= 1 && args[0] == "bind")
