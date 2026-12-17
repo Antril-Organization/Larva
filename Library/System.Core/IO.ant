@@ -120,13 +120,13 @@ into namespace System.IO
 		extern("file.delete") DeleteAt(u16[] path) : i64;
 
 		/// An entry of a folder. Its name is taken as it is: on a system where `c:x` names a file, it is in the folder all the same.
-		static Under(str folder, str name) : str => folder.Length == 0 || Separates(folder[folder.Length - 1]) ? folder + name : folder + "/" + name;
+		Under(str folder, str name) : str => folder.Length == 0 || Separates(folder[folder.Length - 1]) ? folder + name : folder + "/" + name;
 
 		/// Whether the system takes it as the end of a folder's name (`\` is a letter like any other outside Windows).
-		static Separates(u8 c) : bool => c == '/' || c == '\\' && OperatingSystem.IsWindows();
+		Separates(u8 c) : bool => c == '/' || c == '\\' && OperatingSystem.IsWindows();
 
 		/// The folder without what separates it from its entries: `link/` is what the link leads to, `link` the link.
-		static Itself(str path) : str
+		Itself(str path) : str
 		{
 			i32 end = path.Length;
 			loop (end > 1 && Separates(path[end - 1]) && !(path[end - 2] == ':' && OperatingSystem.IsWindows()))
@@ -240,10 +240,10 @@ into namespace System.IO
 	/// Paths as text: '/' and '\' both separate folders.
 	public static class Path
 	{
-		internal static IsSeparator(u8 c) : bool => c == '/' || c == '\\';
+		internal IsSeparator(u8 c) : bool => c == '/' || c == '\\';
 
 		/// Where the file name starts.
-		static NameStart(str path) : i32
+		NameStart(str path) : i32
 		{
 			i32 i = path.Length - 1;
 			loop (i >= 0 && !IsSeparator(path[i]) && path[i] != ':')
@@ -252,7 +252,7 @@ into namespace System.IO
 		}
 
 		public:
-			static u8 DirectorySeparatorChar { get => '/'; }
+			u8 DirectorySeparatorChar { get => '/'; }
 
 			Combine(str first, str second) : str
 			{

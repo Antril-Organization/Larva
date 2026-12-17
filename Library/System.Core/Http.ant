@@ -514,7 +514,7 @@ into namespace System.Net
 	/// An HTTP client: http and https, one connection per request.
 	public static class HttpClient
 	{
-		static Address(str url) : Uri
+		Address(str url) : Uri
 		{
 			Uri? uri = Uri.TryParse(url);
 			if (uri is Uri known && (known.Scheme == "http" || known.Scheme == "https"))
@@ -523,11 +523,11 @@ into namespace System.Net
 		}
 
 		/// Whether a header says nothing of who asks.
-		static Plain(str lower) : bool => lower == "accept" || lower == "accept-language" || lower == "accept-encoding" || lower == "user-agent"
+		Plain(str lower) : bool => lower == "accept" || lower == "accept-language" || lower == "accept-encoding" || lower == "user-agent"
 			|| lower == "content-type" || lower == "content-language" || lower == "cache-control" || lower == "range" || lower == "connection";
 
 		/// Sends the request to `uri` and reads the head of what it answers.
-		static Exchange(HttpRequest request, Uri uri, str method, u8[]? body, bool sameOrigin) : HttpExchange
+		Exchange(HttpRequest request, Uri uri, str method, u8[]? body, bool sameOrigin) : HttpExchange
 		{
 			if (!HttpHeaders.IsName(method))
 				throw new ArgumentException("HttpClient: not a method: " + method);
@@ -613,11 +613,11 @@ into namespace System.Net
 
 		public:
 			/// Sends a request and gives the response with its body still to read; no redirect is followed. Close it.
-			static Open(HttpRequest request) : HttpExchange => Exchange(request, Address(request.Url), request.Method, request.Body, true);
+			Open(HttpRequest request) : HttpExchange => Exchange(request, Address(request.Url), request.Method, request.Body, true);
 
 			/// Sends a request, follows its redirects (a POST's as a GET, except 307 and 308; never from https to http) and
 			/// reads the whole response.
-			static Send(HttpRequest request) : HttpResponse
+			Send(HttpRequest request) : HttpResponse
 			{
 				Uri uri = Address(request.Url);
 				str origin = uri.Origin;
@@ -657,9 +657,9 @@ into namespace System.Net
 			}
 
 			/// GET of an address. One that is not http or https, or without a host, is an ArgumentException.
-			static Get(str url) : HttpResponse => Send(new HttpRequest("GET", url));
+			Get(str url) : HttpResponse => Send(new HttpRequest("GET", url));
 
 			/// POST of a JSON body.
-			static PostJson(str url, str json) : HttpResponse => Send(new HttpRequest("POST", url).Json(json));
+			PostJson(str url, str json) : HttpResponse => Send(new HttpRequest("POST", url).Json(json));
 	}
 }

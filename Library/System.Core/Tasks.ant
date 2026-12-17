@@ -300,18 +300,18 @@ into namespace System.Threading.Tasks
 	/// ready it sleeps until the next timer.
 	public static class Scheduler
 	{
-		static List<Task> ready = new List<Task>();
-		static i32 first;
-		static List<Task> timers = new List<Task>();
-		static List<i64> due = new List<i64>();
+		List<Task> ready = new List<Task>();
+		i32 first;
+		List<Task> timers = new List<Task>();
+		List<i64> due = new List<i64>();
 		/// Once Task.Run was used: tasks made ready on other threads (under Sync), and how many Task.Run bodies are running.
-		static bool threaded;
-		static Mutex sync = new Mutex();
-		static Condition changed = new Condition();
-		static List<Task> inbox = new List<Task>();
-		static i32 running;
+		bool threaded;
+		Mutex sync = new Mutex();
+		Condition changed = new Condition();
+		List<Task> inbox = new List<Task>();
+		i32 running;
 		/// Threads asleep on Changed (under Sync): a change wakes them only if there are some.
-		static i32 sleepers;
+		i32 sleepers;
 
 		/// Sleeps on Changed (holding Sync).
 		Sleep()
@@ -333,12 +333,12 @@ into namespace System.Threading.Tasks
 		}
 
 		public:
-			static bool Threaded { get => threaded; }
-			static Mutex Sync { get => sync; }
-			static Condition Changed { get => changed; }
+			bool Threaded { get => threaded; }
+			Mutex Sync { get => sync; }
+			Condition Changed { get => changed; }
 
 			/// Whether a thread sleeps on Changed (read holding Sync).
-			static bool Sleeping { get => sleepers > 0; }
+			bool Sleeping { get => sleepers > 0; }
 
 			/// Whether the caller is the scheduler's thread (the program's first).
 			OnItsThread() : bool => Thread.CurrentId == 1;

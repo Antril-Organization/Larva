@@ -409,41 +409,41 @@ into namespace System.Web
 	public static class Document
 	{
 		public:
-			static JsValue Js { get => JsValue.Named("document"); }
+			JsValue Js { get => JsValue.Named("document"); }
 
-			static str Title
+			str Title
 			{
 				get => Js.Get("title").ToString();
 				set { Js.Set("title", value); }
 			}
 
-			static Element Body { get => new Element(Js.Get("body")); }
+			Element Body { get => new Element(Js.Get("body")); }
 
-			static ById(str id) : Element? => Element.Of(Js.Call("getElementById", JsValue.From(id)));
+			ById(str id) : Element? => Element.Of(Js.Call("getElementById", JsValue.From(id)));
 
 			/// The first element that matches a CSS selector.
-			static Find(str selector) : Element? => Element.Of(Js.Call("querySelector", JsValue.From(selector)));
+			Find(str selector) : Element? => Element.Of(Js.Call("querySelector", JsValue.From(selector)));
 
 			/// A new element (`div`, `li`...), not yet in the page.
-			static Create(str tag) : Element => new Element(Js.Call("createElement", JsValue.From(tag)));
+			Create(str tag) : Element => new Element(Js.Call("createElement", JsValue.From(tag)));
 	}
 
 	/// The browser's window.
 	public static class Window
 	{
 		public:
-			static JsValue Js { get => JsValue.Global; }
+			JsValue Js { get => JsValue.Global; }
 
-			static Alert(str message) { Js.Call("alert", JsValue.From(message)); }
+			Alert(str message) { Js.Call("alert", JsValue.From(message)); }
 
 			/// Runs `action` once, after `milliseconds`.
-			static Timeout(i32 milliseconds, func action)
+			Timeout(i32 milliseconds, func action)
 			{
 				Js.Call("setTimeout", JsValue.Action(args => action()), JsValue.From(milliseconds));
 			}
 
 			/// Runs `action` every `milliseconds`.
-			static Interval(i32 milliseconds, func action)
+			Interval(i32 milliseconds, func action)
 			{
 				Js.Call("setInterval", JsValue.Action(args => action()), JsValue.From(milliseconds));
 			}

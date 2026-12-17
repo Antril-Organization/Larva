@@ -141,11 +141,11 @@ into namespace System.Bindings
 				return dot > 0 ? file.Substring(0, dot) : file;
 			}
 
-		static IsUpper(u8 c) : bool => c >= 'A' && c <= 'Z';
-		static IsLower(u8 c) : bool => c >= 'a' && c <= 'z';
-		static IsDigit(u8 c) : bool => c >= '0' && c <= '9';
+		IsUpper(u8 c) : bool => c >= 'A' && c <= 'Z';
+		IsLower(u8 c) : bool => c >= 'a' && c <= 'z';
+		IsDigit(u8 c) : bool => c >= '0' && c <= '9';
 
-		static HasLower(str text) : bool
+		HasLower(str text) : bool
 		{
 			loop (i32 i = 0..text.Length)
 			{
@@ -156,7 +156,7 @@ into namespace System.Bindings
 		}
 
 		/// The word with its first letter in upper (or lower) case.
-		static First(str word, bool upper) : str
+		First(str word, bool upper) : str
 		{
 			if (word.Length == 0)
 				return word;
@@ -164,7 +164,7 @@ into namespace System.Bindings
 			return (upper ? head.ToUpper() : head.ToLower()) + word.Substring(1);
 		}
 
-		static MatchesFrom(str name, i32 at, str pattern, i32 from) : bool
+		MatchesFrom(str name, i32 at, str pattern, i32 from) : bool
 		{
 			loop (from < pattern.Length)
 			{

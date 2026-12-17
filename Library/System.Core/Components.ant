@@ -800,7 +800,7 @@ into namespace System.Web.Components
 	public static class Markup
 	{
 		/// Elements with no content or end tag.
-		static Void(str tag) : bool
+		Void(str tag) : bool
 		{
 			str t = tag.ToLower();
 			return t == "area" || t == "base" || t == "br" || t == "col" || t == "embed" || t == "hr" || t == "img" || t == "input"
@@ -808,13 +808,13 @@ into namespace System.Web.Components
 		}
 
 		/// Elements whose text is not markup.
-		static Raw(str tag) : bool
+		Raw(str tag) : bool
 		{
 			str t = tag.ToLower();
 			return t == "script" || t == "style";
 		}
 
-		static Element(StringBuilder b, MemoryNode node, bool plain)
+		Element(StringBuilder b, MemoryNode node, bool plain)
 		{
 			// `@html`'s element is there for the browser to change what is in it: a page that stays as it is has no use for it,
 			// and its rules (`.prose > h2`) and its tables would find it in the way.
@@ -858,10 +858,10 @@ into namespace System.Web.Components
 		public:
 			/// A node's content: texts escaped (empty ones left out, two together kept apart by `<!--,-->`, which
 			/// hydrating takes out), anchors as empty comments.
-			static Content(StringBuilder b, MemoryNode parent) { Content(b, parent, false); }
+			Content(StringBuilder b, MemoryNode parent) { Content(b, parent, false); }
 
 			/// `plain`: without those marks, for a page no component takes over in the browser.
-			static Content(StringBuilder b, MemoryNode parent, bool plain)
+			Content(StringBuilder b, MemoryNode parent, bool plain)
 			{
 				bool afterText = false;
 				loop (i32 i = 0; i < parent.Kids.Count; i++)
@@ -886,7 +886,7 @@ into namespace System.Web.Components
 			}
 
 			/// Text written in HTML (`quoted`: in an attribute's value).
-			static Escape(str text, bool quoted) : str
+			Escape(str text, bool quoted) : str
 			{
 				StringBuilder b = new StringBuilder();
 				List<str> parts = text.Split('&');
@@ -903,7 +903,7 @@ into namespace System.Web.Components
 			}
 
 			/// A JSON string.
-			static Json(str text) : str
+			Json(str text) : str
 			{
 				StringBuilder b = new StringBuilder();
 				b.Append("\"");
@@ -970,7 +970,7 @@ into namespace System.Web.Components
 	{
 		public:
 			/// Whether a value is text, a bool or a number (its text says all of it).
-			static Plain(any? value) : bool
+			Plain(any? value) : bool
 			{
 				if (value is str s)
 					return true;
@@ -983,7 +983,7 @@ into namespace System.Web.Components
 				return value is null;
 			}
 
-			static Of(any? value) : str
+			Of(any? value) : str
 			{
 				if (value is str s)
 					return s;
@@ -1508,7 +1508,7 @@ into namespace System.Web.Components
 			/// Draws `nodes` into `parent` before `before` (null: at the end), their bindings into `block`; `top`: the
 			/// nodes drawn are the block's top ones. While hydrating, the nodes are the page's, taken in its order: what an
 			/// @if, an @each, a component or a slot draws comes before its anchor.
-			static Draw(List<ViewNode> nodes, DomNode parent, DomNode? before, Scope scope, Block block, bool top)
+			Draw(List<ViewNode> nodes, DomNode parent, DomNode? before, Scope scope, Block block, bool top)
 			{
 				Surface page = parent.Page();
 				bool hydrating = page.Hydrating();
@@ -1775,7 +1775,7 @@ into namespace System.Web.Components
 		bool updating = false;
 		bool again = false;
 
-		static Host(str selector) : Element
+		Host(str selector) : Element
 		{
 			if (Document.Find(selector) is not Element host)
 				throw new ArgumentException("no element " + selector + " in the page");
@@ -1784,7 +1784,7 @@ into namespace System.Web.Components
 
 		public:
 			/// Draws `root` into the element `selector` names (its content replaced: what a server wrote is drawn anew).
-			static Mount(Component root, str selector)
+			Mount(Component root, str selector)
 			{
 				Element host = Host(selector);
 				host.Html = "";
@@ -1795,7 +1795,7 @@ into namespace System.Web.Components
 			/// Takes over the HTML a server wrote of `root` (App.Render) into the element `selector` names: its nodes are
 			/// kept and its events heard. If the page is not what `root` draws, it is drawn anew (as Mount). Whether the
 			/// page was kept.
-			static Hydrate(Component root, str selector) : bool
+			Hydrate(Component root, str selector) : bool
 			{
 				Element host = Host(selector);
 				BrowserNode node = new BrowserNode(host.Js);
@@ -1825,7 +1825,7 @@ into namespace System.Web.Components
 			}
 
 			/// The HTML of `root` drawn once, with no page (on a server, in any build): what Hydrate takes over.
-			static Render(Component root) : str
+			Render(Component root) : str
 			{
 				MemorySurface page = new MemorySurface(false);
 				root.ViewMount(page.Root, null);
@@ -1833,10 +1833,10 @@ into namespace System.Web.Components
 			}
 
 			/// The HTML of `root` as a whole page that stays as the server wrote it: `root` draws the `html` element.
-			static RenderPage(Component root) : str => "<!DOCTYPE html>\n" + RenderPart(root);
+			RenderPage(Component root) : str => "<!DOCTYPE html>\n" + RenderPart(root);
 
 			/// The HTML of `root` as a part of such a page, or of a mail: nothing in it is for Hydrate.
-			static RenderPart(Component root) : str
+			RenderPart(Component root) : str
 			{
 				MemorySurface page = new MemorySurface(false);
 				root.ViewMount(page.Root, null);
@@ -1847,7 +1847,7 @@ into namespace System.Web.Components
 
 			/// The components drawn again after each event (a server keeps a list for each page and uses it while it
 			/// answers that page): the ones there before.
-			static Use(List<Component> now) : List<Component>
+			Use(List<Component> now) : List<Component>
 			{
 				List<Component> before = roots;
 				roots = now;
@@ -1855,7 +1855,7 @@ into namespace System.Web.Components
 			}
 
 			/// Evaluates every component's bindings again and writes what changed.
-			static Refresh()
+			Refresh()
 			{
 				if (updating)
 				{

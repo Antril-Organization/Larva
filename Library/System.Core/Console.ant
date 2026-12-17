@@ -15,9 +15,9 @@ into namespace System
 		extern("read.line") ReadInto() : i64;
 		extern("read.unit") ReadUnit(i64 index) : i64;
 
-		static StreamWriter? output;
-		static StreamWriter? error;
-		static StreamReader? input;
+		StreamWriter? output;
+		StreamWriter? error;
+		StreamReader? input;
 
 		public:
 			/// The standard input as a stream of bytes (do not mix it with ReadLine, which reads it on its own).
@@ -29,7 +29,7 @@ into namespace System
 			OpenStandardError() : Stream => new HandleStream(2, "the standard error", false, true);
 
 			/// The standard output as a TextWriter (it flushes after every write).
-			static TextWriter Out
+			TextWriter Out
 			{
 				get
 				{
@@ -43,7 +43,7 @@ into namespace System
 			}
 
 			/// The standard error as a TextWriter (it flushes after every write).
-			static TextWriter Error
+			TextWriter Error
 			{
 				get
 				{
@@ -57,7 +57,7 @@ into namespace System
 			}
 
 			/// The standard input as a TextReader.
-			static TextReader In
+			TextReader In
 			{
 				get
 				{

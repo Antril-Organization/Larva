@@ -644,8 +644,8 @@ into namespace System
 	{
 		extern("time.offset") OffsetAt(i64 seconds) : i64;
 
-		static i64 quarter = -9223372036854775807 - 1;
-		static i64 cached;
+		i64 quarter = -9223372036854775807 - 1;
+		i64 cached;
 
 		public:
 			/// The offset in ticks at a UTC moment (ticks since 0001).
@@ -774,28 +774,28 @@ into namespace System
 	/// Dates and lengths of time as text, and read back.
 	static class TimeFormat
 	{
-		static str[] dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-		static str[] shortDayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-		static str[] monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-		static str[] shortMonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+		str[] dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+		str[] shortDayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+		str[] monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+		str[] shortMonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 		[NoInline]
-		static BadFormat() { throw new FormatException("Input string was not in a correct format."); }
+		BadFormat() { throw new FormatException("Input string was not in a correct format."); }
 
-		static Put2(u8[] b, i32 at, i64 v)
+		Put2(u8[] b, i32 at, i64 v)
 		{
 			b[at] = (u8)('0' + v / 10);
 			b[at + 1] = (u8)('0' + v % 10);
 		}
 
-		static Put4(u8[] b, i32 at, i64 v)
+		Put4(u8[] b, i32 at, i64 v)
 		{
 			Put2(b, at, v / 100);
 			Put2(b, at + 2, v % 100);
 		}
 
 		/// How many times the unit at `i` repeats from there.
-		static Run(str format, i32 i) : i32
+		Run(str format, i32 i) : i32
 		{
 			u8 c = format[i];
 			i32 j = i + 1;
@@ -805,7 +805,7 @@ into namespace System
 		}
 
 		/// The custom pattern a one-letter standard date format stands for (null: not one).
-		static Standard(u8 letter) : str?
+		Standard(u8 letter) : str?
 		{
 			switch (letter)
 			{
@@ -829,7 +829,7 @@ into namespace System
 		}
 
 		/// The offset from UTC a date's `z` and `K` write: none for Unspecified (K), 0 for UTC, the zone's for local.
-		static ZoneOf(DateTime value) : i64
+		ZoneOf(DateTime value) : i64
 		{
 			DateTimeKind kind = value.Kind;
 			if (kind == DateTimeKind.Utc)
@@ -838,7 +838,7 @@ into namespace System
 		}
 
 		/// `value` by a custom date pattern.
-		static Custom(DateTime value, str format, TimeText text)
+		Custom(DateTime value, str format, TimeText text)
 		{
 			i64 ticks = value.Ticks;
 			u32 parts = Dates.Parts((u64)ticks);

@@ -23,47 +23,47 @@ into namespace System.Data.Sqlite
 			const i32 OpenCreate = 4;
 			const i32 OpenUri = 64;
 
-			[Import("sqlite3.dll")] unsafe static sqlite3_open_v2(str filename, i64* db, i32 flags, str? vfs) : i32;
-			[Import("sqlite3.dll")] static sqlite3_initialize() : i32;
-			[Import("sqlite3.dll")] static sqlite3_close_v2(i64 db) : i32;
-			[Import("sqlite3.dll")] unsafe static sqlite3_errmsg(i64 db) : u8*;
-			[Import("sqlite3.dll")] unsafe static sqlite3_errstr(i32 code) : u8*;
-			[Import("sqlite3.dll")] static sqlite3_extended_errcode(i64 db) : i32;
-			[Import("sqlite3.dll")] static sqlite3_exec(i64 db, str sql, i64 callback, i64 argument, i64 errors) : i32;
-			[Import("sqlite3.dll")] static sqlite3_get_autocommit(i64 db) : i32;
-			[Import("sqlite3.dll")] static sqlite3_next_stmt(i64 db, i64 statement) : i64;
-			[Import("sqlite3.dll")] static sqlite3_stmt_busy(i64 statement) : i32;
-			[Import("sqlite3.dll")] static sqlite3_db_mutex(i64 db) : i64;
-			[Import("sqlite3.dll")] static sqlite3_mutex_enter(i64 mutex);
-			[Import("sqlite3.dll")] static sqlite3_mutex_leave(i64 mutex);
-			[Import("sqlite3.dll")] static sqlite3_changes64(i64 db) : i64;
-			[Import("sqlite3.dll")] static sqlite3_last_insert_rowid(i64 db) : i64;
-			[Import("sqlite3.dll")] static sqlite3_busy_timeout(i64 db, i32 milliseconds) : i32;
-			[Import("sqlite3.dll")] unsafe static sqlite3_prepare_v2(i64 db, str sql, i32 bytes, i64* statement, i64 tail) : i32;
-			[Import("sqlite3.dll")] static sqlite3_finalize(i64 statement) : i32;
-			[Import("sqlite3.dll")] static sqlite3_step(i64 statement) : i32;
-			[Import("sqlite3.dll")] static sqlite3_reset(i64 statement) : i32;
-			[Import("sqlite3.dll")] static sqlite3_clear_bindings(i64 statement) : i32;
-			[Import("sqlite3.dll")] static sqlite3_bind_parameter_count(i64 statement) : i32;
-			[Import("sqlite3.dll")] static sqlite3_bind_parameter_index(i64 statement, str name) : i32;
-			[Import("sqlite3.dll")] static sqlite3_bind_int64(i64 statement, i32 index, i64 value) : i32;
-			[Import("sqlite3.dll")] static sqlite3_bind_double(i64 statement, i32 index, f64 value) : i32;
-			[Import("sqlite3.dll")] static sqlite3_bind_text(i64 statement, i32 index, str value, i32 bytes, i64 destructor) : i32;
-			[Import("sqlite3.dll")] unsafe static sqlite3_bind_blob(i64 statement, i32 index, u8* value, i32 bytes, i64 destructor) : i32;
-			[Import("sqlite3.dll")] static sqlite3_bind_zeroblob(i64 statement, i32 index, i32 bytes) : i32;
-			[Import("sqlite3.dll")] static sqlite3_bind_null(i64 statement, i32 index) : i32;
-			[Import("sqlite3.dll")] static sqlite3_column_count(i64 statement) : i32;
-			[Import("sqlite3.dll")] unsafe static sqlite3_column_name(i64 statement, i32 column) : u8*;
-			[Import("sqlite3.dll")] static sqlite3_column_type(i64 statement, i32 column) : i32;
-			[Import("sqlite3.dll")] static sqlite3_column_int64(i64 statement, i32 column) : i64;
-			[Import("sqlite3.dll")] static sqlite3_column_double(i64 statement, i32 column) : f64;
-			[Import("sqlite3.dll")] unsafe static sqlite3_column_text(i64 statement, i32 column) : u8*;
-			[Import("sqlite3.dll")] unsafe static sqlite3_column_blob(i64 statement, i32 column) : u8*;
-			[Import("sqlite3.dll")] static sqlite3_column_bytes(i64 statement, i32 column) : i32;
-			[Import("sqlite3.dll")] unsafe static sqlite3_libversion() : u8*;
+			[Import("sqlite3.dll")] unsafe sqlite3_open_v2(str filename, i64* db, i32 flags, str? vfs) : i32;
+			[Import("sqlite3.dll")] sqlite3_initialize() : i32;
+			[Import("sqlite3.dll")] sqlite3_close_v2(i64 db) : i32;
+			[Import("sqlite3.dll")] unsafe sqlite3_errmsg(i64 db) : u8*;
+			[Import("sqlite3.dll")] unsafe sqlite3_errstr(i32 code) : u8*;
+			[Import("sqlite3.dll")] sqlite3_extended_errcode(i64 db) : i32;
+			[Import("sqlite3.dll")] sqlite3_exec(i64 db, str sql, i64 callback, i64 argument, i64 errors) : i32;
+			[Import("sqlite3.dll")] sqlite3_get_autocommit(i64 db) : i32;
+			[Import("sqlite3.dll")] sqlite3_next_stmt(i64 db, i64 statement) : i64;
+			[Import("sqlite3.dll")] sqlite3_stmt_busy(i64 statement) : i32;
+			[Import("sqlite3.dll")] sqlite3_db_mutex(i64 db) : i64;
+			[Import("sqlite3.dll")] sqlite3_mutex_enter(i64 mutex);
+			[Import("sqlite3.dll")] sqlite3_mutex_leave(i64 mutex);
+			[Import("sqlite3.dll")] sqlite3_changes64(i64 db) : i64;
+			[Import("sqlite3.dll")] sqlite3_last_insert_rowid(i64 db) : i64;
+			[Import("sqlite3.dll")] sqlite3_busy_timeout(i64 db, i32 milliseconds) : i32;
+			[Import("sqlite3.dll")] unsafe sqlite3_prepare_v2(i64 db, str sql, i32 bytes, i64* statement, i64 tail) : i32;
+			[Import("sqlite3.dll")] sqlite3_finalize(i64 statement) : i32;
+			[Import("sqlite3.dll")] sqlite3_step(i64 statement) : i32;
+			[Import("sqlite3.dll")] sqlite3_reset(i64 statement) : i32;
+			[Import("sqlite3.dll")] sqlite3_clear_bindings(i64 statement) : i32;
+			[Import("sqlite3.dll")] sqlite3_bind_parameter_count(i64 statement) : i32;
+			[Import("sqlite3.dll")] sqlite3_bind_parameter_index(i64 statement, str name) : i32;
+			[Import("sqlite3.dll")] sqlite3_bind_int64(i64 statement, i32 index, i64 value) : i32;
+			[Import("sqlite3.dll")] sqlite3_bind_double(i64 statement, i32 index, f64 value) : i32;
+			[Import("sqlite3.dll")] sqlite3_bind_text(i64 statement, i32 index, str value, i32 bytes, i64 destructor) : i32;
+			[Import("sqlite3.dll")] unsafe sqlite3_bind_blob(i64 statement, i32 index, u8* value, i32 bytes, i64 destructor) : i32;
+			[Import("sqlite3.dll")] sqlite3_bind_zeroblob(i64 statement, i32 index, i32 bytes) : i32;
+			[Import("sqlite3.dll")] sqlite3_bind_null(i64 statement, i32 index) : i32;
+			[Import("sqlite3.dll")] sqlite3_column_count(i64 statement) : i32;
+			[Import("sqlite3.dll")] unsafe sqlite3_column_name(i64 statement, i32 column) : u8*;
+			[Import("sqlite3.dll")] sqlite3_column_type(i64 statement, i32 column) : i32;
+			[Import("sqlite3.dll")] sqlite3_column_int64(i64 statement, i32 column) : i64;
+			[Import("sqlite3.dll")] sqlite3_column_double(i64 statement, i32 column) : f64;
+			[Import("sqlite3.dll")] unsafe sqlite3_column_text(i64 statement, i32 column) : u8*;
+			[Import("sqlite3.dll")] unsafe sqlite3_column_blob(i64 statement, i32 column) : u8*;
+			[Import("sqlite3.dll")] sqlite3_column_bytes(i64 statement, i32 column) : i32;
+			[Import("sqlite3.dll")] unsafe sqlite3_libversion() : u8*;
 
 			/// `length` bytes at `at` as a new array (one copy).
-			unsafe static Bytes(u8* at, i32 length) : u8[]
+			unsafe Bytes(u8* at, i32 length) : u8[]
 			{
 				u8[] bytes = new u8[length];
 				if (length > 0)
@@ -72,7 +72,7 @@ into namespace System.Data.Sqlite
 			}
 
 			/// The null-terminated UTF-8 text at `at` ("" for null).
-			unsafe static Text(u8* at) : str
+			unsafe Text(u8* at) : str
 			{
 				if (at == null)
 					return "";

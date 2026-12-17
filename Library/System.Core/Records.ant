@@ -10,7 +10,7 @@ into namespace System.Runtime
 	{
 		public:
 			/// Whether two arrays hold equal elements in the same order.
-			static Equal<T : IHashable<T>>(T[] a, T[] b) : bool
+			Equal<T : IHashable<T>>(T[] a, T[] b) : bool
 			{
 				if (a.Length != b.Length)
 					return false;
@@ -23,7 +23,7 @@ into namespace System.Runtime
 			}
 
 			/// A hash of the elements in order (equal arrays hash alike).
-			static Hash<T : IHashable<T>>(T[] a) : u64
+			Hash<T : IHashable<T>>(T[] a) : u64
 			{
 				u64 h = (u64)a.Length;
 				loop (i32 i = 0..a.Length)
@@ -32,7 +32,7 @@ into namespace System.Runtime
 			}
 
 			/// `[a, b, c]`.
-			static Text<T : IToString>(T[] a) : str
+			Text<T : IToString>(T[] a) : str
 			{
 				StringBuilder text = new StringBuilder();
 				text.Append("[");
@@ -52,33 +52,33 @@ into namespace System.Runtime
 			// NoHash, NoText).
 
 			/// Whether two values are equal (the type's Equals).
-			static Same<T : IHashable<T>>(T a, T b) : bool => a.Equals(b);
+			Same<T : IHashable<T>>(T a, T b) : bool => a.Equals(b);
 
 			/// The value's Hash().
-			static HashOf<T : IHashable<T>>(T value) : u64 => value.Hash();
+			HashOf<T : IHashable<T>>(T value) : u64 => value.Hash();
 
 			/// The value's ToString().
-			static TextOf<T : IToString>(T value) : str => value.ToString();
+			TextOf<T : IToString>(T value) : str => value.ToString();
 
 			/// An object without Equals: equal to itself only.
-			static SameObject(any a, any b) : bool => a == b;
+			SameObject(any a, any b) : bool => a == b;
 
 			/// An object without IHashable: any's Hash().
-			static ObjectHash(any value) : u64 => value.Hash();
+			ObjectHash(any value) : u64 => value.Hash();
 
 			/// An object without IToString: any's ToString() (its class's name unless the class says otherwise).
-			static ObjectText(any value) : str => value.ToString();
+			ObjectText(any value) : str => value.ToString();
 
 			/// A value without Equals: never equal to another.
-			static NoSame<T>(T a, T b) : bool => false;
+			NoSame<T>(T a, T b) : bool => false;
 
 			/// A value without Hash(): 0.
-			static NoHash<T>(T value) : u64 => 0;
+			NoHash<T>(T value) : u64 => 0;
 
 			/// A value without ToString().
-			static NoText<T>(T value) : str => "?";
+			NoText<T>(T value) : str => "?";
 
 			/// What a null object shows as.
-			static NullText() : str => "null";
+			NullText() : str => "null";
 	}
 }

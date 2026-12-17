@@ -632,7 +632,7 @@ into namespace System.Reflection
 	public static class Activator
 	{
 		/// No arguments.
-		internal static any?[] None = [];
+		internal any?[] None = [];
 
 		public:
 			/// A new object of `type` through its constructor without parameters (a value type's zero value when it has none).

@@ -422,7 +422,7 @@ into namespace System.Security.Cryptography
 	{
 		public:
 			/// Whether two arrays hold the same bytes, taking the same time for every pair of the same length.
-			static FixedTimeEquals(u8[] left, u8[] right) : bool
+			FixedTimeEquals(u8[] left, u8[] right) : bool
 			{
 				if (left.Length != right.Length)
 					return false;
@@ -433,7 +433,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// `length` bytes derived from `password` and `salt` with PBKDF2 over HMAC of `algorithm`.
-			static Pbkdf2(u8[] password, u8[] salt, i32 iterations, HashAlgorithmName algorithm, i32 length) : u8[]
+			Pbkdf2(u8[] password, u8[] salt, i32 iterations, HashAlgorithmName algorithm, i32 length) : u8[]
 			{
 				if (iterations < 1 || length < 0)
 					throw new ArgumentException("PBKDF2 needs at least one iteration and a length of 0 or more");
@@ -472,7 +472,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// PBKDF2 of the text's UTF-8 bytes.
-			static Pbkdf2(str password, u8[] salt, i32 iterations, HashAlgorithmName algorithm, i32 length) : u8[] =>
+			Pbkdf2(str password, u8[] salt, i32 iterations, HashAlgorithmName algorithm, i32 length) : u8[] =>
 				Pbkdf2(password.Units(), salt, iterations, algorithm, length);
 	}
 }

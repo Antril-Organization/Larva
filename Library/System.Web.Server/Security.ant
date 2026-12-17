@@ -263,9 +263,9 @@ into namespace System.Web.Server
 	/// keeps them (version 3), so its users come with their passwords.
 	public static class PasswordHasher
 	{
-		static Four(u8[] data, i32 at) : i32 => (i32)data[at] << 24 | (i32)data[at + 1] << 16 | (i32)data[at + 2] << 8 | (i32)data[at + 3];
+		Four(u8[] data, i32 at) : i32 => (i32)data[at] << 24 | (i32)data[at + 1] << 16 | (i32)data[at + 2] << 8 | (i32)data[at + 3];
 
-		static Put(u8[] data, i32 at, i32 value)
+		Put(u8[] data, i32 at, i32 value)
 		{
 			loop (i32 i = 0..4)
 				data[at + i] = (u8)(value >> (24 - 8 * i));
@@ -276,7 +276,7 @@ into namespace System.Web.Server
 			const i32 Iterations = 100000;
 
 			/// A new password's text to keep.
-			static Hash(str password) : str
+			Hash(str password) : str
 			{
 				u8[] salt = RandomNumberGenerator.GetBytes(16);
 				u8[] key = CryptographicOperations.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA512, 32);
@@ -291,7 +291,7 @@ into namespace System.Web.Server
 			}
 
 			/// Whether `password` is the one that was kept as `hashed`.
-			static Verify(str hashed, str password) : bool
+			Verify(str hashed, str password) : bool
 			{
 				u8[] whole = [];
 				try
@@ -318,7 +318,7 @@ into namespace System.Web.Server
 			}
 
 			/// Whether it was kept with fewer rounds, or another way, than a new one is: hash it again when it is next typed.
-			static NeedsRehash(str hashed) : bool
+			NeedsRehash(str hashed) : bool
 			{
 				try
 				{

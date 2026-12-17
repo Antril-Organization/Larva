@@ -8,12 +8,12 @@ into namespace System.Runtime
 {
 	public static class Exchange
 	{
-		unsafe extern("mem.alloc") static Allocate(i64 bytes) : u8*;
-		unsafe extern("mem.free") static Release(u8* block);
+		unsafe extern("mem.alloc") Allocate(i64 bytes) : u8*;
+		unsafe extern("mem.free") Release(u8* block);
 
 		public:
 			/// A packet with a copy of `bytes`.
-			static PackBytes(u8[] bytes) : u8*
+			PackBytes(u8[] bytes) : u8*
 			{
 				i64 n = bytes.Length;
 				unsafe
@@ -28,10 +28,10 @@ into namespace System.Runtime
 			}
 
 			/// A packet with a copy of the text's UTF-8 bytes.
-			static Pack(str text) : u8* => PackBytes(text.Units());
+			Pack(str text) : u8* => PackBytes(text.Units());
 
 			/// How many bytes a packet carries.
-			static Length(u8* packet) : i32
+			Length(u8* packet) : i32
 			{
 				i64 n = 0;
 				unsafe
@@ -43,7 +43,7 @@ into namespace System.Runtime
 			}
 
 			/// The packet's bytes, copied into this domain; the packet is freed.
-			static Bytes(u8* packet) : u8[]
+			Bytes(u8* packet) : u8[]
 			{
 				i32 n = Length(packet);
 				u8[] copy = new u8[n];
@@ -57,10 +57,10 @@ into namespace System.Runtime
 			}
 
 			/// The packet's bytes as text of this domain; the packet is freed.
-			static Text(u8* packet) : str => new String<u8>(Bytes(packet));
+			Text(u8* packet) : str => new String<u8>(Bytes(packet));
 
 			/// Frees a packet nobody takes.
-			static Free(u8* packet)
+			Free(u8* packet)
 			{
 				unsafe
 				{

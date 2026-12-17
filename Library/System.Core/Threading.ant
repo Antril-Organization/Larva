@@ -534,16 +534,16 @@ into namespace System.Threading
 	/// Threads that run queued work: as many as processors, started with the first work item, kept for the program.
 	public static class ThreadPool
 	{
-		static Mutex mutex = new Mutex();
-		static Condition waiting = new Condition();
-		static Queue<func> work = new Queue<func>();
-		static i32 workers;
-		static i32 idle;
-		static AtomicI32 spinning = new AtomicI32();
+		Mutex mutex = new Mutex();
+		Condition waiting = new Condition();
+		Queue<func> work = new Queue<func>();
+		i32 workers;
+		i32 idle;
+		AtomicI32 spinning = new AtomicI32();
 
 		/// What each worker does: takes work, runs it, again. Before it sleeps it waits a little, giving the processor
 		/// up in turns: work often comes right after.
-		static Work()
+		Work()
 		{
 			loop (true)
 			{
@@ -568,7 +568,7 @@ into namespace System.Threading
 		}
 
 		[NoInline]
-		static Begin()
+		Begin()
 		{
 			i32 started = 0;
 			try
@@ -613,7 +613,7 @@ into namespace System.Threading
 			}
 
 			/// How many threads run the work.
-			static i32 ThreadCount { get => workers; }
+			i32 ThreadCount { get => workers; }
 	}
 
 	/// Loops whose passes run on several threads at once.

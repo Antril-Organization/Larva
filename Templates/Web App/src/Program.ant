@@ -14,7 +14,7 @@ into namespace WebApp
 	public static class Browser
 	{
 		public:
-			static Start()
+			Start()
 			{
 				App.Mount(new Page(), "#app");
 			}

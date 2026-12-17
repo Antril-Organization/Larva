@@ -19,7 +19,7 @@ into namespace System
 		extern("thread.id") ThreadNumber() : i64;
 
 		/// What a `file.more` call that gives text says, or null.
-		internal static Place(i64 what, str path) : str?
+		internal Place(i64 what, str path) : str?
 		{
 			i64 length = FileMore(what, Unicode.ToUtf16(path), Unicode.ToUtf16(""));
 			if (length < 0)
@@ -31,10 +31,10 @@ into namespace System
 		}
 
 		public:
-			static str NewLine { get => "\n"; }
+			str NewLine { get => "\n"; }
 
 			/// The folder relative paths start at. A service starts in the system's folder, not in its own.
-			static str CurrentDirectory
+			str CurrentDirectory
 			{
 				get => Place(9, "") ?? "";
 				set
@@ -45,8 +45,8 @@ into namespace System
 			}
 
 			/// The program's own file, and the folder it is in ("" when the system does not say).
-			static str ProcessPath { get => Place(10, "") ?? ""; }
-			static str ProgramDirectory { get => System.IO.Path.GetDirectoryName(ProcessPath); }
+			str ProcessPath { get => Place(10, "") ?? ""; }
+			str ProgramDirectory { get => System.IO.Path.GetDirectoryName(ProcessPath); }
 
 			/// The program's arguments (not its own name).
 			GetCommandLineArgs() : List<str>
@@ -76,13 +76,13 @@ into namespace System
 			}
 
 			/// Milliseconds from an arbitrary start (it only goes forward).
-			static i64 TickCount64 { get => Now(); }
+			i64 TickCount64 { get => Now(); }
 
 			/// How many processors the program can run on.
-			static i32 ProcessorCount { get => (i32)Processors(); }
+			i32 ProcessorCount { get => (i32)Processors(); }
 
 			/// The number of the thread that asks (1: the program's first).
-			static i32 CurrentManagedThreadId { get => (i32)ThreadNumber(); }
+			i32 CurrentManagedThreadId { get => (i32)ThreadNumber(); }
 	}
 }
 
@@ -112,17 +112,17 @@ into namespace System.Runtime
 		extern("gc.objects") Objects() : i64;
 		unsafe extern("gc.custom") Custom(u64 allocate, u64 release, u64 poll);
 
-		static IGarbageCollector? installed;
+		IGarbageCollector? installed;
 
 		// What the runtime calls: the installed collector's methods.
-		unsafe static OnAllocate(u64 size) : u8* => installed is IGarbageCollector c ? c.Allocate(size) : null;
-		unsafe static OnRelease(u8* block) { if (installed is IGarbageCollector c) c.Release(block); }
-		static OnPoll(i64 allocated, i64 live) : i32 => installed is IGarbageCollector c && c.ShouldCollect(allocated, live) ? 1 : 0;
+		unsafe OnAllocate(u64 size) : u8* => installed is IGarbageCollector c ? c.Allocate(size) : null;
+		unsafe OnRelease(u8* block) { if (installed is IGarbageCollector c) c.Release(block); }
+		OnPoll(i64 allocated, i64 live) : i32 => installed is IGarbageCollector c && c.ShouldCollect(allocated, live) ? 1 : 0;
 
 		public:
 			/// Makes `collector` the program's collector (null: the runtime's own again). Native programs only: the
 			/// interpreter and WebAssembly keep their own heaps.
-			unsafe static Install(IGarbageCollector? collector)
+			unsafe Install(IGarbageCollector? collector)
 			{
 				installed = collector;
 				if (collector is null)
@@ -137,7 +137,7 @@ into namespace System.Runtime
 			}
 
 			/// The program's collector, or null when the runtime's own is in charge.
-			static IGarbageCollector? Installed { get => installed; }
+			IGarbageCollector? Installed { get => installed; }
 
 			/// Collects at the next safepoint.
 			Collect() { Request(); }
