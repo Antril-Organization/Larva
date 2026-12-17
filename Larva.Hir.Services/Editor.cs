@@ -71,7 +71,16 @@ namespace Larva.Hir.Services
 
         /// <summary>Where a local or parameter is declared.</summary>
         public SourceSpot? Declared { get; init; }
+
+        /// <summary>A type parameter's constraints as the language writes them after its name (<c> : snumber</c>).</summary>
+        public string? Constraints { get; init; }
     }
+
+    /// <summary>
+    /// A value that is not a name (a literal, <c>this</c>, a lambda): what the language calls it (<c>literal</c>,
+    /// <c>this</c>, <c>lambda</c>) and its type (global).
+    /// </summary>
+    public sealed record ValueInfo(string Kind, HirType Type);
 
     /// <summary>A call being written: the methods it can call and which argument the position is in.</summary>
     public sealed record CallSite(IReadOnlyList<MemberView> Candidates, int ActiveParameter, int ArgumentCount);
@@ -206,6 +215,9 @@ namespace Larva.Hir.Services
 
         /// <summary>The word of the source at <paramref name="offset"/> (a keyword's hover), when the language knows it.</summary>
         string? WordAt(int offset) => null;
+
+    /// <summary>The value at <paramref name="offset"/> that is not a name (a literal, <c>this</c>, a lambda), or null.</summary>
+    ValueInfo? ValueAt(int offset) => null;
     }
 
     public sealed record HoverInfo(string Signature, string? Doc, SourceSpot? Definition);
@@ -411,15 +423,19 @@ namespace Larva.Hir.Services
         {
             if (document.SymbolAt(offset) is not { } symbol)
             {
-                // Not a name: a keyword says what it does, with a link to where the documentation says more.
-                return document.WordAt(offset) is { } word && View.Keyword(word) is { } said ? new HoverInfo(word, said, null) : null;
+                // Not a name: a value says its type (a keyword among them, `this` or `true`, also what it does); a keyword
+                // says what it does, with a link to where the documentation says more.
+                string? keyword = document.WordAt(offset) is { } word ? View.Keyword(word) : null;
+                if (document.ValueAt(offset) is { } value)
+                    return new HoverInfo(View.Hovered(value.Kind, View.Type(value.Type, document.Catalog, GenericNames.None)), keyword, null);
+                return keyword is not null ? new HoverInfo(document.WordAt(offset)!, keyword, null) : null;
             }
             var catalog = document.Catalog;
             return symbol.Kind switch
             {
                 SymbolKind.Local or SymbolKind.Parameter =>
                     new HoverInfo(View.Hovered(symbol.Kind == SymbolKind.Parameter ? "parameter" : "local", View.Local(symbol.Name, symbol.Type ?? HirType.Void, catalog, symbol.Kind == SymbolKind.Parameter)), null, symbol.Declared),
-                SymbolKind.TypeParameter => new HoverInfo(View.Hovered("type parameter", symbol.Name), null, symbol.Declared),
+                SymbolKind.TypeParameter => new HoverInfo(View.Hovered("type parameter", symbol.Name + symbol.Constraints), null, symbol.Declared),
                 SymbolKind.Type when symbol.CatalogType is { } type => new HoverInfo(View.Header(type), type.Doc, type.Location),
                 SymbolKind.Member when symbol.Member is { } member => new HoverInfo(
                     // A member of an extension block as it is called (no `static`, no receiver among its parameters).
