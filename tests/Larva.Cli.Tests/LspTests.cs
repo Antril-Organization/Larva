@@ -126,7 +126,7 @@ public sealed class LspTests
         var capabilities = server.Request("initialize", new JsonObject { ["processId"] = null, ["rootUri"] = Uri(app), ["capabilities"] = new JsonObject() })?["capabilities"];
         Assert.True(capabilities?["referencesProvider"]?.GetValue<bool>() == true && capabilities["renameProvider"]?["prepareProvider"]?.GetValue<bool>() == true
             && capabilities["documentHighlightProvider"]?.GetValue<bool>() == true && capabilities["foldingRangeProvider"]?.GetValue<bool>() == true
-            && capabilities["inlayHintProvider"]?.GetValue<bool>() == true && capabilities["semanticTokensProvider"]?["full"]?["delta"]?.GetValue<bool>() == true, capabilities?.ToJsonString());
+            && capabilities["inlayHintProvider"]?.GetValue<bool>() == true && capabilities["codeActionProvider"] is JsonObject && capabilities["semanticTokensProvider"]?["full"]?["delta"]?.GetValue<bool>() == true, capabilities?.ToJsonString());
         server.Notify("initialized", new JsonObject());
         foreach (var (file, text) in new[] { (tools, toolsText), (main, mainText) })
         {
@@ -196,6 +196,25 @@ public sealed class LspTests
         Assert.True(changed?["edits"] is JsonArray { Count: 1 } edits1 && edits1[0]!["data"] is JsonArray { Count: > 0 }, changed?.ToJsonString());
         var unknown = server.Request("textDocument/semanticTokens/full/delta", Delta("old"));
         Assert.True(unknown?["data"] is JsonArray { Count: > 0 }, "an unknown result id gets all the tokens: " + unknown?.ToJsonString());
+
+        // Quick fixes: a diagnostic carries its fix, and the code action the editor asks for with it is that edit.
+        server.Notify("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(main), ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = mainText.Replace("Console.WriteLine(Mix(2, 3));", "Consle.WriteLine(Mix(2, 3));") }),
+        });
+        var withFix = server.Diagnostics(Uri(main));
+        var misspelled = withFix?.FirstOrDefault(d => d?["data"]?["fixes"] is JsonArray);
+        Assert.True(misspelled is not null, withFix?.ToJsonString());
+        var actions = server.Request("textDocument/codeAction", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(main) },
+            ["range"] = misspelled!["range"]!.DeepClone(),
+            ["context"] = new JsonObject { ["diagnostics"] = new JsonArray(misspelled.DeepClone()) },
+        }) as JsonArray;
+        var change = actions?[0]?["edit"]?["changes"]?[Uri(main)]?[0];
+        Assert.True(actions is { Count: 1 } && actions[0]!["title"]!.GetValue<string>() == "Change to `Console`" && actions[0]!["kind"]!.GetValue<string>() == "quickfix"
+            && change?["newText"]?.GetValue<string>() == "Console" && change["range"]!["start"]!["line"]!.GetValue<int>() == 7, actions?.ToJsonString());
 
         // Formatting: the document in Antril's one style (tabs), as one edit of the whole text.
         var edits = server.Request("textDocument/formatting", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = Uri(tools) }, ["options"] = new JsonObject { ["tabSize"] = 4, ["insertSpaces"] = true } }) as JsonArray;
