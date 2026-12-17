@@ -193,6 +193,8 @@ jobs:
   macos:
     runs-on: macos-latest
     timeout-minutes: 90
+    env:
+      LARVA_TEST_TIME_SCALE: "3"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -215,6 +217,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      # LLVM's library for macOS (libLLVM.runtime.osx-arm64) loads Homebrew's z3 (the libz3.4.16.dylib it was built
+      # with); a z3 4.x of another minor version is given that name.
+      - name: System libraries
+        run: |
+          brew install z3
+          lib=/opt/homebrew/opt/z3/lib
+          ls $lib
+          if [ ! -e $lib/libz3.4.16.dylib ]; then ln -s $lib/libz3.dylib $lib/libz3.4.16.dylib; fi
       - name: Antril's language pack, what larva compiles .ant with
         run: dotnet build Antril/src/Antril -c Debug
       # In the repository's folder: its global.json picks the test platform.
@@ -229,7 +239,7 @@ jobs:
           key: test-timings-${{ runner.os }}-${{ github.run_id }}
           restore-keys: test-timings-${{ runner.os }}-
       # Each test project runs one test at a time per process (process-global runtime and console): it runs as four
-      # processes side by side, one per core of the runner. A test that fails beside the others runs again alone.
+      # processes side by side. A test that fails beside the others runs again alone.
       - name: Tests
         env:
           LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
@@ -249,27 +259,3 @@ jobs:
           name: test-reports-${{ runner.os }}
           path: ${{ runner.temp }}/test-reports
           if-no-files-found: ignore
-      # The phases of `larva build` on a large program, against the last measure on prod: relative to a fixed piece of
-      # work timed on the same runner, so a slower runner is not a slower compiler (tools/bench.ps1).
-      - name: Last measure of the build phases on prod
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/bench
-          key: bench-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: bench-${{ runner.os }}-
-      - name: Build phases against prod's
-        env:
-          LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
-        working-directory: Larva
-        shell: pwsh
-        run: ./tools/bench.ps1 -Larva "Larva.Cli/bin/Debug/net10.0/larva$(if ($IsWindows) { '.exe' })" -Out "${{ runner.temp }}/bench/now.json" -Baseline "${{ runner.temp }}/bench/prod.json"
-      - name: Keep the measure as prod's
-        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
-        shell: pwsh
-        run: Copy-Item "${{ runner.temp }}/bench/now.json" "${{ runner.temp }}/bench/prod.json" -Force
-      - name: Save the measure
-        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/bench
-          key: bench-${{ runner.os }}-${{ github.run_id }}

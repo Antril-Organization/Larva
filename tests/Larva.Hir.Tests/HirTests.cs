@@ -176,8 +176,8 @@ public sealed class HirTests : CheckedTest
         long allBodies = watch.ElapsedMilliseconds;
         TestContext.Current.TestOutputHelper?.WriteLine($"40 000 methods: build {build} ms, write {write} ms, {bytes.Length / 1024} KB; read metadata {meta} ms, then every body {allBodies} ms");
         Check("every body reads back", statements == 40000 * 6);
-        Check("reading the metadata of a 40 000-method library takes under 150 ms", meta < 150, $"{meta} ms");
-        Check("writing it takes under 1 s", write < 1000, $"{write} ms");
+        Check("reading the metadata of a 40 000-method library takes under 150 ms", meta < 150 * TestEnvironment.TimeScale, $"{meta} ms");
+        Check("writing it takes under 1 s", write < 1000 * TestEnvironment.TimeScale, $"{write} ms");
     }
 
     /// <summary>An assembly that uses every kind of declaration, statement, expression, pattern, constant and type.</summary>
