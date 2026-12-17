@@ -148,7 +148,7 @@ public sealed class LspTests
             return request;
         }
         string Where(JsonNode? locations) => string.Join(" ", (locations as JsonArray ?? []).Select(l =>
-            $"{Path.GetFileName(new Uri(l!["uri"]!.GetValue<string>()).LocalPath)}:{l["range"]!["start"]!["line"]}:{l["range"]!["start"]!["character"]}-{l["range"]!["end"]!["character"]}"));
+            $"{System.Uri.UnescapeDataString(l!["uri"]!.GetValue<string>()).Split('/', '\\')[^1]}:{l["range"]!["start"]!["line"]}:{l["range"]!["start"]!["character"]}-{l["range"]!["end"]!["character"]}"));
 
         var all = server.Request("textDocument/references", At(6, 26, new JsonObject { ["context"] = new JsonObject { ["includeDeclaration"] = true } }));
         Assert.True(Where(all) == "Program.ant:6:26-31 Program.ant:6:32-37 Tools.ant:2:4-9", Where(all) + "\n" + server.Log);
