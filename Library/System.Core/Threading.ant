@@ -100,8 +100,14 @@ into namespace System.Threading
 			/// The number of the thread that asks.
 			static i32 CurrentId { get => (i32)CurrentNative(); }
 
-			/// Sleeps for `timeout` (other threads run).
-			static Sleep(TimeSpan timeout) { SleepFor(timeout.TimeoutMilliseconds); }
+			/// Sleeps for `timeout` (other threads run); TimeSpan.Infinite: for good.
+			static Sleep(TimeSpan timeout)
+			{
+				i32 milliseconds = timeout.TimeoutMilliseconds;
+				loop (milliseconds < 0)
+					SleepFor(2147483647);
+				SleepFor(milliseconds);
+			}
 
 			/// Lets another thread run.
 			static Yield() { YieldNative(); }
@@ -355,6 +361,11 @@ into namespace System.Threading
 			virtual WaitOne(TimeSpan timeout) : bool
 			{
 				i32 milliseconds = timeout.TimeoutMilliseconds;
+				if (milliseconds < 0)
+				{
+					WaitOne();
+					return true;
+				}
 				i64 until = Environment.TickCount64 + milliseconds;
 				mutex.Lock();
 				loop (!set)
@@ -397,6 +408,11 @@ into namespace System.Threading
 			override WaitOne(TimeSpan timeout) : bool
 			{
 				i32 milliseconds = timeout.TimeoutMilliseconds;
+				if (milliseconds < 0)
+				{
+					WaitOne();
+					return true;
+				}
 				i64 until = Environment.TickCount64 + milliseconds;
 				mutex.Lock();
 				loop (!set)
@@ -447,6 +463,11 @@ into namespace System.Threading
 			Wait(TimeSpan timeout) : bool
 			{
 				i32 milliseconds = timeout.TimeoutMilliseconds;
+				if (milliseconds < 0)
+				{
+					Wait();
+					return true;
+				}
 				i64 until = Environment.TickCount64 + milliseconds;
 				mutex.Lock();
 				loop (count == 0)

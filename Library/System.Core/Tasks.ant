@@ -155,7 +155,8 @@ into namespace System.Threading.Tasks
 					throw failure;
 			}
 
-			/// A task done after `delay` (measured by the scheduler, which sleeps when nothing else is ready).
+			/// A task done after `delay` (measured by the scheduler, which sleeps when nothing else is ready);
+			/// TimeSpan.Infinite: never done.
 			static Delay(TimeSpan delay) : Task
 			{
 				i32 milliseconds = delay.TimeoutMilliseconds;
@@ -388,11 +389,11 @@ into namespace System.Threading.Tasks
 			/// Done in its turn (after what is ready now).
 			Soon(Task task) { ready.Add(new CompleteTask(task)); }
 
-			/// Done after `milliseconds`.
+			/// Done after `milliseconds` (negative: never).
 			After(Task task, i32 milliseconds)
 			{
 				timers.Add(task);
-				due.Add(Environment.TickCount64 + milliseconds);
+				due.Add(milliseconds < 0 ? 9223372036854775807 : Environment.TickCount64 + milliseconds);
 			}
 
 			/// Runs ready tasks and timers until `task` has finished (or nothing is left that could finish it).
@@ -492,17 +493,20 @@ into namespace System.Threading.Tasks
 				Due(soon);
 				return;
 			}
+			// One sleep is at most i32's largest (a timer that is never due waits in turns of it).
+			bool whole = soon - now <= 2147483647;
+			i64 left = whole ? soon - now : 2147483647;
 			if (!threaded)
 			{
-				Thread.Sleep(TimeSpan.FromMilliseconds(soon - now));
-				Due(soon);
+				Thread.Sleep(TimeSpan.FromMilliseconds(left));
+				Due(whole ? soon : Environment.TickCount64);
 				return;
 			}
 			sync.Lock();
 			if (inbox.Count == 0)
 			{
 				sleepers++;
-				changed.Wait(sync, TimeSpan.FromMilliseconds(soon - now));
+				changed.Wait(sync, TimeSpan.FromMilliseconds(left));
 				sleepers--;
 			}
 			sync.Unlock();

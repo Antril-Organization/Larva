@@ -50,9 +50,18 @@ into namespace System
 		}
 
 		internal:
-			/// For the runtime's waits: whole milliseconds (rounded down, at most i32's largest), or -1 when negative
-			/// (TimeSpan.Infinite: as long as it takes).
-			i32 TimeoutMilliseconds { get => ticks < 0 ? -1 : ticks / 10000 > 2147483647 ? 2147483647 : (i32)(ticks / 10000); }
+			/// For the runtime's waits: whole milliseconds (rounded up, so a wait is never shorter than asked nor a short one
+			/// none; at most i32's largest), or -1 when negative (TimeSpan.Infinite: as long as it takes).
+			i32 TimeoutMilliseconds
+			{
+				get
+				{
+					if (ticks < 0)
+						return -1;
+					i64 whole = ticks / 10000 + (ticks % 10000 > 0 ? 1 : 0);
+					return whole > 2147483647 ? 2147483647 : (i32)whole;
+				}
+			}
 
 		public:
 			/// A wait with no end: what the waits that take a TimeSpan read as "as long as it takes".

@@ -1403,7 +1403,7 @@ namespace Larva.Hir.Lowering
                         {
                             var candidate = Types[loose.Type].Definition.Methods[loose.Method];
                             var looseResult = Substitute(candidate.Result, AncestorArguments(info.Index, OwnParameters(info), loose.Type));
-                            if (looseResult is H.NamedType or H.PrimitiveType)
+                            if (ResultImplements(looseResult, wanted))
                                 (found, covariant) = (loose, looseResult);
                         }
                         if (found is null && required.Body is null)
@@ -1709,6 +1709,25 @@ namespace Larva.Hir.Lowering
                     break;
             }
             return null;
+        }
+
+        /// <summary>Whether a value of <paramref name="type"/> is the interface <paramref name="wanted"/> (itself, its bases' or the interfaces those extend), with its arguments.</summary>
+        private bool ResultImplements(H.HirType type, H.NamedType wanted)
+        {
+            if (type == wanted)
+                return true;
+            if (ValueInfo(type) is not { } info)
+                return false;
+            var given = type is H.NamedType named ? named.Arguments : [];
+            for (int t = info.Index; t >= 0; t = Types[t].Base)
+            {
+                var arguments = AncestorArguments(info.Index, given, t);
+                if (Types[t].Definition.Interfaces.Any(i => ResultImplements(Substitute(i, arguments), wanted)))
+                    return true;
+                if (!Types[t].IsClass)
+                    break;
+            }
+            return false;
         }
 
         /// <summary>A primitive's members name it by its type (<c>Int32</c>) or its keyword (<c>i32</c>): both match.</summary>
