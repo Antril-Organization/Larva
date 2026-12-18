@@ -125,7 +125,9 @@ Invoke-Larva (@('build') + $sources + @('-o', $exe)) | Out-Null
 $best = [ordered]@{}
 $calibration = [double]::MaxValue
 for ($run = 0; $run -lt $Runs; $run++) {
-    $calibration = [Math]::Min($calibration, [LarvaBenchCalibration]::Run())
+    # Several at each build: one is short enough for the machine's noise to fall on all of them, and a calibration that came
+    # out slow makes every later measure look slower.
+    for ($c = 0; $c -lt 5; $c++) { $calibration = [Math]::Min($calibration, [LarvaBenchCalibration]::Run()) }
     $text = Invoke-Larva (@('build') + $sources + @('-o', $exe, '--timings'))
     $line = ($text -split "`n" | Where-Object { $_ -like 'timings: *' } | Select-Object -Last 1)
     if (-not $line) { throw "larva build printed no timings:`n$text" }

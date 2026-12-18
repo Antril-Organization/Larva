@@ -446,7 +446,7 @@ into namespace System.Threading.Tasks
 					}
 					if (timers.Count == 0)
 						throw new InvalidOperationException("Task.Wait: the task waits for something that never finishes");
-					Timers();
+					Timers(task);
 				}
 			}
 
@@ -481,8 +481,9 @@ into namespace System.Threading.Tasks
 		}
 
 		/// Completes the timers that are due; when none is, sleeps until the first one. Once threads complete tasks, the
-		/// sleep is on Changed (a task completed on another thread wakes it): the timer only bounds it.
-		Timers()
+		/// sleep is on Changed (a task completed on another thread wakes it): the timer only bounds it. `task` is the one
+		/// waited for: it may have completed just before, with nobody asleep to wake.
+		Timers(Task task)
 		{
 			i64 now = Environment.TickCount64;
 			if (Due(now))
@@ -503,7 +504,7 @@ into namespace System.Threading.Tasks
 				return;
 			}
 			sync.Lock();
-			if (inbox.Count == 0)
+			if (inbox.Count == 0 && !task.IsCompleted)
 			{
 				sleepers++;
 				changed.Wait(sync, TimeSpan.FromMilliseconds(left));
