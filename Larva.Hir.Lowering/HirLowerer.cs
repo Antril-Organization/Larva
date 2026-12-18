@@ -274,6 +274,9 @@ namespace Larva.Hir.Lowering
                 Globals[g] = ids.Global(Globals[g]);
             for (int i = 0; i < Implementations.Count; i++)
                 Implementations[i] = Implementations[i] with { Function = F(Implementations[i].Function) };
+            var unlowered = Unlowered.Select(F).ToArray();
+            Unlowered.Clear();
+            Unlowered.UnionWith(unlowered);
             // Names that carried a thread-order number take their final index.
             for (int i = 0; i < functionOrigins.Count; i++)
             {

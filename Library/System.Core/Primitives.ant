@@ -469,9 +469,12 @@ into namespace System
 	}
 
 	[Primitive("f16")]
-	public value Float16 : ISignedNumber<f16>, IHashable<f16>, IComparable<f16>, IToString
+	public value Float16 : ISignedNumber<f16>, IHashable<f16>, IComparable<f16>, IToString, IJson<f16>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((f64)this);
+			static FromJson(JsonValue json) : f16 => (f16)json.AsNumber;
+
 			static f16 Zero { get => 0; }
 			static f16 One { get => 1; }
 			/// The largest finite f16, and the smallest (its negative).
@@ -553,9 +556,12 @@ into namespace System
 	}
 
 	[Primitive("i16")]
-	public value Int16 : ISignedNumber<i16>, IHashable<i16>, IComparable<i16>, IToString
+	public value Int16 : ISignedNumber<i16>, IHashable<i16>, IComparable<i16>, IToString, IJson<i16>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : i16 => (i16)Json.Ranged(json, Int16.MinValue, Int16.MaxValue);
+
 			static i16 Zero { get => 0; }
 			static i16 One { get => 1; }
 			/// The smallest i16.
@@ -576,9 +582,12 @@ into namespace System
 	}
 
 	[Primitive("i8")]
-	public value Int8 : ISignedNumber<i8>, IHashable<i8>, IComparable<i8>, IToString
+	public value Int8 : ISignedNumber<i8>, IHashable<i8>, IComparable<i8>, IToString, IJson<i8>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : i8 => (i8)Json.Ranged(json, Int8.MinValue, Int8.MaxValue);
+
 			static i8 Zero { get => 0; }
 			static i8 One { get => 1; }
 			/// The smallest i8.

@@ -240,6 +240,7 @@ namespace Larva.Hir.Lowering
             {
                 var thunk = Functions[f]!;
                 Functions[f] = thunk with { Locals = thunk.Locals[..(thunk.ArgumentCount + 1)], Blocks = [new BasicBlock([], new UnreachableTerminator())] };
+                Unlowered.Add(f);
             }
             foreach (var (f, info) in makerOf)
             {
