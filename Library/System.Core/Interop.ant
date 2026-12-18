@@ -279,7 +279,7 @@ into namespace System.Runtime.InteropServices
 				{
 					if (handle == null)
 						throw new InvalidOperationException($"the native library `{Name}` was disposed");
-					return OperatingSystem.IsWindows() ? Windows.GetProcAddress(handle, symbol) : Posix.Find(handle, symbol);
+					return OperatingSystem.IsWindows() ? WindowsLoader.GetProcAddress(handle, symbol) : PosixLoader.Find(handle, symbol);
 				}
 			}
 
@@ -294,9 +294,9 @@ into namespace System.Runtime.InteropServices
 					if (old == null)
 						return;
 					if (OperatingSystem.IsWindows())
-						Windows.FreeLibrary(old);
+						WindowsLoader.FreeLibrary(old);
 					else
-						Posix.Close(old);
+						PosixLoader.Close(old);
 				}
 			}
 
@@ -319,72 +319,73 @@ into namespace System.Runtime.InteropServices
 				{
 					// Never from the PATH or the current folder, where anything may be: its own folder (0x100) for what it
 					// needs, the program's (0x200), the system's (0x800).
-					opened = Windows.LoadLibraryExW(new String<u16>(Unicode.ToUtf16(name)), null, file ? 0xB00u32 : 0xA00u32);
+					opened = WindowsLoader.LoadLibraryExW(new String<u16>(Unicode.ToUtf16(name)), null, file ? 0xB00u32 : 0xA00u32);
 					if (opened == null)
 						problem = file ? "it is not a library for this system, or one it needs is missing"
 							: "it is neither next to the program nor one of the system's";
 				}
 				else
 				{
-					opened = Posix.Open(name);
+					opened = PosixLoader.Open(name);
 					if (opened == null)
-						problem = Posix.Problem();
+						problem = PosixLoader.Problem();
 				}
 				if (opened == null)
 					return null;
 				return new NativeLibrary(path, opened);
 			}
 		}
+	}
 
-		static class Windows
-		{
-			public:
-				[Import("kernel32.dll")] LoadLibraryExW(String<u16> file, void* reserved, u32 flags) : void*;
-				[Import("kernel32.dll")] GetProcAddress(void* module, str name) : void*;
-				[Import("kernel32.dll")] FreeLibrary(void* module) : i32;
-		}
+	/// The loader of Windows.
+	internal static class WindowsLoader
+	{
+		public:
+			[Import("kernel32.dll")] LoadLibraryExW(String<u16> file, void* reserved, u32 flags) : void*;
+			[Import("kernel32.dll")] GetProcAddress(void* module, str name) : void*;
+			[Import("kernel32.dll")] FreeLibrary(void* module) : i32;
+	}
 
-		/// The loader of the other systems. Its functions are in the C library, whose file has another name on each, so they are
-		/// looked up in the program itself (the library ""), which is linked with it.
-		static class Posix
-		{
-			unsafe extern("native.symbol") Symbol(str library, str name) : u64;
+	/// The loader of the other systems. Its functions are in the C library, whose file has another name on each, so they are
+	/// looked up in the program itself (the library ""), which is linked with it.
+	internal static class PosixLoader
+	{
+		unsafe extern("native.symbol") Symbol(str library, str name) : u64;
 
-			public:
-				unsafe Open(str file) : void*
-				{
-					func*<u8*, i32> : void* open = (func*<u8*, i32> : void*)Symbol("", "dlopen");
-					u8* text = CStrings.Utf8(file);
-					void* library = open(text, 2); // RTLD_NOW: a symbol it lacks is said now, not in the middle of a call
-					CStrings.Release(text);
-					return library;
-				}
+		public:
+			unsafe Open(str file) : void*
+			{
+				func*<u8*, i32> : void* open = (func*<u8*, i32> : void*)Symbol("", "dlopen");
+				u8* text = CStrings.Utf8(file);
+				void* library = open(text, 2); // RTLD_NOW: a symbol it lacks is said now, not in the middle of a call
+				CStrings.Release(text);
+				return library;
+			}
 
-				unsafe Find(void* library, str name) : void*
-				{
-					func*<void*, u8*> : void* find = (func*<void*, u8*> : void*)Symbol("", "dlsym");
-					u8* text = CStrings.Utf8(name);
-					void* address = find(library, text);
-					CStrings.Release(text);
-					return address;
-				}
+			unsafe Find(void* library, str name) : void*
+			{
+				func*<void*, u8*> : void* find = (func*<void*, u8*> : void*)Symbol("", "dlsym");
+				u8* text = CStrings.Utf8(name);
+				void* address = find(library, text);
+				CStrings.Release(text);
+				return address;
+			}
 
-				unsafe Close(void* library)
-				{
-					func*<void*> : i32 close = (func*<void*> : i32)Symbol("", "dlclose");
-					close(library);
-				}
+			unsafe Close(void* library)
+			{
+				func*<void*> : i32 close = (func*<void*> : i32)Symbol("", "dlclose");
+				close(library);
+			}
 
-				/// What the last Open says went wrong.
-				unsafe Problem() : str?
-				{
-					func*<> : u8* problem = (func*<> : u8*)Symbol("", "dlerror");
-					u8* text = problem();
-					if (text == null)
-						return null;
-					return Marshal.PtrToStringUTF8(text);
-				}
-		}
+			/// What the last Open says went wrong.
+			unsafe Problem() : str?
+			{
+				func*<> : u8* problem = (func*<> : u8*)Symbol("", "dlerror");
+				u8* text = problem();
+				if (text == null)
+					return null;
+				return Marshal.PtrToStringUTF8(text);
+			}
 	}
 
 	/// How the fields of a `value` are placed in memory.
