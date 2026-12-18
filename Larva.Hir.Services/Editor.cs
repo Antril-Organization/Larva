@@ -179,14 +179,18 @@ namespace Larva.Hir.Services
     /// <summary>A diagnostic of the document (lines and columns from 1).</summary>
     public sealed record Problem(ProblemSeverity Severity, string Code, string Message, int Line, int Column, int EndLine, int EndColumn)
     {
-        /// <summary>Other places of the document the problem is about (1-based, as the problem's own).</summary>
+        /// <summary>Other places the problem is about (1-based, as the problem's own), in the document or in another file.</summary>
         public IReadOnlyList<ProblemPlace> Related { get; init; } = [];
 
         /// <summary>Edits that fix it (an editor's quick fixes), the likeliest first.</summary>
         public IReadOnlyList<ProblemFix> Fixes { get; init; } = [];
     }
 
-    public sealed record ProblemPlace(int Line, int Column, int EndLine, int EndColumn, string Message);
+    public sealed record ProblemPlace(int Line, int Column, int EndLine, int EndColumn, string Message)
+    {
+        /// <summary>The file it is in, or null for the document itself.</summary>
+        public string? Path { get; init; }
+    }
 
     /// <summary><see cref="Text"/> in place of the range (empty: inserted there).</summary>
     public sealed record ProblemFix(string Title, int Line, int Column, int EndLine, int EndColumn, string Text);
