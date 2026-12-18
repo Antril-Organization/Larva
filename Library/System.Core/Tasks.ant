@@ -69,7 +69,11 @@ into namespace System.Threading.Tasks
 				{
 					Scheduler.Sync.Lock();
 					AddWaiterLocked(task);
+					// Already finished: `task` is in the scheduler's inbox, which may be asleep.
+					bool sleeping = state != 0 && Scheduler.Sleeping;
 					Scheduler.Sync.Unlock();
+					if (sleeping)
+						Scheduler.Changed.Broadcast();
 					return;
 				}
 				AddWaiterLocked(task);
@@ -387,13 +391,41 @@ into namespace System.Threading.Tasks
 			}
 
 			/// Done in its turn (after what is ready now).
-			Soon(Task task) { ready.Add(new CompleteTask(task)); }
+			Soon(Task task)
+			{
+				if (threaded && !OnItsThread())
+					Hand(new CompleteTask(task));
+				else
+					ready.Add(new CompleteTask(task));
+			}
+
+			/// From another thread: `task` runs in its turn on the scheduler's, woken if it sleeps.
+			Hand(Task task)
+			{
+				sync.Lock();
+				inbox.Add(task);
+				bool sleeping = sleepers > 0;
+				sync.Unlock();
+				if (sleeping)
+					changed.Broadcast();
+			}
 
 			/// Done after `milliseconds` (negative: never).
 			After(Task task, i32 milliseconds)
 			{
+				i64 when = milliseconds < 0 ? 9223372036854775807 : Environment.TickCount64 + milliseconds;
+				// The timers are the scheduler's thread's: another one hands it the new one.
+				if (threaded && !OnItsThread())
+					Hand(new TimerTask(task, when));
+				else
+					At(task, when);
+			}
+
+			/// Done when the clock (Environment.TickCount64) says `when`; on the scheduler's thread.
+			At(Task task, i64 when)
+			{
 				timers.Add(task);
-				due.Add(milliseconds < 0 ? 9223372036854775807 : Environment.TickCount64 + milliseconds);
+				due.Add(when);
 			}
 
 			/// Runs ready tasks and timers until `task` has finished (or nothing is left that could finish it).
@@ -513,6 +545,17 @@ into namespace System.Threading.Tasks
 			sync.Unlock();
 			Due(Environment.TickCount64);
 		}
+	}
+
+	/// A timer another thread asked for, on its way to the scheduler's.
+	final class TimerTask : Task
+	{
+		Task target;
+		i64 when;
+
+		public:
+			new(Task target, i64 when) { this.target = target; this.when = when; }
+			override Run() { Scheduler.At(target, when); }
 	}
 
 	/// Completes a task in its turn (`Task.Yield()`).

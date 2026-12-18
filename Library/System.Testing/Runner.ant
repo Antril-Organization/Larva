@@ -63,7 +63,7 @@ into namespace System.Testing
 					}
 					finally
 					{
-						if (target is any made && Owner.GetMethod("Dispose") is MethodInfo dispose && dispose.GetParameters().Length == 0)
+						if (target is any made && Owner.GetMethod("Dispose", []) is MethodInfo dispose && !dispose.IsStatic)
 							dispose.Invoke(made, null);
 					}
 				}
@@ -74,6 +74,10 @@ into namespace System.Testing
 				catch (Exception e)
 				{
 					Failure = "threw " + e.ToString();
+				}
+				catch (any thrown)
+				{
+					Failure = "threw " + thrown.ToString(); // a task may fail with anything
 				}
 				Milliseconds = Environment.TickCount64 - since;
 			}
@@ -182,7 +186,7 @@ into namespace System.Testing
 			{
 				Type type = wanted.IsNullable && wanted.GetGenericArguments().Length == 1 ? wanted.GetGenericArguments()[0] : wanted;
 				if (value is f64 real)
-					return type == typeof(f32) ? (f32)real : value;
+					return type == typeof(f32) && ((f32)real - (f32)real == 0 || real - real != 0) ? (f32)real : value; // not one too large
 				i64 n = 0;
 				if (value is i32 small)
 					n = small;
@@ -202,7 +206,8 @@ into namespace System.Testing
 				return value;
 			}
 
-			/// The ones that can run together, `jobs` at a time; then, one by one, the others.
+			/// The ones that can run together, `jobs` at a time; then, one by one, the others. This thread is the scheduler's:
+			/// while the others run tests it runs their tasks and timers.
 			RunAll(List<TestCase> tests, i32 jobs)
 			{
 				List<TestCase> together = new List<TestCase>();
@@ -213,19 +218,24 @@ into namespace System.Testing
 						(test.Alone || jobs == 1 ? alone : together).Add(test);
 				}
 				AtomicI32 next = new AtomicI32();
-				List<Thread> threads = new List<Thread>();
+				List<Task> finished = new List<Task>();
 				loop (i32 i = 0..Math.Min(jobs, together.Count))
 				{
+					// A thread of its own, not the pool's: a test that waits for a Task.Run needs the pool free.
+					Task done = new Task();
+					Scheduler.Started();
 					Thread thread = new Thread(() =>
 					{
 						loop (i32 at = next.Increment() - 1; at < together.Count; at = next.Increment() - 1)
 							together[at].Run();
+						done.Complete();
+						Scheduler.Finished();
 					});
 					thread.Start();
-					threads.Add(thread);
+					finished.Add(done);
 				}
-				loop (Thread thread in threads)
-					thread.Join();
+				loop (Task done in finished)
+					done.Wait();
 				loop (TestCase test in alone)
 					test.Run();
 			}

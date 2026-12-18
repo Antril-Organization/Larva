@@ -376,7 +376,7 @@ namespace Larva.Build
                 foreach (var dependency in project.Dependencies)
                     Add(dependency);
                 if (!project.AllowUnsafe)
-                    result.AddRange(project.Sources);
+                    result.AddRange([.. project.Sources, .. project.TestSources]);
             }
             Add(this);
             return result;

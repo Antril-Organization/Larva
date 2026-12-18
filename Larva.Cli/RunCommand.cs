@@ -139,7 +139,7 @@ internal static class RunCommand
 
     /// <summary>
     /// What a build depends on besides its files: every effective BUILD setting (the project's, with `larva config` filling
-    /// in what it does not set), the larva that builds and which sources there are (one added or removed; that a file the
+    /// in what it does not set), the larva that builds and which sources and resources there are (one added or removed; that a file the
     /// program writes appears beside them changes nothing). A line each, so a stamp is readable. The options given on the
     /// command line are not part of it: a run with options always builds, and a run without them accepts the program as it
     /// was last built (else `larva run --backend x64` followed by `larva run` would build twice for nothing).
@@ -150,6 +150,7 @@ internal static class RunCommand
         var lines = new List<string> { $"larva: {version}", $"format: {Larva.Hir.Encoding.LvaFormat.Version}.{Larva.Hir.Encoding.LvaFormat.Minor}" };
         lines.AddRange(project.EffectiveBuild().Select(s => $"{s.Key}: {s.Value}"));
         lines.AddRange(project.AllSources().Concat(tests ?? []).Select(s => $"source: {Path.GetRelativePath(project.Folder, s)}"));
+        lines.AddRange(project.AllResources().Select(r => $"resource: {r.Name} = {Path.GetRelativePath(project.Folder, r.File)}"));
         return string.Join("\n", lines) + "\n";
     }
 
