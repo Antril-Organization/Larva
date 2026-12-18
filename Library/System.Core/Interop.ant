@@ -346,7 +346,7 @@ into namespace System.Runtime.InteropServices
 	/// looked up in the program itself (the library ""), which is linked with it.
 	internal static class PosixLoader
 	{
-		unsafe extern("native.symbol") SymbolOf(u16[] library, u16[] name) : u64;
+		unsafe extern("larva.v1.native.symbol") SymbolOf(u16[] library, u16[] name) : u64;
 
 		unsafe Symbol(str name) : u64 => SymbolOf(Unicode.ToUtf16(""), Unicode.ToUtf16(name));
 
