@@ -7,7 +7,7 @@ import System.Text;
 
 into namespace System
 {
-	public final class String<T : [u8, u16, u32]> : IHashable<String<T>>, IComparable<String<T>>, IToString, IIterable<T>, IIndexable<i32, T>
+	public final class String<T : [u8, u16, u32]> : IHashable<String<T>>, IJson<String<T>>, IComparable<String<T>>, IToString, IIterable<T>, IIndexable<i32, T>
 	{
 		/// The hash, once computed (0: not yet).
 		u64 hash;
@@ -178,6 +178,16 @@ into namespace System
 
 			/// The text in UTF-8.
 			override ToString() : str => ToUtf8();
+
+			ToJson() : JsonValue => JsonValue.Of(ToUtf8());
+
+			static FromJson(JsonValue json) : String<T>
+			{
+				str text = json.AsString;
+				if (sizeof(T) == 1 && (any)text is String<T> same)
+					return same;
+				return new String<T>(Unicode.Encode<T>(Unicode.Decode(text.Units())));
+			}
 
 			/// The text from `start` to the end.
 			Substring(i32 start) : String<T> => Substring(start, units.Length - start);
