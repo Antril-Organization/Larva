@@ -54,8 +54,8 @@ A web page of Weave components (`.weave`) comes from `larva new Web-App Shop --l
 Build the same project for other targets:
 
 ```shell
-larva build -O3                          # native executable (LLVM)
-larva build --backend x64                # native executable (Larva's x86-64 back end)
+larva build                              # native executable, built fast to try it
+larva build --release                    # native executable, optimized (LLVM at -O3)
 larva build --target wasm-llvm -o app.js # WebAssembly, runs in Node or a browser
 larva build --check                      # type-check only, no output
 ```
@@ -90,7 +90,7 @@ flowchart LR
 | --- | --- |
 | `larva new [<template> [<Name>]]` | Creates a project from a template. With no template, it lists them. |
 | `larva run` | Builds the current project if anything changed, then runs it. |
-| `larva build` | Builds the current project or the files given: native, `--target wasm` or `wasm-llvm`, `--check`, `--dll`, `-O0`…`-O3`. |
+| `larva build` | Builds the current project or the files given: native, `--release` for an optimized program, `--target wasm` or `wasm-llvm`, `--check`, `--dll`, `-O0`…`-O3`. |
 | `larva lib -o <Name.dll> <files>` | Compiles a library against the standard library. |
 | `larva hive <command>` | Manages packages: `add`, `install`, `restore`, `pack`, `publish`, `verify`, `info`, `list`, `trust`, `key`. |
 | `larva bind <lib> <api.bind>` | Generates bindings for a native library. `--list <lib>` shows the library's exports. |

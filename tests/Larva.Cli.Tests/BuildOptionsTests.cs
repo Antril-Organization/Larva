@@ -67,7 +67,7 @@ public sealed class BuildOptionsTests
         {
             (code, output) = larva.Run(arguments);
             Assert.True(code == 2, $"larva {string.Join(" ", arguments)} exited {code}");
-            Assert.StartsWith("usage: larva build [-o <app.exe|lib.dll|app.js>] [--check]", output);
+            Assert.StartsWith("usage: larva build [--release] [-o <app.exe|lib.dll|app.js>] [--check]", output);
         }
         (code, output) = larva.Run("build", "--check", "--core", "nowhere", "Program.ant");
         Assert.Equal(1, code);
@@ -83,7 +83,7 @@ public sealed class BuildOptionsTests
         Directory.CreateDirectory(folder);
         var (code, output) = world.In(folder).Run("build");
         Assert.Equal(2, code);
-        Assert.StartsWith("usage: larva build [-o <app.exe|lib.dll|app.js>] [--check]", output);
+        Assert.StartsWith("usage: larva build [--release] [-o <app.exe|lib.dll|app.js>] [--check]", output);
     }
 
     [Fact]

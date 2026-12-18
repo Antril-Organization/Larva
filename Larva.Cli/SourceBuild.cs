@@ -248,6 +248,8 @@ internal static class SourceBuild
         // `--tests` (what `larva test` builds): the project with its tests, as a program that runs them.
         bool tests = false;
         bool backendGiven = false, targetGiven = false, optimizationGiven = false;
+        // `--release`: the program optimized (LLVM, -O3). Without it a program is built to try it: as fast as it builds.
+        bool release = false;
         BorrowCheckMode? borrowGiven = null;
         // The processor (LLVM): `--cpu`, else the project's BUILD `cpu`, else this machine's default (`larva config cpu`).
         string? cpu = null;
@@ -262,6 +264,7 @@ internal static class SourceBuild
                 case "--backend" when i + 1 < args.Length: backend = args[++i]; backendGiven = true; break;
                 case "--timings": showTimings = true; break;
                 case "--no-cache": noCache = true; break;
+                case "--release": release = true; break;
                 case "--dll": dll = true; break;
                 case "--check": check = true; break;
                 case "--entry" when i + 1 < args.Length: entryChosen = args[++i]; break;
@@ -364,13 +367,19 @@ internal static class SourceBuild
         void ApplySettings(Larva.Build.QueenProject settings)
         {
             if (!backendGiven && settings.Sets("backend") && settings.Backend != Larva.Build.ProjectBackend.Vm)
+            {
                 backend = settings.Backend == Larva.Build.ProjectBackend.X64 ? "x64" : "llvm";
+                backendGiven = true;
+            }
             if (!targetGiven && settings.Sets("target") && settings.Target == Larva.Build.ProjectTarget.Wasm)
                 target = backend == "x64" ? "wasm" : "wasm-llvm";
             else if (!targetGiven && settings.Platform is { } platform)
                 target = platform;
             if (!optimizationGiven && settings.Sets("optimization"))
+            {
                 optimization = settings.Optimization;
+                optimizationGiven = true;
+            }
             rootGc = settings.Gc;
             projectCompilation = settings.Compilation;
             frontendOptions = settings.FrontendOptions();
@@ -396,7 +405,7 @@ internal static class SourceBuild
         if (output is null || inputs.Count == 0 && !compiledOnly || backend is not ("llvm" or "x64")
             || target is not ("native" or "wasm" or "wasm-llvm") && NativeTarget.Named(target) is null)
         {
-            Console.Error.WriteLine("usage: larva build [-o <app.exe|lib.dll|app.js>] [--check] [--dll] [--entry Namespace.Type.Function] [--target native|wasm|wasm-llvm|windows-x64|linux-x64|linux-arm64|macos-x64|macos-arm64] [--backend llvm|x64] [-O0..3] [--borrowcheck enforce|warn|off] [--cpu generic|native|<name>] [--core <dir>] [--timings] [--no-cache] [<source file|project.queen|Library.dll>...]");
+            Console.Error.WriteLine("usage: larva build [--release] [-o <app.exe|lib.dll|app.js>] [--check] [--dll] [--entry Namespace.Type.Function] [--target native|wasm|wasm-llvm|windows-x64|linux-x64|linux-arm64|macos-x64|macos-arm64] [--backend llvm|x64] [-O0..3] [--borrowcheck enforce|warn|off] [--cpu generic|native|<name>] [--core <dir>] [--timings] [--no-cache] [<source file|project.queen|Library.dll>...]");
             return 2;
         }
         // Native code for Linux or macOS (this machine's, or another's from Windows through WSL): LLVM only.
@@ -405,6 +414,15 @@ internal static class SourceBuild
             "native" => HostTarget() is { Posix: not null } host ? host : null,
             _ => NativeTarget.Named(target) is { Posix: not null } named ? named : null,
         };
+        // What neither the command line nor the settings say, for a program not built with --release: the x64 back end, which
+        // takes about a third of LLVM's time (-O1 takes nearly as long as -O3), and -O0 where it is LLVM. What others load (a
+        // library, a plugin, a page's WebAssembly) is always optimized.
+        if (!release && !optimizationGiven && !dll && !plugin && target is not ("wasm" or "wasm-llvm"))
+        {
+            if (!backendGiven && cpu is null && posix is null)
+                backend = "x64";
+            optimization = 0;
+        }
         if (posix is not null && backend == "x64")
         {
             Console.Error.WriteLine($"larva: the x64 back end makes Windows code; {posix.Name} is built with LLVM (--backend llvm)");

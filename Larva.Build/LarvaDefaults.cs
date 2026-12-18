@@ -51,12 +51,13 @@ namespace Larva.Build
             [LanguagesProvider] = DefaultLanguagesProvider,
         };
 
-        /// <summary>What a new project's BUILD chunk says when neither the file nor the built-in defaults name a key.</summary>
+        /// <summary>
+        /// What a new project's BUILD chunk says when neither the file nor the built-in defaults name a key. Not the back end
+        /// nor the optimization: written there they would hold for every build, and `--release` is what chooses them.
+        /// </summary>
         public static readonly IReadOnlyDictionary<string, string> ForNewProjects = new Dictionary<string, string>
         {
             ["gc"] = "default",
-            ["backend"] = "llvm",
-            ["optimization"] = "3",
             ["borrowcheck"] = "off",
             ["unsafe"] = "allow",
         };
