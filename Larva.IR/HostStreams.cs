@@ -606,6 +606,27 @@ namespace Larva.IR
                     case 8 or 9 or 10:
                         said = what == 8 ? Path.GetFullPath(path) : what == 9 ? Directory.GetCurrentDirectory() : Environment.ProcessPath;
                         return said?.Length ?? -1;
+                    case 11:
+                        if (!File.Exists(path) && !Directory.Exists(path))
+                            return -1;
+                        File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch.AddMilliseconds(long.Parse(to, System.Globalization.CultureInfo.InvariantCulture)));
+                        return 0;
+                    case 12:
+                    {
+                        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+                        if (!OperatingSystem.IsWindows())
+                            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                        new FileStream(path, options).Dispose();
+                        return 0;
+                    }
+                    case 13:
+                        if (File.Exists(path) || Directory.Exists(path))
+                            return -1;
+                        if (OperatingSystem.IsWindows())
+                            Directory.CreateDirectory(path);
+                        else
+                            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                        return 0;
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)

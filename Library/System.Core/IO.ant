@@ -104,10 +104,26 @@ into namespace System.IO
 			GetLastWriteTime(str path) : i64
 			{
 				i64 time = TimeOf(Unicode.ToUtf16(path));
-				if (time < 0)
+				if (time < 0 && KindOf(Unicode.ToUtf16(path)) == 0)
 					throw new IOException("no file " + path);
 				return time;
 			}
+
+			/// Says when the file (or folder) was last written, in milliseconds since 1970 (UTC).
+			SetLastWriteTime(str path, i64 time)
+			{
+				if (More(11, Unicode.ToUtf16(path), Unicode.ToUtf16(time.ToString())) != 0)
+					throw new IOException("cannot set when " + path + " was written");
+			}
+
+			SetLastWriteTime(str path, DateTime time) { SetLastWriteTime(path, time.ToUnixTimeMilliseconds()); }
+
+			/// Makes an empty file with a name no other has, in the folder for temporary files: its path. Only this user can open
+			/// it, and it stays until it is deleted.
+			CreateTemporary() : str => Path.Temporary(12);
+
+			/// Makes an empty file or folder that was not there (`what`: 12 or 13).
+			internal Make(i64 what, str path) : bool => More(what, Unicode.ToUtf16(path), Unicode.ToUtf16("")) == 0;
 	}
 
 	public static class Directory
@@ -207,6 +223,10 @@ into namespace System.IO
 				}
 				return files;
 			}
+
+			/// Makes an empty folder with a name no other has, in the folder for temporary files: its path. Only this user can
+			/// open it, and it stays until it is deleted (`Directory.Delete(path, true)`).
+			CreateTemporary() : str => Path.Temporary(13);
 
 			/// Gives the folder another name or place.
 			Move(str path, str to) { File.Move(path, to); }
@@ -318,6 +338,20 @@ into namespace System.IO
 						return folder;
 				}
 				return "/tmp";
+			}
+
+			/// A new file or folder there (`what`: File.Make's), named at random.
+			internal Temporary(i64 what) : str
+			{
+				str folder = GetTempPath();
+				Random random = new Random();
+				loop (i32 attempt = 0..10)
+				{
+					str path = Combine(folder, "tmp" + random.NextUInt64().ToString("x16"));
+					if (File.Make(what, path))
+						return path;
+				}
+				throw new IOException("cannot make a temporary file in " + folder);
 			}
 
 			HasExtension(str path) : bool => GetExtension(path).Length > 0;

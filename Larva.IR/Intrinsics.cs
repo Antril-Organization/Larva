@@ -257,7 +257,8 @@ namespace Larva.IR
             // Files, more: file.more(what, path, to): 1 moves path to `to` (2: replacing what is there), 3 copies a file (4:
             // replacing), 0 or -1; 5 whether path is a link (1, 0, or -1 when there is none); 6 a file's size, or -1; 7 makes
             // path the current folder; 8 path in full, 9 the current folder, 10 the program's own file: the text's length, or
-            // -1, and env.unit its units.
+            // -1, and env.unit its units; 11 sets when path was last written to the milliseconds since 1970 that `to` says in
+            // digits; 12 makes an empty file and 13 a folder that only this user can open, when nothing has that name.
             new(147, "file.more", [IrType.I64, Str, Str], IrType.I64, "larva_file_more"),
         ];
 

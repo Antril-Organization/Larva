@@ -840,6 +840,9 @@ export async function run(options = {}) {
                         case 8: return said(paths.resolve(path));
                         case 9: return said(process.cwd());
                         case 10: return said(process.argv[1] ?? "");
+                        case 11: { const s = files.statSync(path); files.utimesSync(path, s.atime, new Date(Number(to))); return 0n; }
+                        case 12: files.writeFileSync(path, "", { flag: "wx", mode: 0o600 }); return 0n;
+                        case 13: files.mkdirSync(path, { mode: 0o700 }); return 0n;
                     }
                 } catch { }
                 return -1n;
