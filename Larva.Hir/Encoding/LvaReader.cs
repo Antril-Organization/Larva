@@ -52,9 +52,8 @@ namespace Larva.Hir.Encoding
             if (data.Length < 3 || !data.AsSpan(0, 3).SequenceEqual(LvaFormat.Magic))
                 throw new HirFormatException("not a Larva HIR assembly (.lva)");
             var s = new ByteSource(data, 3);
-            int version = s.UInt();
-            if (version != LvaFormat.Version)
-                throw new HirFormatException($"format version {version}; this Larva reads version {LvaFormat.Version}");
+            if (LvaFormat.Header(ref s, out int version) is { } refusal)
+                throw new HirFormatException(refusal);
             strings = new string[s.Count()];
             for (int i = 0; i < strings.Length; i++)
                 strings[i] = s.Utf8();
@@ -68,14 +67,34 @@ namespace Larva.Hir.Encoding
             bodiesStart = s.Position;
             var m = new ByteSource(data.AsSpan(0, metaStart + metaLength), metaStart);
             var assembly = Metadata(ref m);
-            // The language's data, when the metadata goes on past the types.
-            if (m.Position < metaStart + metaLength)
+            // The sections, when the metadata goes on past the types.
+            int end = metaStart + metaLength;
+            if (version == LvaFormat.Oldest)
             {
-                int count = m.Count();
-                for (int i = 0; i < count; i++)
-                    assembly.LanguageData.Add(new HirResource(Str(ref m), m.Raw(m.UInt()).ToArray()));
+                if (m.Position < end)
+                    LanguageData(ref m, assembly);
+                return assembly;
+            }
+            while (m.Position < end)
+            {
+                string name = Str(ref m);
+                int length = m.Count();
+                int next = m.Position + length;
+                if (name == LvaFormat.LanguageSection)
+                {
+                    var section = new ByteSource(data.AsSpan(0, next), m.Position);
+                    LanguageData(ref section, assembly);
+                }
+                m.Position = next;
             }
             return assembly;
+        }
+
+        private void LanguageData(ref ByteSource m, HirAssembly assembly)
+        {
+            int count = m.Count();
+            for (int i = 0; i < count; i++)
+                assembly.LanguageData.Add(new HirResource(Str(ref m), m.Raw(m.UInt()).ToArray()));
         }
 
         private HirType TypeEntry(ref ByteSource s)

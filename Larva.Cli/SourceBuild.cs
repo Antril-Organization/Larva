@@ -827,7 +827,7 @@ internal static class SourceBuild
             return null;
         // The key: every source file, the frontend that reads it (its library's hash), the format it writes.
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(Encoding.UTF8.GetBytes($"{language.Id}|{language.Identity}|{LvaFormat.Version}"));
+        hash.AppendData(Encoding.UTF8.GetBytes($"{language.Id}|{language.Identity}|{LvaFormat.Version}.{LvaFormat.Minor}"));
         foreach (var file in files)
         {
             hash.AppendData(Encoding.UTF8.GetBytes(Path.GetFileName(file)));
@@ -865,10 +865,19 @@ internal static class SourceBuild
             Console.Error.WriteLine($"larva: {path}: {e.Message}");
             return null;
         }
-        // "LVA" and the format version (one byte while it is below 128): a library from another Larva is told, not misread.
-        if (bytes.Length < 4 || bytes[0] != 'L' || bytes[1] != 'V' || bytes[2] != 'A' || bytes[3] != LvaFormat.Version)
+        // A library from another Larva is told, not misread.
+        string? refusal;
+        try
         {
-            Console.Error.WriteLine($"larva: {path} is not a System.Core this larva reads (Larva libraries of format {LvaFormat.Version}); reinstall Larva");
+            refusal = LvaFormat.Refusal(bytes);
+        }
+        catch (HirFormatException e)
+        {
+            refusal = e.Message;
+        }
+        if (refusal is not null)
+        {
+            Console.Error.WriteLine($"larva: {path} is not a System.Core this larva reads ({refusal}); reinstall Larva");
             return null;
         }
         return bytes;

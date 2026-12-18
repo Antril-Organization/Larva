@@ -4,11 +4,55 @@ namespace Larva.Hir.Encoding
     /// The <c>.lva</c> file: <c>LVA</c> + a format version, a string table, a type table (every distinct type once, its
     /// parts before it), the metadata, then the method bodies. Bodies are read only when asked for, so referencing a large
     /// library costs only its metadata.
+    /// <para>
+    /// The version is three numbers: the major one, the minor one the file was written by, and the least minor one that
+    /// reads it. Every Larva reads the files of its major version whose third number it reaches, also those of a later Larva:
+    /// </para>
+    /// <list type="bullet">
+    /// <item>A minor version only adds: a section at the end of the metadata (a name, its length and its bytes), or data at the
+    /// end of a section there is. A reader skips the sections it does not know and what follows what it does.</item>
+    /// <item>What a reader cannot skip (a new expression in a body, say) is a minor version too, but the files that use it, and
+    /// only those, say that version as the least that reads them.</item>
+    /// <item>What changes or takes out something there is needs a new major version.</item>
+    /// </list>
     /// </summary>
     public static class LvaFormat
     {
         internal static ReadOnlySpan<byte> Magic => "LVA"u8;
-        public const int Version = 5;
+        /// <summary>The major version this Larva writes.</summary>
+        public const int Version = 6;
+
+        /// <summary>The minor version this Larva writes, and the last it reads of its major one.</summary>
+        public const int Minor = 0;
+
+        /// <summary>The oldest major version still read (its files: no minor version, and the language's data as the only, unnamed, section).</summary>
+        public const int Oldest = 5;
+
+        /// <summary>The section with <see cref="HirAssembly.LanguageData"/>.</summary>
+        internal const string LanguageSection = "language";
+
+        /// <summary>Why this Larva does not read the assembly that starts with these bytes (a <c>.lva</c>'s, unwrapped), or null when it does.</summary>
+        public static string? Refusal(ReadOnlySpan<byte> data)
+        {
+            if (data.Length < Magic.Length || !data[..Magic.Length].SequenceEqual(Magic))
+                return "not a Larva HIR assembly (.lva)";
+            var s = new ByteSource(data, Magic.Length);
+            return Header(ref s);
+        }
+
+        /// <summary>Reads the version past the magic: why it is not read here, or null.</summary>
+        internal static string? Header(ref ByteSource s) => Header(ref s, out _);
+
+        internal static string? Header(ref ByteSource s, out int version)
+        {
+            version = s.UInt();
+            if (version is < Oldest or > Version)
+                return $"format version {version}; this Larva reads versions {Oldest} to {Version}" + (version > Version ? ": update Larva" : "");
+            if (version == Oldest)
+                return null;
+            int minor = s.UInt(), needs = s.UInt();
+            return needs > Minor ? $"format version {version}.{minor}, which needs a Larva that reads {version}.{needs}; this one reads up to {Version}.{Minor}: update Larva" : null;
+        }
 
         public static byte[] Write(HirAssembly assembly) => new LvaWriter(assembly).Write();
 
@@ -56,6 +100,8 @@ namespace Larva.Hir.Encoding
             var file = new ByteSink();
             file.Raw(LvaFormat.Magic);
             file.UInt(LvaFormat.Version);
+            file.UInt(LvaFormat.Minor);
+            file.UInt(0); // the least minor version that reads it: raised by what uses something a reader cannot skip
             file.UInt(stringList.Count);
             foreach (var s in stringList)
                 file.Utf8(s);
@@ -242,17 +288,26 @@ namespace Larva.Hir.Encoding
             m.UInt(assembly.Types.Count);
             foreach (var type in assembly.Types)
                 TypeDefinition(m, type);
-            // Optional at the end of the metadata (a reader that stops before it reads the rest the same).
+            // The sections, to the end of the metadata: a reader skips those it does not know.
             if (assembly.LanguageData.Count > 0)
             {
-                m.UInt(assembly.LanguageData.Count);
+                var language = new ByteSink();
+                language.UInt(assembly.LanguageData.Count);
                 foreach (var d in assembly.LanguageData)
                 {
-                    Str(m, d.Name);
-                    m.UInt(d.Data.Length);
-                    m.Raw(d.Data);
+                    Str(language, d.Name);
+                    language.UInt(d.Data.Length);
+                    language.Raw(d.Data);
                 }
+                Section(m, LvaFormat.LanguageSection, language);
             }
+        }
+
+        private void Section(ByteSink m, string name, ByteSink content)
+        {
+            Str(m, name);
+            m.UInt(content.Length);
+            m.Raw(content.Span);
         }
 
         private void Attributes(ByteSink m, IReadOnlyList<HirAttribute> attributes)

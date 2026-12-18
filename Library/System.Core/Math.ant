@@ -15,20 +15,20 @@ into namespace System
 {
 	public static class Math
 	{
-		extern("math.sqrt") SqrtOf(f64 x) : f64;
-		extern("math.sin") SinOf(f64 x) : f64;
-		extern("math.cos") CosOf(f64 x) : f64;
-		extern("math.tan") TanOf(f64 x) : f64;
-		extern("math.asin") AsinOf(f64 x) : f64;
-		extern("math.acos") AcosOf(f64 x) : f64;
-		extern("math.atan") AtanOf(f64 x) : f64;
-		extern("math.atan2") Atan2Of(f64 y, f64 x) : f64;
-		extern("math.exp") ExpOf(f64 x) : f64;
-		extern("math.log") LogOf(f64 x) : f64;
-		extern("math.log10") Log10Of(f64 x) : f64;
-		extern("math.pow") PowOf(f64 x, f64 y) : f64;
-		extern("math.floor") FloorOf(f64 x) : f64;
-		extern("math.ceil") CeilingOf(f64 x) : f64;
+		extern("larva.v1.math.sqrt") SqrtOf(f64 x) : f64;
+		extern("larva.v1.math.sin") SinOf(f64 x) : f64;
+		extern("larva.v1.math.cos") CosOf(f64 x) : f64;
+		extern("larva.v1.math.tan") TanOf(f64 x) : f64;
+		extern("larva.v1.math.asin") AsinOf(f64 x) : f64;
+		extern("larva.v1.math.acos") AcosOf(f64 x) : f64;
+		extern("larva.v1.math.atan") AtanOf(f64 x) : f64;
+		extern("larva.v1.math.atan2") Atan2Of(f64 y, f64 x) : f64;
+		extern("larva.v1.math.exp") ExpOf(f64 x) : f64;
+		extern("larva.v1.math.log") LogOf(f64 x) : f64;
+		extern("larva.v1.math.log10") Log10Of(f64 x) : f64;
+		extern("larva.v1.math.pow") PowOf(f64 x, f64 y) : f64;
+		extern("larva.v1.math.floor") FloorOf(f64 x) : f64;
+		extern("larva.v1.math.ceil") CeilingOf(f64 x) : f64;
 
 		/// The nearest integer; halves go to the even one.
 		RoundOf(f64 x) : f64

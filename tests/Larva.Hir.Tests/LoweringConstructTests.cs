@@ -347,10 +347,10 @@ public sealed class LoweringConstructTests : CheckedTest
             var lx = m.Local("x", I);
             m.Do(Let(f, new LambdaExpr([lx.Local], Blk(While(True, Ret(Add(lx, Int(1))))), fII)), Ret(Invoke(f, I, Arg(0)))).Done();
         }
-        // static extern Nap(bool ms) = "time.sleep";  static extern Alive() : bool = "thread.id";  Services(): Nap(true); return Alive() ? 1 : 0;
+        // static extern Nap(bool ms) = "larva.v1.time.sleep";  static extern Alive() : bool = "thread.id" (a name from before they said their version);  Services(): Nap(true); return Alive() ? 1 : 0;
         {
             var nap = HirProgram.Method(prog, progDef, "Nap", HirType.Void, MethodFlags.Static | MethodFlags.Extern, MethodKind.Normal, HirProgram.P("ms", Bool));
-            progDef.Methods[^1].ExternName = "time.sleep";
+            progDef.Methods[^1].ExternName = "larva.v1.time.sleep";
             var alive = HirProgram.Method(prog, progDef, "Alive", Bool, MethodFlags.Static | MethodFlags.Extern);
             progDef.Methods[^1].ExternName = "thread.id";
             M("Services").Do(S(Call(nap, HirType.Void, True)), Ret(new ConditionalExpr(Call(alive, Bool), Int(1), Int(0), I))).Done();

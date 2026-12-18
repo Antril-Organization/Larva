@@ -210,13 +210,13 @@ into namespace System.Diagnostics
 	/// A program started by this one.
 	public final class Process
 	{
-		extern("proc.start") StartNative(u16[] command, u16[] arguments) : i64;
-		extern("proc.spawn") SpawnNative(u16[] command, u16[] arguments, u16[] directory, u16[] environment, i64 flags, i64 memory) : i64;
-		extern("proc.pipe") PipeOf(i64 handle, i64 which) : i64;
-		extern("proc.poll") PollNative(i64 handle, i64 milliseconds) : i64;
-		extern("proc.kill") KillNative(i64 handle) : i64;
-		extern("proc.wait") WaitNative(i64 handle) : i64;
-		extern("process.run") RunCommand(u16[] command) : i64;
+		extern("larva.v1.proc.start") StartNative(u16[] command, u16[] arguments) : i64;
+		extern("larva.v1.proc.spawn") SpawnNative(u16[] command, u16[] arguments, u16[] directory, u16[] environment, i64 flags, i64 memory) : i64;
+		extern("larva.v1.proc.pipe") PipeOf(i64 handle, i64 which) : i64;
+		extern("larva.v1.proc.poll") PollNative(i64 handle, i64 milliseconds) : i64;
+		extern("larva.v1.proc.kill") KillNative(i64 handle) : i64;
+		extern("larva.v1.proc.wait") WaitNative(i64 handle) : i64;
+		extern("larva.v1.process.run") RunCommand(u16[] command) : i64;
 
 		i64 handle;
 		HandleStream output;

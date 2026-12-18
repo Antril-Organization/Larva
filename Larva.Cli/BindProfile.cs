@@ -253,7 +253,7 @@ internal static class BindProfile
             return null;
         }
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(Encoding.UTF8.GetBytes($"{language.Id}|{language.Identity}|{LvaFormat.Version}"));
+        hash.AppendData(Encoding.UTF8.GetBytes($"{language.Id}|{language.Identity}|{LvaFormat.Version}.{LvaFormat.Minor}"));
         hash.AppendData(SHA256.HashData(coreBytes));
         foreach (var file in files)
         {
