@@ -79,6 +79,13 @@ namespace Larva.Runtime.Vm
         private readonly Dictionary<IrType, TypeLayout> layouts = [];
         private int nextId = 1;
 
+        /// <summary>
+        /// Native memory's ids start here: an address packed with one is never one the system gives (those of a program stay
+        /// below 2^56), so an integer that becomes a function is known for what it is.
+        /// </summary>
+        private const int FirstNativeId = 1 << 30;
+        private int nextNativeId = FirstNativeId;
+
         public int TotalAllocations { get; private set; }
         public int TotalFrees { get; private set; }
 
@@ -184,7 +191,7 @@ namespace Larva.Runtime.Vm
         {
             int bytes = (int)Math.Clamp(size, 1, int.MaxValue);
             var block = (nint)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)bytes);
-            var allocation = new Allocation(nextId++, AllocationKind.Native, IrType.U8, 0) { NativeBase = block, NativeSize = bytes, OwnsNative = true };
+            var allocation = new Allocation(nextNativeId++, AllocationKind.Native, IrType.U8, 0) { NativeBase = block, NativeSize = bytes, OwnsNative = true };
             allocations[allocation.Id] = allocation;
             natives[block] = allocation;
             return new Address(allocation.Id, 0);
@@ -204,7 +211,7 @@ namespace Larva.Runtime.Vm
             foreach (var allocation in natives.Values)
                 if (address >= allocation.NativeBase && address < allocation.NativeBase + allocation.NativeSize)
                     return new Address(allocation.Id, (int)(address - allocation.NativeBase));
-            var foreign = new Allocation(nextId++, AllocationKind.Native, IrType.U8, 0) { NativeBase = address, NativeSize = int.MaxValue };
+            var foreign = new Allocation(nextNativeId++, AllocationKind.Native, IrType.U8, 0) { NativeBase = address, NativeSize = int.MaxValue };
             allocations[foreign.Id] = foreign;
             natives[address] = foreign;
             return new Address(foreign.Id, 0);
@@ -275,7 +282,7 @@ namespace Larva.Runtime.Vm
                 throw new VmException($"{why}: null dereference");
             if (!allocations.TryGetValue(address.Allocation, out var allocation))
             {
-                throw new VmException(address.Allocation > 0 && address.Allocation < nextId
+                throw new VmException(address.Allocation > 0 && address.Allocation < (address.Allocation < FirstNativeId ? nextId : nextNativeId)
                     ? $"{why}: use after free of #{address.Allocation}"
                     : $"{why}: invalid address {address}");
             }
@@ -518,6 +525,10 @@ namespace Larva.Runtime.Vm
                     return Value.FromInt(AsInteger(value), type);
                 case PrimitiveType { IsFloat: true }:
                     return CoerceFloat(value, type);
+                case PointerType when value.Kind == ValueKind.Function:
+                    // A function's address: C code's as any address C gave, the interpreter's own with its tag.
+                    return Value.FromPointer(value.Function is < 0 and not int.MinValue ? FromNative(NativeAddressOf(value.Function))
+                        : Address.Unpack((ulong)AsInteger(value)), type);
                 case ReferenceType or GcType or BoxType or PointerType or OptionalType:
                     return Value.FromPointer(AsAddress(value), type);
                 case FunctionType when value.Kind == ValueKind.Function:
@@ -526,7 +537,11 @@ namespace Larva.Runtime.Vm
                 {
                     // An address as a function: one of the interpreter's (tagged) or C code.
                     ulong raw = (ulong)(AsInteger(value) & ulong.MaxValue);
+                    var place = Address.Unpack(raw);
                     return (raw & Address.FunctionTag) != 0 ? Value.FromFunction((int)(raw & ~Address.FunctionTag))
+                        // An address C gave (what GetProcAddress or dlsym found), as the interpreter keeps it.
+                        : place.Offset >= 0 && allocations.TryGetValue(place.Allocation, out var held) && held.Kind == AllocationKind.Native && place.Offset < held.NativeSize
+                            ? NativeFunction(held.NativeBase + place.Offset)
                         : raw == 0 ? Value.FromFunction(int.MinValue) : NativeFunction((nint)raw);
                 }
                 default:

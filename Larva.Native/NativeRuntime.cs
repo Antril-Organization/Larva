@@ -1069,7 +1069,7 @@ namespace Larva.Native
             string file = new((char*)(library + 1), 0, (int)library[0]);
             string entry = new((char*)(name + 1), 0, (int)name[0]);
             if (!libraries.TryGetValue(file, out var handle))
-                libraries[file] = handle = System.Runtime.InteropServices.NativeLibrary.Load(file);
+                libraries[file] = handle = file.Length == 0 ? System.Runtime.InteropServices.NativeLibrary.GetMainProgramHandle() : System.Runtime.InteropServices.NativeLibrary.Load(file);
             return System.Runtime.InteropServices.NativeLibrary.TryGetExport(handle, entry, out var address) ? address
                 : throw new InvalidOperationException($"`{entry}` not found in `{file}`");
         }
