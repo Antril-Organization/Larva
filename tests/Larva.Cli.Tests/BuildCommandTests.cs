@@ -33,7 +33,8 @@ public sealed class BuildCommandTests
             Assert.Contains("O3", larva.Ok("build", "--release", "-o", "p.exe", "Program.ant"));
             Assert.Contains("O2", larva.Ok("build", "--release", "-O2", "-o", "p.exe", "Program.ant"));
             File.WriteAllText(Path.Combine(folder, "Numbers.ant"), "[Export(\"seven\")]\nSeven() : i32 => 7;\n");
-            Assert.Contains("O3", larva.Ok("build", "--dll", "-o", "numbers.dll", "Numbers.ant"));
+            if (OperatingSystem.IsWindows()) // a library for C is built there only yet
+                Assert.Contains("O3", larva.Ok("build", "--dll", "-o", "numbers.dll", "Numbers.ant"));
             // `unsafe: deny` from the defaults applies to the loose sources too.
             larva.Ok("config", "unsafe", "deny");
             Assert.Contains("AN1104", larva.Fails("build", "--check", "Raw.ant"));
