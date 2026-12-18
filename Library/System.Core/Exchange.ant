@@ -8,8 +8,8 @@ into namespace System.Runtime
 {
 	public static class Exchange
 	{
-		unsafe extern("mem.alloc") Allocate(i64 bytes) : u8*;
-		unsafe extern("mem.free") Release(u8* block);
+		unsafe extern("larva.v1.mem.alloc") Allocate(i64 bytes) : u8*;
+		unsafe extern("larva.v1.mem.free") Release(u8* block);
 
 		public:
 			/// A packet with a copy of `bytes`.

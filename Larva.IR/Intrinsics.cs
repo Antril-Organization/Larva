@@ -266,6 +266,34 @@ namespace Larva.IR
         public static Info? Find(string name) => byName.GetValueOrDefault(name);
 
         /// <summary>
+        /// What a library's name for a runtime service starts with: <c>larva.v1.env.get</c> is <c>env.get</c> as version 1 of
+        /// the services has it. A service that changes its values or what it does is a new version; version 1 stays as it is,
+        /// for the libraries compiled with it. A name without it is one of version 1 (libraries from before the names said it).
+        /// </summary>
+        public const string ServicePrefix = "larva.v1.";
+
+        /// <summary>The service a library names, or null with why there is none.</summary>
+        public static Info? Service(string name, out string? problem)
+        {
+            string own = name.StartsWith(ServicePrefix, StringComparison.Ordinal) ? name[ServicePrefix.Length..] : name;
+            var info = Find(own);
+            problem = info is not null ? null
+                : own == name && OtherVersion(name) is { } version ? $"the runtime service \"{name}\" is of version {version}; this Larva has those of version 1: update Larva"
+                : $"there is no runtime service \"{name}\"";
+            return info;
+        }
+
+        /// <summary>The N of <c>larva.vN.…</c>, or null.</summary>
+        private static string? OtherVersion(string name)
+        {
+            const string start = "larva.v";
+            if (!name.StartsWith(start, StringComparison.Ordinal))
+                return null;
+            int dot = name.IndexOf('.', start.Length);
+            return dot > start.Length && name[start.Length..dot].All(char.IsAsciiDigit) ? name[start.Length..dot] : null;
+        }
+
+        /// <summary>
         /// Whether a service takes arguments of these types: its parameters exactly, except that a <see cref="Callback"/>
         /// takes any <c>fn(env) -&gt; ()</c> and the <see cref="CallbackEnvironment"/> after it that function's env.
         /// </summary>

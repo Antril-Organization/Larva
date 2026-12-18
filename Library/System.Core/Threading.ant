@@ -12,11 +12,11 @@ into namespace System.Threading
 	/// A thread of its own running a function: `new Thread(() => …)`, Start, Join.
 	public final class Thread
 	{
-		extern("thread.start") StartNative(func body) : i64;
-		extern("thread.join") JoinNative(i64 handle, i64 milliseconds) : i64;
-		extern("thread.id") CurrentNative() : i64;
-		extern("thread.yield") YieldNative();
-		extern("time.sleep") SleepFor(i64 milliseconds);
+		extern("larva.v1.thread.start") StartNative(func body) : i64;
+		extern("larva.v1.thread.join") JoinNative(i64 handle, i64 milliseconds) : i64;
+		extern("larva.v1.thread.id") CurrentNative() : i64;
+		extern("larva.v1.thread.yield") YieldNative();
+		extern("larva.v1.time.sleep") SleepFor(i64 milliseconds);
 
 		func body;
 		i64 handle;
@@ -125,11 +125,11 @@ into namespace System.Threading
 	/// `Run(() => …)` holds it around a function. Dispose frees its handle (an undisposed one is freed when the object dies).
 	public class Mutex
 	{
-		extern("mutex.new") New() : i64;
-		extern("mutex.lock") LockNative(i64 handle);
-		extern("mutex.trylock") TryNative(i64 handle) : i64;
-		extern("mutex.unlock") UnlockNative(i64 handle);
-		extern("mutex.free") Free(i64 handle);
+		extern("larva.v1.mutex.new") New() : i64;
+		extern("larva.v1.mutex.lock") LockNative(i64 handle);
+		extern("larva.v1.mutex.trylock") TryNative(i64 handle) : i64;
+		extern("larva.v1.mutex.unlock") UnlockNative(i64 handle);
+		extern("larva.v1.mutex.free") Free(i64 handle);
 
 		i64 handle;
 
@@ -189,11 +189,11 @@ into namespace System.Threading
 	/// a loop that checks what is waited for.
 	public final class Condition
 	{
-		extern("cond.new") New() : i64;
-		extern("cond.wait") WaitNative(i64 condition, i64 mutex, i64 milliseconds) : i64;
-		extern("cond.signal") SignalNative(i64 condition);
-		extern("cond.broadcast") BroadcastNative(i64 condition);
-		extern("cond.free") Free(i64 condition);
+		extern("larva.v1.cond.new") New() : i64;
+		extern("larva.v1.cond.wait") WaitNative(i64 condition, i64 mutex, i64 milliseconds) : i64;
+		extern("larva.v1.cond.signal") SignalNative(i64 condition);
+		extern("larva.v1.cond.broadcast") BroadcastNative(i64 condition);
+		extern("larva.v1.cond.free") Free(i64 condition);
 
 		i64 handle;
 
@@ -223,11 +223,11 @@ into namespace System.Threading
 	/// Exchange and CompareExchange the old one.
 	public final class AtomicI32
 	{
-		unsafe extern("atomic.load.i32") LoadAt(i32* at) : i32;
-		unsafe extern("atomic.store.i32") StoreAt(i32* at, i32 value);
-		unsafe extern("atomic.add.i32") AddAt(i32* at, i32 value) : i32;
-		unsafe extern("atomic.xchg.i32") ExchangeAt(i32* at, i32 value) : i32;
-		unsafe extern("atomic.cas.i32") CompareAt(i32* at, i32 expected, i32 value) : i32;
+		unsafe extern("larva.v1.atomic.load.i32") LoadAt(i32* at) : i32;
+		unsafe extern("larva.v1.atomic.store.i32") StoreAt(i32* at, i32 value);
+		unsafe extern("larva.v1.atomic.add.i32") AddAt(i32* at, i32 value) : i32;
+		unsafe extern("larva.v1.atomic.xchg.i32") ExchangeAt(i32* at, i32 value) : i32;
+		unsafe extern("larva.v1.atomic.cas.i32") CompareAt(i32* at, i32 expected, i32 value) : i32;
 
 		i32 value;
 
@@ -251,11 +251,11 @@ into namespace System.Threading
 	/// An i64 that threads change together (as AtomicI32).
 	public final class AtomicI64
 	{
-		unsafe extern("atomic.load.i64") LoadAt(i64* at) : i64;
-		unsafe extern("atomic.store.i64") StoreAt(i64* at, i64 value);
-		unsafe extern("atomic.add.i64") AddAt(i64* at, i64 value) : i64;
-		unsafe extern("atomic.xchg.i64") ExchangeAt(i64* at, i64 value) : i64;
-		unsafe extern("atomic.cas.i64") CompareAt(i64* at, i64 expected, i64 value) : i64;
+		unsafe extern("larva.v1.atomic.load.i64") LoadAt(i64* at) : i64;
+		unsafe extern("larva.v1.atomic.store.i64") StoreAt(i64* at, i64 value);
+		unsafe extern("larva.v1.atomic.add.i64") AddAt(i64* at, i64 value) : i64;
+		unsafe extern("larva.v1.atomic.xchg.i64") ExchangeAt(i64* at, i64 value) : i64;
+		unsafe extern("larva.v1.atomic.cas.i64") CompareAt(i64* at, i64 expected, i64 value) : i64;
 
 		i64 value;
 
@@ -296,13 +296,13 @@ into namespace System.Threading
 	/// Atomic operations on numbers in memory reached by pointers (unsafe code): `Interlocked.Add(&counts[i], 1)`.
 	public static class Interlocked
 	{
-		unsafe extern("atomic.add.i64") AddAt64(i64* at, i64 value) : i64;
-		unsafe extern("atomic.xchg.i64") ExchangeAt64(i64* at, i64 value) : i64;
-		unsafe extern("atomic.cas.i64") CompareAt64(i64* at, i64 expected, i64 value) : i64;
-		unsafe extern("atomic.load.i64") LoadAt64(i64* at) : i64;
-		unsafe extern("atomic.add.i32") AddAt32(i32* at, i32 value) : i32;
-		unsafe extern("atomic.xchg.i32") ExchangeAt32(i32* at, i32 value) : i32;
-		unsafe extern("atomic.cas.i32") CompareAt32(i32* at, i32 expected, i32 value) : i32;
+		unsafe extern("larva.v1.atomic.add.i64") AddAt64(i64* at, i64 value) : i64;
+		unsafe extern("larva.v1.atomic.xchg.i64") ExchangeAt64(i64* at, i64 value) : i64;
+		unsafe extern("larva.v1.atomic.cas.i64") CompareAt64(i64* at, i64 expected, i64 value) : i64;
+		unsafe extern("larva.v1.atomic.load.i64") LoadAt64(i64* at) : i64;
+		unsafe extern("larva.v1.atomic.add.i32") AddAt32(i32* at, i32 value) : i32;
+		unsafe extern("larva.v1.atomic.xchg.i32") ExchangeAt32(i32* at, i32 value) : i32;
+		unsafe extern("larva.v1.atomic.cas.i32") CompareAt32(i32* at, i32 expected, i32 value) : i32;
 
 		public:
 			unsafe Add(i64* location, i64 value) : i64 => AddAt64(location, value) + value;

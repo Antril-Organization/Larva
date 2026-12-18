@@ -1006,7 +1006,7 @@ into namespace System.Reflection
 		/// The last assembly a plugin handed over (what Load gives).
 		static Assembly? arrived;
 
-		extern("plugin.load") static LoadNative(u8[] path) : i64;
+		extern("larva.v1.plugin.load") static LoadNative(u8[] path) : i64;
 
 		internal new(str name, str version, bool entry, AssemblyDescriber describer)
 		{

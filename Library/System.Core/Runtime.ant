@@ -8,15 +8,15 @@ into namespace System
 {
 	public static class Environment
 	{
-		extern("args.count") ArgumentCount() : i64;
-		extern("args.length") ArgumentLength(i64 index) : i64;
-		extern("args.unit") ArgumentUnit(i64 index, i64 at) : i64;
-		extern("env.get") VariableInto(u16[] name) : i64;
-		extern("env.unit") VariableUnit(i64 index) : i64;
-		extern("file.more") FileMore(i64 what, u16[] path, u16[] to) : i64;
-		extern("time.now") Now() : i64;
-		extern("cpu.count") Processors() : i64;
-		extern("thread.id") ThreadNumber() : i64;
+		extern("larva.v1.args.count") ArgumentCount() : i64;
+		extern("larva.v1.args.length") ArgumentLength(i64 index) : i64;
+		extern("larva.v1.args.unit") ArgumentUnit(i64 index, i64 at) : i64;
+		extern("larva.v1.env.get") VariableInto(u16[] name) : i64;
+		extern("larva.v1.env.unit") VariableUnit(i64 index) : i64;
+		extern("larva.v1.file.more") FileMore(i64 what, u16[] path, u16[] to) : i64;
+		extern("larva.v1.time.now") Now() : i64;
+		extern("larva.v1.cpu.count") Processors() : i64;
+		extern("larva.v1.thread.id") ThreadNumber() : i64;
 
 		/// What a `file.more` call that gives text says, or null.
 		internal Place(i64 what, str path) : str?
@@ -107,10 +107,10 @@ into namespace System.Runtime
 	/// The collector (System.GC): asking for a collection, and what it has done.
 	public static class GC
 	{
-		extern("gc.request") Request();
-		extern("gc.collections") Collections() : i64;
-		extern("gc.objects") Objects() : i64;
-		unsafe extern("gc.custom") Custom(u64 allocate, u64 release, u64 poll);
+		extern("larva.v1.gc.request") Request();
+		extern("larva.v1.gc.collections") Collections() : i64;
+		extern("larva.v1.gc.objects") Objects() : i64;
+		unsafe extern("larva.v1.gc.custom") Custom(u64 allocate, u64 release, u64 poll);
 
 		IGarbageCollector? installed;
 
@@ -155,7 +155,7 @@ into namespace System.Diagnostics
 	/// Measures elapsed time, from the runtime's monotonic clock in nanoseconds.
 	public final class Stopwatch
 	{
-		extern("time.precise") Now() : i64;
+		extern("larva.v1.time.precise") Now() : i64;
 
 		i64 started;
 		i64 elapsed;

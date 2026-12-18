@@ -206,8 +206,8 @@ into namespace System.Security.Cryptography
 		i64 algorithm;
 		i64 key;
 
-		unsafe extern("mem.alloc") static Allocate(i64 bytes) : u8*;
-		unsafe extern("mem.free") static Release(u8* block);
+		unsafe extern("larva.v1.mem.alloc") static Allocate(i64 bytes) : u8*;
+		unsafe extern("larva.v1.mem.free") static Release(u8* block);
 
 		/// BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO (88 bytes), then the nonce, the tag and the associated data it points at: one
 		/// block of native memory, as a collection never moves it (Release gives it back).

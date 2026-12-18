@@ -316,6 +316,10 @@ public sealed class LoweringErrorTests : CheckedTest
         }
         var S = MethodFlags.Static;
         Refused("a service the runtime does not have", Extern("nope.nothing", I, S), "E.Program.M: there is no runtime service \"nope.nothing\"");
+        Refused("nor does version 1 of them", Extern("larva.v1.nope.nothing", I, S), "E.Program.M: there is no runtime service \"larva.v1.nope.nothing\"");
+        Refused("a service of a later version", Extern("larva.v2.time.now", HirType.I64, S), "E.Program.M: the runtime service \"larva.v2.time.now\" is of version 2; this Larva has those of version 1: update Larva");
+        Refused("a version that is no number", Extern("larva.vx.time.now", HirType.I64, S), "E.Program.M: there is no runtime service \"larva.vx.time.now\"");
+        Refused("a versioned service given more values than it takes", Extern("larva.v1.time.now", HirType.I64, S, HirProgram.P("x", I)), "E.Program.M: the runtime service \"larva.v1.time.now\" takes 0 values");
         Refused("a service given fewer values than it takes", Extern("time.sleep", HirType.Void, S), "E.Program.M: the runtime service \"time.sleep\" takes 1 values");
         Refused("a service given more values than it takes", Extern("time.now", HirType.I64, S, HirProgram.P("x", I)), "E.Program.M: the runtime service \"time.now\" takes 0 values");
         Refused("a service declared as an instance method", Extern("time.now", HirType.I64, MethodFlags.None), "E.Program.M: the runtime service \"time.now\" takes 0 values");

@@ -46,9 +46,9 @@ into namespace System.Net.Security
 			[Import("ncrypt.dll")] NCryptDeleteKey(i64 key, u32 flags) : i32;
 			[Import("ncrypt.dll")] NCryptFreeObject(i64 handle) : i32;
 
-			unsafe extern("mem.alloc") Allocate(i64 bytes) : u8*;
-			unsafe extern("mem.free") Release(u8* block);
-			unsafe extern("mem.copy") Copy(u8* target, u8* source, i64 count);
+			unsafe extern("larva.v1.mem.alloc") Allocate(i64 bytes) : u8*;
+			unsafe extern("larva.v1.mem.free") Release(u8* block);
+			unsafe extern("larva.v1.mem.copy") Copy(u8* target, u8* source, i64 count);
 
 			unsafe Zeroed(i32 bytes) : u8*
 			{

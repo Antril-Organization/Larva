@@ -17,9 +17,9 @@ into namespace System.Net
 	/// One TCP connection.
 	public final class TcpClient
 	{
-		extern("net.connect") ConnectTo(u16[] host, i64 port) : i64;
-		extern("net.option") SetOption(i64 handle, i64 option, i64 value) : i64;
-		extern("net.peer") PeerInto(i64 handle, u8[] bytes) : i64;
+		extern("larva.v1.net.connect") ConnectTo(u16[] host, i64 port) : i64;
+		extern("larva.v1.net.option") SetOption(i64 handle, i64 option, i64 value) : i64;
+		extern("larva.v1.net.peer") PeerInto(i64 handle, u8[] bytes) : i64;
 
 		NetworkStream stream;
 		i32 receiveTimeout;
@@ -116,11 +116,11 @@ into namespace System.Net
 	/// Accepts TCP connections on an address and a port (0: one the system picks; see Port).
 	public final class TcpListener
 	{
-		extern("net.listen") ListenOn(i64 port) : i64;
-		extern("net.listen.at") ListenAt(u16[] host, i64 port) : i64;
-		extern("net.accept") AcceptOn(i64 listener) : i64;
-		extern("net.port") PortOf(i64 handle) : i64;
-		extern("stream.close") CloseHandle(i64 handle) : i64;
+		extern("larva.v1.net.listen") ListenOn(i64 port) : i64;
+		extern("larva.v1.net.listen.at") ListenAt(u16[] host, i64 port) : i64;
+		extern("larva.v1.net.accept") AcceptOn(i64 listener) : i64;
+		extern("larva.v1.net.port") PortOf(i64 handle) : i64;
+		extern("larva.v1.stream.close") CloseHandle(i64 handle) : i64;
 
 		i64 handle;
 
