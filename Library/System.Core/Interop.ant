@@ -354,6 +354,11 @@ into namespace System.Runtime.InteropServices
 			/// The library, or null and what went wrong.
 			unsafe Open(str file, &mut str? problem) : void*
 			{
+				if (Symbol("dlopen") == 0)
+				{
+					problem = "programs load no native libraries here";
+					return null;
+				}
 				// Found before it is needed: finding a function goes through the loader, which forgets its last error.
 				func*<> : u8* error = (func*<> : u8*)Symbol("dlerror");
 				func*<u8*, i32> : void* open = (func*<u8*, i32> : void*)Symbol("dlopen");

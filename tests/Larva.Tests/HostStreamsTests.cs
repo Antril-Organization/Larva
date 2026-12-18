@@ -196,6 +196,16 @@ public sealed unsafe class HostStreamsTests : CheckedTest
 
     private static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
 
+    /// <summary>A temporary folder is made by the call that gives it: one that was there already is not given as new.</summary>
+    [Fact]
+    public void A_folder_that_exists_is_not_made_again()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "larva-" + Guid.NewGuid().ToString("N") + "-ñ");
+        Check("the first time it is made", HostStreams.FileMore(13, path, "", out _) == 0 && Directory.Exists(path), path);
+        Check("the second one fails", HostStreams.FileMore(13, path, "", out _) == -1, path);
+        Directory.Delete(path);
+    }
+
     /// <summary>
     /// The open modes: a missing file needs <c>create</c>, <c>only new</c> refuses one that exists, <c>truncate</c> empties
     /// it, <c>append</c> starts at its end (and can read back with <c>read</c>); what cannot be opened is -1.

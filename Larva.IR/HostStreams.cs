@@ -620,13 +620,8 @@ namespace Larva.IR
                         return 0;
                     }
                     case 13:
-                        if (File.Exists(path) || Directory.Exists(path))
-                            return -1;
-                        if (OperatingSystem.IsWindows())
-                            Directory.CreateDirectory(path);
-                        else
-                            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                        return 0;
+                        // The system's own call: Directory.CreateDirectory takes one that is there already.
+                        return OperatingSystem.IsWindows() ? CreateDirectoryW(path, 0) ? 0 : -1 : mkdir(path, 0x1C0 /* 0700 */) == 0 ? 0 : -1;
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -702,6 +697,12 @@ namespace Larva.IR
                 next = 3;
             }
         }
+
+        [System.Runtime.InteropServices.DllImport("kernel32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern bool CreateDirectoryW(string path, nint security);
+
+        [System.Runtime.InteropServices.DllImport("libc")]
+        private static extern int mkdir([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, uint mode);
     }
 
     /// <summary>A Windows job: a program and everything it starts, with a memory limit, ended together (also when this process ends).</summary>

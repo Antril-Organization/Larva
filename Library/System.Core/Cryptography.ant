@@ -215,7 +215,8 @@ into namespace System.Security.Cryptography
 						Fail("i2d_PrivateKey");
 					u8[] der = new u8[length];
 					u8* at = &der[0];
-					WritePrivateKey((void*)key, &at);
+					if (WritePrivateKey((void*)key, &at) != length)
+						Fail("i2d_PrivateKey");
 					return der;
 				}
 			}
@@ -263,8 +264,11 @@ into namespace System.Security.Cryptography
 					i32 hashLength = hash.Length;
 					i32 signatureLength = signature.Length;
 					void* use = UseKey((void*)key, null);
-					bool right = use != null && StartVerify(use) == 1 && Verify(use, &signature[0], (u64)signatureLength, &hash[0], (u64)hashLength) == 1;
+					bool ready = use != null && StartVerify(use) == 1;
+					bool right = ready && Verify(use, &signature[0], (u64)signatureLength, &hash[0], (u64)hashLength) == 1;
 					EndUse(use);
+					if (!ready)
+						Fail("EVP_PKEY_verify_init");
 					ClearErrors();
 					return right;
 				}
@@ -285,6 +289,9 @@ into namespace System.Security.Cryptography
 					i32 inputLength = input.Length;
 					i32 associatedLength = associated.Length;
 					bool done = (encrypting ? StartEncrypt(context, cipher, null, &secret[0], &nonce[0]) : StartDecrypt(context, cipher, null, &secret[0], &nonce[0])) == 1;
+					// Before anything is written: the tag's array may be the output's.
+					if (done && !encrypting)
+						done = ControlCipher(context, SetTag, 16, &tag[0]) == 1;
 					if (done && associatedLength > 0)
 						done = (encrypting ? Encrypt(context, null, &written, &associated[0], associatedLength) : Decrypt(context, null, &written, &associated[0], associatedLength)) == 1;
 					if (done && inputLength > 0)
@@ -298,7 +305,7 @@ into namespace System.Security.Cryptography
 					if (encrypting)
 						done = EndEncrypt(context, &rest[0], &written) == 1 && ControlCipher(context, GetTag, 16, &tag[0]) == 1;
 					else
-						done = ControlCipher(context, SetTag, 16, &tag[0]) == 1 && EndDecrypt(context, &rest[0], &written) == 1;
+						done = EndDecrypt(context, &rest[0], &written) == 1;
 					FreeCipher(context);
 					ClearErrors();
 					return done;
