@@ -162,7 +162,7 @@ internal static class ToolCommand
         Console.SetOut(Console.Error);
         try
         {
-            result = SourceBuild.Build([queen, "-o", executable]);
+            result = SourceBuild.Build([queen, "-o", executable, "--release"]);
         }
         finally
         {

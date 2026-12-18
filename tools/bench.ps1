@@ -120,7 +120,7 @@ function Invoke-Larva([string[]]$arguments) {
 $exe = Join-Path $root ('bench' + $(if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }))
 $sources = @(Get-ChildItem $project -Filter *.ant | ForEach-Object FullName)
 # Once before measuring: the core library is compiled and cached on the first build.
-Invoke-Larva (@('build') + $sources + @('-o', $exe)) | Out-Null
+Invoke-Larva (@('build') + $sources + @('--release', '-o', $exe)) | Out-Null
 
 $best = [ordered]@{}
 $calibration = [double]::MaxValue
@@ -128,7 +128,7 @@ for ($run = 0; $run -lt $Runs; $run++) {
     # Several at each build: one is short enough for the machine's noise to fall on all of them, and a calibration that came
     # out slow makes every later measure look slower.
     for ($c = 0; $c -lt 5; $c++) { $calibration = [Math]::Min($calibration, [LarvaBenchCalibration]::Run()) }
-    $text = Invoke-Larva (@('build') + $sources + @('-o', $exe, '--timings'))
+    $text = Invoke-Larva (@('build') + $sources + @('--release', '-o', $exe, '--timings'))
     $line = ($text -split "`n" | Where-Object { $_ -like 'timings: *' } | Select-Object -Last 1)
     if (-not $line) { throw "larva build printed no timings:`n$text" }
     foreach ($match in [regex]::Matches($line.Substring(9), '\s*(?:total|([^,;]+?)) (\d+) ms')) {

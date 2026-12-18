@@ -24,7 +24,16 @@ public sealed class BuildCommandTests
                 Assert.Contains("built with LLVM", larva.Fails("build", "-o", "p.exe", "Program.ant"));
             Assert.Contains("O1", larva.Ok("build", "--backend", "llvm", "-o", "p.exe", "Program.ant"));
             larva.Ok("config", "--unset", "backend");
+            Assert.Contains("O1", larva.Ok("build", "--release", "-o", "p.exe", "Program.ant")); // what is set holds for a release too
             larva.Ok("config", "--unset", "optimization");
+            // Nothing set: built fast to try it, optimized with --release; what others load is always optimized.
+            Assert.Contains(OperatingSystem.IsWindows() ? "x64 back end" : "O0", larva.Ok("build", "-o", "p.exe", "Program.ant"));
+            Assert.Contains("O0", larva.Ok("build", "--backend", "llvm", "-o", "p.exe", "Program.ant"));
+            Assert.Contains("O0", larva.Ok("build", "--cpu", "generic", "-o", "p.exe", "Program.ant"));
+            Assert.Contains("O3", larva.Ok("build", "--release", "-o", "p.exe", "Program.ant"));
+            Assert.Contains("O2", larva.Ok("build", "--release", "-O2", "-o", "p.exe", "Program.ant"));
+            File.WriteAllText(Path.Combine(folder, "Numbers.ant"), "[Export(\"seven\")]\nSeven() : i32 => 7;\n");
+            Assert.Contains("O3", larva.Ok("build", "--dll", "-o", "numbers.dll", "Numbers.ant"));
             // `unsafe: deny` from the defaults applies to the loose sources too.
             larva.Ok("config", "unsafe", "deny");
             Assert.Contains("AN1104", larva.Fails("build", "--check", "Raw.ant"));

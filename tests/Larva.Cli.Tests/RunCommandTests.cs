@@ -3,6 +3,9 @@ namespace Larva.Cli.Tests;
 /// <summary><c>larva run</c>: when the project is built again.</summary>
 public sealed class RunCommandTests
 {
+    /// <summary>What a program built to try it is built with: the x64 back end makes Windows code only.</summary>
+    private static string Fast => OperatingSystem.IsWindows() ? "x64 back end" : "O0";
+
     [Fact]
     public void Run_builds_again_when_the_effective_settings_change()
     {
@@ -13,7 +16,7 @@ public sealed class RunCommandTests
         try
         {
             string first = larva.Ok("run");
-            Assert.Contains("O3", first);
+            Assert.Contains(Fast, first);
             Assert.Contains("hello", first);
             Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(queen)!, "bin", "runner" + (OperatingSystem.IsWindows() ? ".exe" : "") + ".build")), "the build's stamp is next to the output");
 
@@ -30,7 +33,7 @@ public sealed class RunCommandTests
 
             // Back to the built-in value: built again too; then stable.
             larva.Ok("config", "--unset", "optimization");
-            Assert.Contains("O3", larva.Ok("run"));
+            Assert.Contains(Fast, larva.Ok("run"));
             Assert.DoesNotContain("back end", larva.Ok("run"));
         }
         finally
