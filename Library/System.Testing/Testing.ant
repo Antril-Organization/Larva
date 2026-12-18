@@ -1,0 +1,161 @@
+// Tests written in the program's own language: what marks them and what they check with. `larva test` builds and runs
+// them (Runner.ant).
+
+import System;
+import System.Collections;
+
+into namespace System.Testing
+{
+	/// `[Test]` on a method, or on a function outside a type, makes it a test: it passes when it ends and fails when it
+	/// throws. A method that is not static gets a new object of its class for each test. One that gives a Task is waited for.
+	public class TestAttribute : Attribute
+	{
+		public:
+			new() { }
+			new(str name) { Name = name; }
+
+			/// What it is called in the results (null: the method's name).
+			str? Name;
+
+			/// Why it is not run now (null: it is).
+			str? Skip;
+
+			/// Not at the same time as any other test: for one that uses something there is one of (the current folder, a port).
+			bool Alone;
+	}
+
+	/// `[Case(2, 3, 5)]` on a test with parameters runs it with these arguments. Each one is a test of its own.
+	public final class CaseAttribute : TestAttribute
+	{
+		public:
+			new(any? a) { Arguments = [a]; }
+			new(any? a, any? b) { Arguments = [a, b]; }
+			new(any? a, any? b, any? c) { Arguments = [a, b, c]; }
+			new(any? a, any? b, any? c, any? d) { Arguments = [a, b, c, d]; }
+			new(any? a, any? b, any? c, any? d, any? e) { Arguments = [a, b, c, d, e]; }
+			new(any? a, any? b, any? c, any? d, any? e, any? f) { Arguments = [a, b, c, d, e, f]; }
+
+			any?[] Arguments { get; private set; }
+	}
+
+	/// What a check that does not hold throws.
+	public class AssertionException : Exception
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// What a test checks. Each one throws an AssertionException that says what was expected and what there was.
+	public static class Assert
+	{
+		public:
+			/// Two values are the same, as `==` says.
+			Equal<T>(T expected, T actual)
+			{
+				if (!Shown.Same(expected, actual))
+					Differ(Shown.Of(expected), Shown.Of(actual));
+			}
+
+			/// The same elements in the same order.
+			Equal<T>(T[] expected, T[] actual)
+			{
+				loop (i32 i = 0..Math.Min(expected.Length, actual.Length))
+				{
+					if (!Shown.Same(expected[i], actual[i]))
+						throw new AssertionException($"element {i}: expected {Shown.Of(expected[i])}, got {Shown.Of(actual[i])}");
+				}
+				if (expected.Length != actual.Length)
+					throw new AssertionException($"expected {expected.Length} elements, got {actual.Length}");
+			}
+
+			Equal<T>(List<T> expected, List<T> actual) { Equal(expected.ToArray(), actual.ToArray()); }
+
+			NotEqual<T>(T unexpected, T actual)
+			{
+				if (Shown.Same(unexpected, actual))
+					throw new AssertionException($"expected anything but {Shown.Of(actual)}");
+			}
+
+			/// Two numbers at most `tolerance` apart.
+			Near(f64 expected, f64 actual, f64 tolerance)
+			{
+				if (!(Math.Abs(expected - actual) <= tolerance))
+					throw new AssertionException($"expected {expected} (within {tolerance}), got {actual}");
+			}
+
+			True(bool condition) { True(condition, "expected true, got false"); }
+
+			/// As True, saying `message` when it is not.
+			True(bool condition, str message)
+			{
+				if (!condition)
+					throw new AssertionException(message);
+			}
+
+			False(bool condition) { True(!condition, "expected false, got true"); }
+
+			False(bool condition, str message) { True(!condition, message); }
+
+			Null(any? value)
+			{
+				if (value is any there)
+					throw new AssertionException($"expected null, got {Shown.Of(there)}");
+			}
+
+			NotNull(any? value)
+			{
+				if (value == null)
+					throw new AssertionException("expected a value, got null");
+			}
+
+			/// `text` has `part` in it.
+			Contains(str part, str text)
+			{
+				if (!text.Contains(part))
+					throw new AssertionException($"expected {Shown.Of(part)} in {Shown.Of(text)}");
+			}
+
+			/// `body` throws an `E` (or a class below it): the exception, to look at it.
+			Throws<E : Exception>(func body) : E
+			{
+				try
+				{
+					body();
+				}
+				catch (Exception thrown)
+				{
+					if (typeof(E).IsInstanceOfType(thrown))
+						return (E)(any)thrown;
+					throw new AssertionException($"expected {typeof(E).FullName}, got {thrown.ToString()}");
+				}
+				throw new AssertionException($"expected {typeof(E).FullName}, and nothing was thrown");
+			}
+
+			/// Fails the test.
+			Fail(str message) { throw new AssertionException(message); }
+
+		private:
+			Differ(str expected, str actual)
+			{
+				throw new AssertionException(expected.Contains("\n") || actual.Contains("\n") || expected.Length + actual.Length > 100
+					? $"expected {expected}\n     got {actual}" : $"expected {expected}, got {actual}");
+			}
+	}
+
+	/// Values as the results show them.
+	internal static class Shown
+	{
+		public:
+			/// As `==` says of two values of the type: in a tuple, whose elements may be of any type.
+			Same<T>(T a, T b) : bool => (a, 0) == (b, 0);
+
+			Of(any? value) : str
+			{
+				if (value == null)
+					return "null";
+				if (value is str text)
+					return "\"" + text + "\"";
+				return value.ToString();
+			}
+	}
+}

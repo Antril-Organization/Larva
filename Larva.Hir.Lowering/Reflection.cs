@@ -106,6 +106,9 @@ namespace Larva.Hir.Lowering
             public int AssemblyClass = -1, AssemblyDescriber = -1, Assemblies = -1;
             public bool WantsAssemblies;
 
+            /// <summary>Whether the program asks for the functions outside types (<c>Assembly.GetFunctions</c>): the classes that hold them are then described too.</summary>
+            public bool WantsFunctions;
+
             /// <summary>The program's assemblies (when it asks for them), in the order Assembly.Loaded gives them.</summary>
             public List<H.HirOrigin> Origins = [];
 
@@ -211,8 +214,14 @@ namespace Larva.Hir.Lowering
                 StructuralImplementations(kit);
                 for (int t = 0; t < count; t++)
                 {
-                    if ((Assembly.Types[t].Flags & H.TypeFlags.Generated) == 0)
-                        new Describing(this, kit, t).Run();
+                    var type = Assembly.Types[t];
+                    if ((type.Flags & H.TypeFlags.Generated) != 0 && !(kit.WantsFunctions && type.Name == ModuleName))
+                        continue;
+                    // A class that writes no constructor (and needs none) is made with `new C()`: through reflection too.
+                    if (kit.Members && kit.WithMembers.Contains(t) && type.Kind == H.TypeKind.Class && (type.Flags & (H.TypeFlags.Static | H.TypeFlags.Abstract)) == 0
+                        && type.Methods.All(m => m.Kind != H.MethodKind.Constructor))
+                        AddMethod(type, ".new", H.HirType.Void, [], Block(), H.MethodFlags.None, H.MethodKind.Constructor);
+                    new Describing(this, kit, t).Run();
                 }
                 if (kit.WantsAssemblies)
                     AssemblyTable(kit, count);
@@ -271,6 +280,9 @@ namespace Larva.Hir.Lowering
             return origins;
         }
 
+        /// <summary>The class a compiler keeps a namespace's functions outside types in.</summary>
+        private const string ModuleName = "$Module";
+
         /// <summary>
         /// For each assembly, a describer (<c>System.Reflection.$Assembly{n}</c>) that gives its types (those of the first
         /// <paramref name="count"/> that a program can name: not generic, not made by the compiler) and its attributes; and
@@ -283,7 +295,8 @@ namespace Larva.Hir.Lowering
             var assemblyConstructor = Constructor(kit.AssemblyClass, 4);
             H.Expr Text(string text) => new H.LiteralExpr(new H.StringConstant(text), kit.Text);
             int entryType = Assembly.EntryPoint is { IsDefinition: true } e ? e.Type : -1;
-            kit.Entry = entryType >= 0 ? kit.OriginIndex(entryType) : -1;
+            // The program is the assembly built, even when what starts it is a library's (the tests' runner).
+            kit.Entry = entryType < 0 ? -1 : kit.Origins.FindIndex(o => o.Assembly == Assembly.Name) is var built and >= 0 ? built : kit.OriginIndex(entryType);
             var made = new List<H.Expr>();
             var arrivals = new List<H.Stmt>();
             for (int o = 0; o < kit.Origins.Count; o++)
@@ -302,10 +315,13 @@ namespace Larva.Hir.Lowering
                 var self = new H.NamedType(H.TypeToken.Def(index), []);
                 int constructor = AddMethod(describer, ".new", H.HirType.Void, [], Block(), H.MethodFlags.None, H.MethodKind.Constructor);
                 var types = new List<H.Expr>();
+                var modules = new List<H.Expr>();
                 int end = Math.Min(origin.FirstType + origin.TypeCount, count);
                 for (int t = origin.FirstType; t < end; t++)
                 {
                     var type = Assembly.Types[t];
+                    if (type.Name == ModuleName && kit.Described.TryGetValue(t, out var module))
+                        modules.Add(new H.CallExpr(null, H.MemberToken.Def(module.Describer, module.TypeMethod), [], [], kit.TypeType));
                     if ((type.Flags & H.TypeFlags.Generated) != 0 || type.Generics.Count > 0 || type.Name.Contains('$') || !kit.Described.TryGetValue(t, out var described))
                         continue;
                     types.Add(new H.CallExpr(null, H.MemberToken.Def(described.Describer, described.TypeMethod), [], [], kit.TypeType));
@@ -313,6 +329,9 @@ namespace Larva.Hir.Lowering
                 var flags = H.MethodFlags.Virtual | H.MethodFlags.Override | H.MethodFlags.Cold;
                 AddMethod(describer, "Types", new H.ArrayType(kit.TypeType), [],
                     Return(new H.ArrayLiteralExpr(kit.TypeType, [.. types], new H.ArrayType(kit.TypeType))), flags);
+                if (modules.Count > 0)
+                    AddMethod(describer, "Modules", new H.ArrayType(kit.TypeType), [],
+                        Return(new H.ArrayLiteralExpr(kit.TypeType, [.. modules], new H.ArrayType(kit.TypeType))), flags);
                 if (origin.AttributeCount > 0 && kit.Described.TryGetValue(kit.Object, out _))
                 {
                     var attributes = Assembly.Attributes.Skip(origin.FirstAttribute).Take(origin.AttributeCount);
@@ -511,6 +530,11 @@ namespace Larva.Hir.Lowering
                     {
                         Types = true;
                         Assemblies = true;
+                    }
+                    if (m.Type == kit.AssemblyClass && name == "GetFunctions")
+                    {
+                        Members = true;
+                        kit.WantsFunctions = true;
                     }
                     // A type asked for by its name (`Type.Find("System.Console")`, `assembly.GetType(name)`) is asked about as
                     // one named with `typeof`: its members are described. A name known only when the program runs may be
@@ -824,11 +848,26 @@ namespace Larva.Hir.Lowering
 
             private H.Expr ConstantValue(H.HirConstant value, H.HirType type) => value switch
             {
+                // Where anything goes (`any`), a constant of its own type, boxed or as the object it is.
+                not H.NullConstant when type == kit.Any || type == kit.AnyNullable => Any(value) is var boxed && type == kit.Any ? boxed : Convert(boxed, H.ConversionKind.Wrap, type),
                 H.TypeConstant t => type is H.NullableType ? Convert(TypeOf(t.Type), H.ConversionKind.Wrap, type) : TypeOf(t.Type),
                 H.NullConstant => Null(type),
                 H.StringConstant s => type is H.NullableType ? Convert(Text(s.Value), H.ConversionKind.Wrap, type) : Text(s.Value),
                 _ => new H.LiteralExpr(value, type is H.NullableType { Inner: var inner } ? inner : type) is var literal && type is H.NullableType
                     ? Convert(literal, H.ConversionKind.Wrap, type) : new H.LiteralExpr(value, type),
+            };
+
+            private H.Expr Any(H.HirConstant value) => value switch
+            {
+                H.TypeConstant or H.StringConstant => Convert(ConstantValue(value, value is H.TypeConstant ? kit.TypeType : kit.Text), H.ConversionKind.Upcast, kit.Any),
+                _ => Convert(new H.LiteralExpr(value, value switch
+                {
+                    H.IntegerConstant i => H.HirType.Of(i.Type),
+                    H.FloatConstant f => H.HirType.Of(f.Type),
+                    H.EnumConstant e => e.Type,
+                    H.CharConstant => H.HirType.Char,
+                    _ => H.HirType.Bool,
+                }), H.ConversionKind.Box, kit.Any),
             };
 
             private H.Expr Text(string text) => new H.LiteralExpr(new H.StringConstant(text), kit.Text);

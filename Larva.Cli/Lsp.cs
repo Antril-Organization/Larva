@@ -667,7 +667,8 @@ internal sealed class LspServer
             ["name"] = d.Name,
             ["sources"] = new JsonArray([.. d.AllSources().Select(s => (JsonNode)s)]),
         })]);
-        var sources = project.AllSources().Where(s => !foreignSources.Contains(s)).ToList();
+        // With its tests: the editor has the whole project.
+        var sources = project.AllSources().Where(s => !foreignSources.Contains(s)).Concat(project.TestSources).ToList();
         var loaded = new Project(stamp, assemblies, sources, references, foreignList, project.FrontendOptions()) { Queen = project };
         projects[queen] = loaded;
         return loaded;

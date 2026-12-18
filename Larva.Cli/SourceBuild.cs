@@ -209,7 +209,7 @@ internal static class SourceBuild
     }
 
     /// <summary>Larva's libraries beside System.Core that a build links when a source names them.</summary>
-    internal static readonly string[] StandardLibraries = ["System.Bindings", "System.Data", "System.Net.Mail", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server"];
+    internal static readonly string[] StandardLibraries = ["System.Bindings", "System.Data", "System.Net.Mail", "System.Testing", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server"];
 
     /// <summary>The <see cref="StandardLibraries"/> the sources name (each file read once, as text: no language is asked).</summary>
     internal static List<string> UsedLibraries(IEnumerable<string> sources)
@@ -245,6 +245,8 @@ internal static class SourceBuild
         // `--entry Namespace.Type.Function`: the program starts there instead of at Main (a static function without
         // parameters; what tools build to run a project's code their own way).
         string? entryChosen = null;
+        // `--tests` (what `larva test` builds): the project with its tests, as a program that runs them.
+        bool tests = false;
         bool backendGiven = false, targetGiven = false, optimizationGiven = false;
         BorrowCheckMode? borrowGiven = null;
         // The processor (LLVM): `--cpu`, else the project's BUILD `cpu`, else this machine's default (`larva config cpu`).
@@ -263,6 +265,7 @@ internal static class SourceBuild
                 case "--dll": dll = true; break;
                 case "--check": check = true; break;
                 case "--entry" when i + 1 < args.Length: entryChosen = args[++i]; break;
+                case "--tests": tests = true; entryChosen = "System.Testing.TestRunner.Main"; break;
                 case "--cpu" when i + 1 < args.Length: cpu = args[++i]; break;
                 case "--borrowcheck" when i + 1 < args.Length:
                     if (BorrowMode(args[++i]) is not { } givenMode)
@@ -313,7 +316,7 @@ internal static class SourceBuild
             inputs.RemoveAt(i);
             var foreign = project.Dependencies.Where(d => d.Gc != project.Gc).ToList();
             var foreignSources = new HashSet<string>(foreign.SelectMany(d => d.AllSources()), StringComparer.OrdinalIgnoreCase);
-            inputs.InsertRange(i, project.AllSources().Where(s => !foreignSources.Contains(s)));
+            inputs.InsertRange(i, [.. project.AllSources().Where(s => !foreignSources.Contains(s)), .. tests ? project.TestSources : []]);
             nextToBuild.AddRange(project.AllNativeLibraries().Select(l => (l, Path.GetFileName(l))));
             nextToBuild.AddRange(project.CopiedFiles);
             foreach (var (resourceName, file) in project.AllResources())
@@ -328,10 +331,12 @@ internal static class SourceBuild
                 ApplySettings(project);
                 if (project.CustomGc)
                     collector = project.GcCollector;
-                if (project.Kind == Larva.Build.ProjectKind.Library)
-                    dll = true;
-                tool = project.Kind == Larva.Build.ProjectKind.Tool;
-                plugin = project.Kind == Larva.Build.ProjectKind.Plugin;
+                // A library's tests, or a plugin's, are a program too. Found by reflection, whatever the project keeps of it.
+                if (tests)
+                    projectCompilation = projectCompilation! with { Reflection = Larva.IR.ReflectionLevel.Full };
+                dll |= !tests && project.Kind == Larva.Build.ProjectKind.Library;
+                tool = !tests && project.Kind == Larva.Build.ProjectKind.Tool;
+                plugin = !tests && project.Kind == Larva.Build.ProjectKind.Plugin;
                 if (output is null && !check)
                 {
                     string chosen = project.Output is { } written ? Path.GetFullPath(Path.Combine(project.Folder, written)) : project.DefaultOutput(native: true);
@@ -445,6 +450,8 @@ internal static class SourceBuild
         var assemblyBytes = new List<byte[]>();
         var assemblyNames = new List<string>();
         var neededLibraries = new HashSet<string>(StringComparer.Ordinal);
+        if (tests)
+            neededLibraries.Add("System.Testing");
         // Each input assembly's bytes by its name (what translations of quoted functions are kept by).
         var inputBytes = new Dictionary<string, byte[]>(StringComparer.Ordinal) { [CoreAssemblyName] = coreBytes };
         foreach (string assembly in assemblies.Distinct(StringComparer.OrdinalIgnoreCase))

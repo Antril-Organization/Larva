@@ -39,7 +39,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $sources = (Get-ChildItem "$root/Library/System.Data/*.ant").FullName
 & "$stage/larva.exe" lib -o "$stage/System.Data.dll" @sources  # databases: connections, commands, rows (SQLite, PostgreSQL)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-foreach ($library in @("System.Net.Mail", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server")) {  # what a web site uses
+foreach ($library in @("System.Net.Mail", "System.Testing", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server")) {  # what a web site uses, and tests
     $sources = @((Get-ChildItem "$root/Library/$library/*.ant").FullName)  # a list, even of one file
     & "$stage/larva.exe" lib -o "$stage/$library.dll" @sources
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

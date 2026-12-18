@@ -151,7 +151,7 @@ internal static class RunCommand
         return string.Join("\n", lines) + "\n";
     }
 
-    private static string? ReadStamp(string stamp)
+    internal static string? ReadStamp(string stamp)
     {
         try
         {
@@ -167,7 +167,7 @@ internal static class RunCommand
     /// Whether the program is newer than everything it is built from: the project file, its sources (its dependencies'
     /// too), resources and libraries, and larva itself with its language packs and System.Core.
     /// </summary>
-    private static bool UpToDate(Larva.Build.QueenProject project, string queen, string output)
+    internal static bool UpToDate(Larva.Build.QueenProject project, string queen, string output, IReadOnlyCollection<string>? tests = null)
     {
         if (!File.Exists(output))
             return false;
@@ -180,8 +180,9 @@ internal static class RunCommand
         inputs.Add(Path.Combine(AppContext.BaseDirectory, "System.Core.dll"));
         foreach (var pack in LanguageRegistry.All)
             inputs.Add(Path.Combine(pack.Folder, pack.Entry ?? LanguagePack.ManifestName));
+        inputs.AddRange(tests ?? []);
         // A source added to (or removed from) the project's folders changes a folder's write time.
-        inputs.AddRange(project.AllSources().Select(Path.GetDirectoryName).Distinct()!);
+        inputs.AddRange(project.AllSources().Concat(tests ?? []).Select(Path.GetDirectoryName).Distinct()!);
         return inputs.Where(i => i.Length > 0 && (File.Exists(i) || Directory.Exists(i))).All(i => File.GetLastWriteTimeUtc(i) <= built);
     }
 }

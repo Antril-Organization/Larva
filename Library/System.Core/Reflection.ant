@@ -1199,6 +1199,19 @@ into namespace System.Reflection
 				return null;
 			}
 
+			/// The functions the assembly declares outside its types, in declaration order. Each one's DeclaringType stands
+			/// for the functions of a namespace: it has no name of its own, only the Namespace.
+			GetFunctions() : MethodInfo[]
+			{
+				List<MethodInfo> found = new List<MethodInfo>();
+				loop (Type holder in describer.Modules())
+				{
+					loop (MethodInfo function in holder.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+						found.Add(function);
+				}
+				return found.ToArray();
+			}
+
 			/// The custom attributes written on the assembly.
 			GetCustomAttributes() : any[] => describer.Attributes();
 
@@ -1216,6 +1229,8 @@ into namespace System.Reflection
 	{
 		public:
 			virtual Types() : Type[] => [];
+			/// The classes the compiler keeps the functions outside types in.
+			virtual Modules() : Type[] => [];
 			virtual Attributes() : any[] => [];
 	}
 

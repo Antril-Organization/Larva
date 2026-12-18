@@ -78,6 +78,18 @@ into namespace System.Runtime
 			/// A value without ToString().
 			NoText<T>(T value) : str => "?";
 
+			/// Two nullable values: both null, or neither and what they hold is equal.
+			SameNullable<T : IHashable<T>>(T? a, T? b) : bool
+			{
+				if (a is T x && b is T y)
+					return x.Equals(y);
+				return a == null && b == null;
+			}
+
+			HashNullable<T : IHashable<T>>(T? value) : u64 => value is T x ? x.Hash() : 0;
+
+			TextNullable<T : IToString>(T? value) : str => value is T x ? x.ToString() : "null";
+
 			/// What a null object shows as.
 			NullText() : str => "null";
 	}
