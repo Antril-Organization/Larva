@@ -4910,7 +4910,7 @@ LARVA_API int64_t larva_mem_cmp(const void *left, const void *right, int64_t cou
 #endif
 
 /* The address of C function `name` in library `library` (both as a str: length, then UTF-16 units; "" is the program
-   itself and what it is linked with); stops the program when either is missing. */
+   itself, with the libraries it is linked with except on Windows, where each has its name); stops the program when either is missing. */
 LARVA_API int64_t larva_native_symbol(const int64_t *library, const int64_t *name) {
     char entry[512];
     const uint16_t *units = (const uint16_t *)(name + 1);

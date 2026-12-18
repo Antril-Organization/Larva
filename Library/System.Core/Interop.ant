@@ -325,11 +325,7 @@ into namespace System.Runtime.InteropServices
 							: "it is neither next to the program nor one of the system's";
 				}
 				else
-				{
-					opened = PosixLoader.Open(name);
-					if (opened == null)
-						problem = PosixLoader.Problem();
-				}
+					opened = PosixLoader.Open(name, &mut problem);
 				if (opened == null)
 					return null;
 				return new NativeLibrary(path, opened);
@@ -350,21 +346,32 @@ into namespace System.Runtime.InteropServices
 	/// looked up in the program itself (the library ""), which is linked with it.
 	internal static class PosixLoader
 	{
-		unsafe extern("native.symbol") Symbol(str library, str name) : u64;
+		unsafe extern("native.symbol") SymbolOf(u16[] library, u16[] name) : u64;
+
+		unsafe Symbol(str name) : u64 => SymbolOf(Unicode.ToUtf16(""), Unicode.ToUtf16(name));
 
 		public:
-			unsafe Open(str file) : void*
+			/// The library, or null and what went wrong.
+			unsafe Open(str file, &mut str? problem) : void*
 			{
-				func*<u8*, i32> : void* open = (func*<u8*, i32> : void*)Symbol("", "dlopen");
+				// Found before it is needed: finding a function goes through the loader, which forgets its last error.
+				func*<> : u8* error = (func*<> : u8*)Symbol("dlerror");
+				func*<u8*, i32> : void* open = (func*<u8*, i32> : void*)Symbol("dlopen");
 				u8* text = CStrings.Utf8(file);
 				void* library = open(text, 2); // RTLD_NOW: a symbol it lacks is said now, not in the middle of a call
 				CStrings.Release(text);
+				if (library == null)
+				{
+					u8* said = error();
+					if (said != null)
+						problem = Marshal.PtrToStringUTF8(said);
+				}
 				return library;
 			}
 
 			unsafe Find(void* library, str name) : void*
 			{
-				func*<void*, u8*> : void* find = (func*<void*, u8*> : void*)Symbol("", "dlsym");
+				func*<void*, u8*> : void* find = (func*<void*, u8*> : void*)Symbol("dlsym");
 				u8* text = CStrings.Utf8(name);
 				void* address = find(library, text);
 				CStrings.Release(text);
@@ -373,18 +380,8 @@ into namespace System.Runtime.InteropServices
 
 			unsafe Close(void* library)
 			{
-				func*<void*> : i32 close = (func*<void*> : i32)Symbol("", "dlclose");
+				func*<void*> : i32 close = (func*<void*> : i32)Symbol("dlclose");
 				close(library);
-			}
-
-			/// What the last Open says went wrong.
-			unsafe Problem() : str?
-			{
-				func*<> : u8* problem = (func*<> : u8*)Symbol("", "dlerror");
-				u8* text = problem();
-				if (text == null)
-					return null;
-				return Marshal.PtrToStringUTF8(text);
 			}
 	}
 
