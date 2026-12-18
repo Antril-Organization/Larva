@@ -6,9 +6,12 @@ import System.Text;
 into namespace System
 {
 	[Primitive("i32")]
-	public value Int32 : ISignedNumber<i32>, IHashable<i32>, IComparable<i32>, IToString
+	public value Int32 : ISignedNumber<i32>, IHashable<i32>, IComparable<i32>, IToString, IJson<i32>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : i32 => (i32)Json.Ranged(json, Int32.MinValue, Int32.MaxValue);
+
 			static i32 Zero { get => 0; }
 			static i32 One { get => 1; }
 			/// The smallest i32.
@@ -45,9 +48,12 @@ into namespace System
 	}
 
 	[Primitive("i64")]
-	public value Int64 : ISignedNumber<i64>, IHashable<i64>, IComparable<i64>, IToString
+	public value Int64 : ISignedNumber<i64>, IHashable<i64>, IComparable<i64>, IToString, IJson<i64>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of(this);
+			static FromJson(JsonValue json) : i64 => json.AsInteger;
+
 			static i64 Zero { get => 0; }
 			static i64 One { get => 1; }
 			/// The smallest i64.
@@ -72,9 +78,12 @@ into namespace System
 	}
 
 	[Primitive("u64")]
-	public value UInt64 : INumber<u64>, IHashable<u64>, IComparable<u64>, IToString
+	public value UInt64 : INumber<u64>, IHashable<u64>, IComparable<u64>, IToString, IJson<u64>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of(this);
+			static FromJson(JsonValue json) : u64 => json.AsUnsigned;
+
 			static u64 Zero { get => 0; }
 			static u64 One { get => 1; }
 			/// The smallest u64.
@@ -91,12 +100,38 @@ into namespace System
 			Hash() : u64 => this;
 			Equals(u64 other) : bool => this == other;
 			CompareTo(u64 other) : i32 => this < other ? -1 : this > other ? 1 : 0;
+
+			static Parse(str text) : u64
+			{
+				if (TryParse(text) is u64 value)
+					return value;
+				throw new FormatException("not a u64: " + text);
+			}
+
+			/// The number `text` writes in decimal digits, or null when it writes none or one too large.
+			static TryParse(str text) : u64?
+			{
+				if (text.Length == 0)
+					return null;
+				u64 value = 0;
+				loop (i32 i = 0..text.Length)
+				{
+					u32 digit = (u32)text[i] - '0';
+					if (digit > 9 || value > 1844674407370955161 || value == 1844674407370955161 && digit > 5)
+						return null;
+					value = value * 10 + digit;
+				}
+				return value;
+			}
 	}
 
 	[Primitive("u16")]
-	public value UInt16 : INumber<u16>, IHashable<u16>, IComparable<u16>, IToString
+	public value UInt16 : INumber<u16>, IHashable<u16>, IComparable<u16>, IToString, IJson<u16>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : u16 => (u16)Json.Ranged(json, UInt16.MinValue, UInt16.MaxValue);
+
 			static u16 Zero { get => 0; }
 			static u16 One { get => 1; }
 			/// The smallest u16.
@@ -116,9 +151,12 @@ into namespace System
 	}
 
 	[Primitive("u8")]
-	public value UInt8 : INumber<u8>, IHashable<u8>, IComparable<u8>, IToString
+	public value UInt8 : INumber<u8>, IHashable<u8>, IComparable<u8>, IToString, IJson<u8>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : u8 => (u8)Json.Ranged(json, UInt8.MinValue, UInt8.MaxValue);
+
 			static u8 Zero { get => 0; }
 			static u8 One { get => 1; }
 			/// The smallest u8.
@@ -138,9 +176,12 @@ into namespace System
 	}
 
 	[Primitive("f64")]
-	public value Float64 : ISignedNumber<f64>, IHashable<f64>, IComparable<f64>, IToString
+	public value Float64 : ISignedNumber<f64>, IHashable<f64>, IComparable<f64>, IToString, IJson<f64>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of(this);
+			static FromJson(JsonValue json) : f64 => json.AsNumber;
+
 			static f64 Zero { get => 0.0; }
 			static f64 One { get => 1.0; }
 			/// The largest finite f64, and the smallest (its negative).
@@ -353,9 +394,12 @@ into namespace System
 	}
 
 	[Primitive("f32")]
-	public value Float32 : ISignedNumber<f32>, IHashable<f32>, IComparable<f32>, IToString
+	public value Float32 : ISignedNumber<f32>, IHashable<f32>, IComparable<f32>, IToString, IJson<f32>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((f64)this);
+			static FromJson(JsonValue json) : f32 => (f32)json.AsNumber;
+
 			static f32 Zero { get => 0.0; }
 			static f32 One { get => 1.0; }
 			/// The largest finite f32, and the smallest (its negative).
@@ -425,9 +469,12 @@ into namespace System
 	}
 
 	[Primitive("f16")]
-	public value Float16 : ISignedNumber<f16>, IHashable<f16>, IComparable<f16>, IToString
+	public value Float16 : ISignedNumber<f16>, IHashable<f16>, IComparable<f16>, IToString, IJson<f16>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((f64)this);
+			static FromJson(JsonValue json) : f16 => (f16)json.AsNumber;
+
 			static f16 Zero { get => 0; }
 			static f16 One { get => 1; }
 			/// The largest finite f16, and the smallest (its negative).
@@ -484,9 +531,12 @@ into namespace System
 	}
 
 	[Primitive("u32")]
-	public value UInt32 : INumber<u32>, IHashable<u32>, IComparable<u32>, IToString
+	public value UInt32 : INumber<u32>, IHashable<u32>, IComparable<u32>, IToString, IJson<u32>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : u32 => (u32)Json.Ranged(json, UInt32.MinValue, UInt32.MaxValue);
+
 			static u32 Zero { get => 0; }
 			static u32 One { get => 1; }
 			/// The smallest u32.
@@ -506,9 +556,12 @@ into namespace System
 	}
 
 	[Primitive("i16")]
-	public value Int16 : ISignedNumber<i16>, IHashable<i16>, IComparable<i16>, IToString
+	public value Int16 : ISignedNumber<i16>, IHashable<i16>, IComparable<i16>, IToString, IJson<i16>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : i16 => (i16)Json.Ranged(json, Int16.MinValue, Int16.MaxValue);
+
 			static i16 Zero { get => 0; }
 			static i16 One { get => 1; }
 			/// The smallest i16.
@@ -529,9 +582,12 @@ into namespace System
 	}
 
 	[Primitive("i8")]
-	public value Int8 : ISignedNumber<i8>, IHashable<i8>, IComparable<i8>, IToString
+	public value Int8 : ISignedNumber<i8>, IHashable<i8>, IComparable<i8>, IToString, IJson<i8>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of((i64)this);
+			static FromJson(JsonValue json) : i8 => (i8)Json.Ranged(json, Int8.MinValue, Int8.MaxValue);
+
 			static i8 Zero { get => 0; }
 			static i8 One { get => 1; }
 			/// The smallest i8.
@@ -1123,9 +1179,12 @@ into namespace System
 
 	[Primitive("bool")]
 	/// `bool`'s members. false orders before true (D9: a list of bools sorts, a key may be one).
-	public value Boolean : IHashable<bool>, IComparable<bool>, IToString
+	public value Boolean : IHashable<bool>, IComparable<bool>, IToString, IJson<bool>
 	{
 		public:
+			ToJson() : JsonValue => JsonValue.Of(this);
+			static FromJson(JsonValue json) : bool => json.AsBool;
+
 			ToString() : str => this ? "true" : "false";
 			Hash() : u64 => this ? 1 : 0;
 			Equals(bool other) : bool => this == other;

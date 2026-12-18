@@ -1,0 +1,212 @@
+// Types to and from JSON: a type that implements IJson<itself> gets ToJson and FromJson made over its fields when it is
+// compiled. The numbers, bool and str implement it too, so lists, arrays, nullables and dictionaries of any of them work.
+
+import System;
+import System.Collections;
+
+into namespace System.Text
+{
+	/// The field's name in JSON, when it is not its own: `[JsonName("id")] i64 Id;`.
+	public attribute JsonNameAttribute
+	{
+		public:
+			str Name;
+			new(str Name);
+	}
+
+	/// A field that is neither written nor read.
+	public attribute JsonIgnoreAttribute { }
+
+	/// A type written as JSON and read from it. `class User : IJson<User>` is enough: both functions are made from its fields
+	/// (each one's type is an IJson, or a list, an array, a nullable or a dictionary by str of one), unless the type has its own.
+	public interface IJson<TSelf : IJson<TSelf>>
+	{
+		/// The object, a member for each field. Two fields with one name are an InvalidOperationException.
+		derive ToJson() : JsonValue
+		{
+			JsonValue json = JsonValue.NewObject();
+			static loop (field F f in TSelf)
+			{
+				static if (!f.Has<JsonIgnoreAttribute>())
+					Json.Put(json, f.Argument<JsonNameAttribute>(0, nameof(f)), Json.Write(this.f));
+			}
+			return json;
+		}
+
+		/// One made with the constructor without parameters, each field read from its member. A field with no member keeps what
+		/// the constructor gave it, and a member with no field is skipped. A FormatException tells which member is wrong.
+		derive static FromJson(JsonValue json) : TSelf
+		{
+			Json.ExpectObject(json);
+			TSelf made = new TSelf();
+			static loop (field F f in TSelf)
+			{
+				static if (!f.Has<JsonIgnoreAttribute>())
+				{
+					if (json.TryGet(f.Argument<JsonNameAttribute>(0, nameof(f))) is JsonValue member)
+					{
+						try
+						{
+							made.f = Json.Read(member, made.f);
+						}
+						catch (FormatException e)
+						{
+							throw Json.Inside(f.Argument<JsonNameAttribute>(0, nameof(f)), e);
+						}
+					}
+				}
+			}
+			return made;
+		}
+	}
+
+	/// Values to JSON text and back.
+	public static class Json
+	{
+		public:
+			/// `value` as compact JSON text.
+			Serialize<T : IJson<T>>(T value) : str => Write(value).ToString();
+			Serialize<T : IJson<T>>(List<T> values) : str => Write(values).ToString();
+			Serialize<T : IJson<T>>(T[] values) : str => Write(values).ToString();
+
+			/// `value` as JSON text with each item and member on its own line, `indent` spaces deeper at each level.
+			Serialize<T : IJson<T>>(T value, i32 indent) : str => Write(value).ToString(indent);
+			Serialize<T : IJson<T>>(List<T> values, i32 indent) : str => Write(values).ToString(indent);
+			Serialize<T : IJson<T>>(T[] values, i32 indent) : str => Write(values).ToString(indent);
+
+			/// The T that `text` writes; a FormatException when it is no JSON or something else.
+			Deserialize<T : IJson<T>>(str text) : T => T.FromJson(JsonValue.Parse(text));
+
+			DeserializeList<T : IJson<T>>(str text) : List<T> => ReadList<T>(JsonValue.Parse(text));
+
+			Write<T : IJson<T>>(T value) : JsonValue => value.ToJson();
+
+			Write<T : IJson<T>>(T? value) : JsonValue
+			{
+				if (value is T some)
+					return some.ToJson();
+				return JsonValue.Null();
+			}
+
+			Write<T : IJson<T>>(List<T> values) : JsonValue
+			{
+				JsonValue json = JsonValue.NewArray();
+				loop (i32 i = 0..values.Count)
+					json.Add(values[i].ToJson());
+				return json;
+			}
+
+			Write<T : IJson<T>>(T[] values) : JsonValue
+			{
+				JsonValue json = JsonValue.NewArray();
+				loop (i32 i = 0..values.Length)
+					json.Add(values[i].ToJson());
+				return json;
+			}
+
+			Write<T : IJson<T>>(Dictionary<str, T> values) : JsonValue
+			{
+				JsonValue json = JsonValue.NewObject();
+				loop (KeyValuePair<str, T> entry in values)
+					json.Set(entry.Key, entry.Value.ToJson());
+				return json;
+			}
+
+			/// What `json` writes, of the type of `like` (a field's value as it is now: only its type counts).
+			Read<T : IJson<T>>(JsonValue json, T like) : T => T.FromJson(json);
+
+			Read<T : IJson<T>>(JsonValue json, T? like) : T?
+			{
+				if (json.IsNull)
+					return null;
+				return T.FromJson(json);
+			}
+
+			Read<T : IJson<T>>(JsonValue json, List<T> like) : List<T> => ReadList<T>(json);
+
+			Read<T : IJson<T>>(JsonValue json, T[] like) : T[] => ReadList<T>(json).ToArray();
+
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, T> like) : Dictionary<str, T>
+			{
+				ExpectObject(json);
+				Dictionary<str, T> made = new Dictionary<str, T>();
+				loop (i32 i = 0..json.Count)
+				{
+					try
+					{
+						made.Set(json.KeyAt(i), T.FromJson(json.ValueAt(i)));
+					}
+					catch (FormatException e)
+					{
+						throw Inside(json.KeyAt(i), e);
+					}
+				}
+				return made;
+			}
+
+			ReadList<T : IJson<T>>(JsonValue json) : List<T>
+			{
+				if (json.Kind != JsonKind.Array)
+					throw new FormatException("the JSON value is not an array");
+				List<T> items = new List<T>();
+				loop (i32 i = 0..json.Count)
+				{
+					try
+					{
+						items.Add(T.FromJson(json.At(i)));
+					}
+					catch (FormatException e)
+					{
+						throw At("[" + i + "]", e);
+					}
+				}
+				return items;
+			}
+
+			/// A field's member: a second one with that name would take the first one's place.
+			Put(JsonValue json, str name, JsonValue value)
+			{
+				i32 before = json.Count;
+				json.Set(name, value);
+				if (json.Count == before)
+					throw new InvalidOperationException("two fields are written as the JSON member `" + name + "`");
+			}
+
+			ExpectObject(JsonValue json)
+			{
+				if (json.Kind != JsonKind.Object)
+					throw new FormatException("the JSON value is not an object");
+			}
+
+			/// The error of a member, with its place: `address.lines[2]: the JSON value is not a string`.
+			/// A name with punctuation of paths is quoted: `rates["a.b"]`.
+			Inside(str member, FormatException e) : FormatException =>
+				At(member.Length > 0 && member.IndexOf(".") < 0 && member.IndexOf("[") < 0 && member.IndexOf("]") < 0 && member.IndexOf("\"") < 0
+					? member : "[" + JsonValue.Of(member) + "]", e);
+
+			/// The same with the place as it is written.
+			internal At(str member, FormatException e) : FormatException
+			{
+				// A message that has a place already goes on from this one.
+				if (e is JsonMemberException)
+					return new JsonMemberException(member + (e.Message.StartsWith("[") ? "" : ".") + e.Message);
+				return new JsonMemberException(member + ": " + e.Message);
+			}
+
+			/// The integer, when it is between `from` and `to`.
+			internal Ranged(JsonValue json, i64 from, i64 to) : i64
+			{
+				i64 value = json.AsInteger;
+				if (value < from || value > to)
+					throw new FormatException("the JSON number " + value + " is not between " + from + " and " + to);
+				return value;
+			}
+	}
+
+	/// A member of a JSON text that is not what the type needs; the message starts with its path.
+	public class JsonMemberException : FormatException
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+}

@@ -72,6 +72,9 @@ namespace Larva.Hir.Lowering
         /// <summary>The thunks of each type that implements interfaces, by wrapper key: <c>fn(any self, …)</c>.</summary>
         private readonly Dictionary<(int Type, string Key), int> classThunks = [];
 
+        /// <summary>The interface whose method each thunk answers (classes' and boxes').</summary>
+        private readonly Dictionary<int, int> thunkInterfaces = [];
+
         internal string WrapperKey(TypeInfo iface, H.MethodDef method, H.HirType[] arguments) =>
             $"{RequirementName(iface, method)}<{string.Join(",", arguments.Select(x => H.Text.HirPrinter.Print(x, Assembly)))}>";
 
@@ -128,6 +131,7 @@ namespace Larva.Hir.Lowering
                         if (classThunks.ContainsKey((info.Index, key)) || !Wrappers.ContainsKey((info.Index, key)))
                             continue;
                         classThunks[(info.Index, key)] = Functions.Count;
+                        thunkInterfaces[Functions.Count] = iface.Index;
                         Functions.Add(null);
                     }
                 }
@@ -432,7 +436,7 @@ namespace Larva.Hir.Lowering
                     {
                         string key = WrapperKey(declaring, method, arguments);
                         if (!thunks.ContainsKey(key) && Wrappers.ContainsKey((info.Index, key)))
-                            thunks[key] = AddFunction(Thunk(info, key, $"{info.Name}$box.$itable.{key}", box));
+                            thunkInterfaces[thunks[key] = AddFunction(Thunk(info, key, $"{info.Name}$box.$itable.{key}", box))] = declaring.Index;
                     }
                 }
                 maker = AddFunction(BoxVtableMaker(info, box, slotFunctions, thunks));
