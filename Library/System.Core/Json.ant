@@ -1,6 +1,7 @@
 // JSON: a value read from text (JsonValue.Parse) or built by hand, and written back (ToString, compact). Objects keep
-// their members in order. Numbers are f64, and integers that fit an i64 are exact (AsInteger; they print without a fraction; nan and the infinities are no JSON:
-// writing one is a FormatException). Text is UTF-8 in and out; `\uXXXX` escapes (surrogate pairs included) become the
+// their members in order. A number that is an integer of an i64 is kept as one; any other one read keeps its text, so it is
+// written back as it was (NumberText has all its digits; AsNumber is the f64 nearest to it). nan and the infinities are no
+// JSON: writing one is a FormatException. Text is UTF-8 in and out; `\uXXXX` escapes (surrogate pairs included) become the
 // character's bytes, a lone surrogate U+FFFD. Nesting is limited to JsonReader.MaxDepth (256).
 
 import System.Collections;
@@ -17,8 +18,9 @@ into namespace System.Text
 		// A number that is this integer exactly (`exact`): an f64 holds them only up to 2^53.
 		i64 whole;
 		bool exact;
-		// A number read with a fraction an f64 does not show (`1.0000000000000001`).
-		bool fraction;
+		// `whole` has the bits of a u64 past the largest i64.
+		bool wide;
+		// A string's text, or that of a number read that is no i64 (empty for the others).
 		str text;
 		// An array's items, or an object's member values (made when the first one comes).
 		List<JsonValue>? items;
@@ -127,7 +129,15 @@ into namespace System.Text
 
 		static Hex(u32 digit) : u16 => (u16)(digit < 10 ? '0' + digit : 'a' + digit - 10);
 
-		Write(StringBuilder sb)
+		static NewLine(StringBuilder sb, i32 spaces)
+		{
+			sb.Append((u16)10);
+			loop (i32 i = 0..spaces)
+				sb.Append((u16)' ');
+		}
+
+		/// With `step` spaces more for each level, each item and member on its line; compact with a `step` of 0.
+		Write(StringBuilder sb, i32 step, i32 spaces)
 		{
 			if (kind == JsonKind.Null)
 				sb.Append("null");
@@ -135,6 +145,8 @@ into namespace System.Text
 				sb.Append(boolean ? "true" : "false");
 			else if (kind == JsonKind.Number && exact)
 				sb.Append(whole);
+			else if (kind == JsonKind.Number && text.Length > 0)
+				sb.Append(text);
 			else if (kind == JsonKind.Number)
 			{
 				if (number - number != 0)
@@ -156,8 +168,12 @@ into namespace System.Text
 					{
 						if (i > 0)
 							sb.Append((u16)',');
-						list[i].Write(sb);
+						if (step > 0)
+							NewLine(sb, spaces + step);
+						list[i].Write(sb, step, spaces + step);
 					}
+					if (step > 0 && list.Count > 0)
+						NewLine(sb, spaces);
 				}
 				sb.Append((u16)']');
 			}
@@ -170,10 +186,16 @@ into namespace System.Text
 					{
 						if (i > 0)
 							sb.Append((u16)',');
+						if (step > 0)
+							NewLine(sb, spaces + step);
 						WriteText(sb, names[i]);
 						sb.Append((u16)':');
-						values[i].Write(sb);
+						if (step > 0)
+							sb.Append((u16)' ');
+						values[i].Write(sb, step, spaces + step);
 					}
+					if (step > 0 && names.Count > 0)
+						NewLine(sb, spaces);
 				}
 				sb.Append((u16)'}');
 			}
@@ -210,11 +232,27 @@ into namespace System.Text
 
 			static Of(i32 value) : JsonValue => Of((i64)value);
 
-			/// A number as its text says it: whether it has a fraction is in its digits, not in the f64 nearest to it.
-			internal static Read(f64 value, bool fraction) : JsonValue
+			static Of(u64 value) : JsonValue
+			{
+				if (value <= 9223372036854775807)
+					return Of((i64)value);
+				return Wide((f64)value, value.ToString(), value);
+			}
+
+			/// A number that is no i64, as its text says it, and the f64 nearest to it.
+			internal static Read(f64 value, str text) : JsonValue
 			{
 				JsonValue v = Of(value);
-				v.fraction = fraction;
+				v.text = text;
+				return v;
+			}
+
+			/// A number past the largest i64 that is this u64 exactly.
+			internal static Wide(f64 value, str text, u64 whole) : JsonValue
+			{
+				JsonValue v = Read(value, text);
+				v.whole = (i64)whole;
+				v.wide = true;
 				return v;
 			}
 
@@ -238,11 +276,55 @@ into namespace System.Text
 				get
 				{
 					Expect(JsonKind.Number, "a number");
+					if (TryAsInteger is i64 value)
+						return value;
+					throw new FormatException("the JSON number is not an integer of an i64");
+				}
+			}
+
+			/// As AsInteger, up to the largest u64.
+			u64 AsUnsigned
+			{
+				get
+				{
+					Expect(JsonKind.Number, "a number");
+					if (TryAsUnsigned is u64 value)
+						return value;
+					throw new FormatException("the JSON number is not an integer of a u64");
+				}
+			}
+
+			/// A number's digits: as they were read, or as they are written.
+			str NumberText { get { Expect(JsonKind.Number, "a number"); return ToString(); } }
+
+			/// The bool, or null when the value is something else (as the ones below).
+			bool? TryAsBool { get => kind == JsonKind.Bool ? boolean : null; }
+			f64? TryAsNumber { get => kind == JsonKind.Number ? number : null; }
+			str? TryAsString { get => kind == JsonKind.String ? text : null; }
+
+			/// The number when it is an integer that fits an i64 exactly.
+			i64? TryAsInteger
+			{
+				get
+				{
+					if (kind != JsonKind.Number)
+						return null;
 					if (exact)
 						return whole;
-					if (!fraction && number > -9007199254740992.0 && number < 9007199254740992.0 && (f64)(i64)number == number)
+					if (text.Length == 0 && number > -9007199254740992.0 && number < 9007199254740992.0 && (f64)(i64)number == number)
 						return (i64)number;
-					throw new FormatException("the JSON number is not an integer");
+					return null;
+				}
+			}
+
+			/// The number when it is an integer that fits a u64 exactly.
+			u64? TryAsUnsigned
+			{
+				get
+				{
+					if (TryAsInteger is i64 small)
+						return small >= 0 ? (u64)small : null;
+					return wide ? (u64)whole : null;
 				}
 			}
 
@@ -336,7 +418,15 @@ into namespace System.Text
 			override ToString() : str
 			{
 				StringBuilder sb = new StringBuilder();
-				Write(sb);
+				Write(sb, 0, 0);
+				return sb.ToString();
+			}
+
+			/// The value as JSON text with each item and member on its own line, `indent` spaces deeper at each level.
+			ToString(i32 indent) : str
+			{
+				StringBuilder sb = new StringBuilder();
+				Write(sb, indent, 0);
 				return sb.ToString();
 			}
 
@@ -489,18 +579,20 @@ into namespace System.Text
 					if (Digits() == 0)
 						Fail("bad number");
 				}
-				f64? parsed = Float64.TryParse(new String<u8>(p, start, at - start));
+				str text = new String<u8>(p, start, at - start);
+				f64? parsed = Float64.TryParse(text);
 				if (parsed == null)
 					Fail("bad number");
-				return Exact(start + (negative ? 1 : 0), negative, parsed ?? 0.0);
+				return Exact(start + (negative ? 1 : 0), negative, parsed ?? 0.0, text);
 			}
 
 			/// The number from `from` to here, which has a fraction, an exponent or more digits than an i64: an integer that fits
 			/// one is kept exact however it is written (`1e16`, `25.0`).
-			Exact(i32 from, bool negative, f64 parsed) : JsonValue
+			Exact(i32 from, bool negative, f64 parsed, str text) : JsonValue
 			{
 				// Its digits without the zeros at either end, and the power of ten they are multiplied by.
 				u64 value = 0;
+				bool large = false; // past a u64
 				i32 digits = 0;
 				i32 zeros = 0;
 				i32 power = 0;
@@ -523,11 +615,14 @@ into namespace System.Text
 							zeros++;
 						continue;
 					}
-					loop (i32 z = 0; z <= zeros && digits < 20; z++)
+					loop (i32 z = 0; z <= zeros && !large; z++)
 					{
 						digits++;
-						if (digits <= 19)
-							value = value * 10 + (u64)(z == zeros ? c - '0' : 0);
+						u64 digit = (u64)(z == zeros ? c - '0' : 0);
+						if (value > (18446744073709551615 - digit) / 10)
+							large = true;
+						else
+							value = value * 10 + digit;
 					}
 					zeros = 0;
 				}
@@ -550,14 +645,20 @@ into namespace System.Text
 					power += down ? -exponent : exponent;
 				}
 				if (power < 0)
-					return JsonValue.Read(parsed, true);
-				if (digits + power > 19)
-					return JsonValue.Of(parsed);
+					return JsonValue.Read(parsed, text);
+				if (large || digits + power > 20)
+					return JsonValue.Read(parsed, text);
 				loop (i32 z = 0..power)
+				{
+					if (value > 1844674407370955161)
+						return JsonValue.Read(parsed, text);
 					value = value * 10;
+				}
 				if (value < 9223372036854775808)
 					return JsonValue.Of(negative ? -(i64)value : (i64)value);
-				return negative && value == 9223372036854775808 ? JsonValue.Of(Int64.MinValue) : JsonValue.Of(parsed);
+				if (negative)
+					return value == 9223372036854775808 ? JsonValue.Of(Int64.MinValue) : JsonValue.Read(parsed, text);
+				return JsonValue.Wide(parsed, text, value);
 			}
 
 			/// Past the digits here; how many there were.

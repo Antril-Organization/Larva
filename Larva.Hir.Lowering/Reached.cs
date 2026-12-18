@@ -20,6 +20,12 @@ namespace Larva.Hir.Lowering
     /// its values' types and its type arguments) are lowered, with those of its bases; last resorts always are.</item>
     /// </list>
     /// </para>
+    /// <para>
+    /// In a closed program (an entry, no plugins, no library built apart), an interface's thunks wait until something lowered
+    /// looks that interface up in an object: a number in an <c>any</c> has every interface of its type in its table, and the
+    /// methods of those the program has no values of (a JSON writer…) would come with it. The ones still waiting at the end
+    /// are stubs; the tables are the same.
+    /// </para>
     /// </summary>
     public sealed partial class HirLowerer
     {
@@ -89,10 +95,30 @@ namespace Larva.Hir.Lowering
             var kept = new List<bool>();
             var pending = new List<int>();
             var used = new bool[Types.Length];
+            bool closed = Assembly.EntryPoint is not null && !Options.OpenWorld && !Options.Plugin && Options.ExternalAssemblies.Count == 0;
+            var lookedUp = new bool[Types.Length];
+            var waiting = new Dictionary<int, List<int>>();
+            var finders = Itables.Values.ToDictionary(i => i.Finder);
             void Keep(int f)
             {
                 if (f < 0)
                     return;
+                if (closed && thunkInterfaces.TryGetValue(f, out int answers) && !lookedUp[answers])
+                {
+                    if (!waiting.TryGetValue(answers, out var thunks))
+                        waiting[answers] = thunks = [];
+                    thunks.Add(f);
+                    return;
+                }
+                if (finders.Remove(f, out var itable))
+                {
+                    foreach (var (declaring, _, _) in itable.Methods)
+                    {
+                        lookedUp[declaring.Index] = true;
+                        if (waiting.Remove(declaring.Index, out var thunks))
+                            thunks.ForEach(Keep);
+                    }
+                }
                 while (kept.Count <= f)
                     kept.Add(false);
                 if (!kept[f])
@@ -209,6 +235,12 @@ namespace Larva.Hir.Lowering
                     Functions[plan.Function] = Stub(plan.Name, plan.Result, plan.Generics, plan.This, plan.Parameters, linkage);
                     Unlowered.Add(plan.Function);
                 }
+            }
+            foreach (int f in waiting.Values.SelectMany(w => w).Distinct())
+            {
+                var thunk = Functions[f]!;
+                Functions[f] = thunk with { Locals = thunk.Locals[..(thunk.ArgumentCount + 1)], Blocks = [new BasicBlock([], new UnreachableTerminator())] };
+                Unlowered.Add(f);
             }
             foreach (var (f, info) in makerOf)
             {
