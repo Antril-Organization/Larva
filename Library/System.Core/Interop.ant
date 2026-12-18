@@ -13,18 +13,18 @@ into namespace System.Runtime.InteropServices
 	{
 		public:
 			/// `count` bytes from `source` to `target` (the ranges may overlap).
-			unsafe extern("mem.copy") Copy(u8* target, u8* source, i64 count);
+			unsafe extern("larva.v1.mem.copy") Copy(u8* target, u8* source, i64 count);
 
 			/// The first `count` bytes at `left` and `right` compared as unsigned values: negative, zero or positive.
-			unsafe extern("mem.cmp") Compare(u8* left, u8* right, i64 count) : i32;
+			unsafe extern("larva.v1.mem.cmp") Compare(u8* left, u8* right, i64 count) : i32;
 	}
 
 	/// Temporary C strings: what the compiler calls around an imported function that takes strings.
 	internal static class CStrings
 	{
 		public:
-			unsafe extern("mem.alloc") Allocate(i64 bytes) : u8*;
-			unsafe extern("mem.free") Release(u8* block);
+			unsafe extern("larva.v1.mem.alloc") Allocate(i64 bytes) : u8*;
+			unsafe extern("larva.v1.mem.free") Release(u8* block);
 
 			/// A null-terminated UTF-8 copy of `text` (Free gives it back).
 			unsafe Utf8(str text) : u8*

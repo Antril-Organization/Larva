@@ -385,7 +385,7 @@ namespace Larva.Hir.Lowering
             string name = method.ExternName ?? method.Name;
             if (name.StartsWith("$resources.", StringComparison.Ordinal))
                 return ResourceService(name);
-            var service = Intrinsics.Find(name) ?? throw new LoweringException($"there is no runtime service \"{name}\"");
+            var service = Intrinsics.Service(name, out string? problem) ?? throw new LoweringException(problem!);
             int callbacks = service.Parameters.Count(t => ReferenceEquals(t, Intrinsics.Callback));
             if (service.Parameters.Length - callbacks != parameters.Length || self >= 0)
                 throw new LoweringException($"the runtime service \"{name}\" takes {service.Parameters.Length - callbacks} values");
@@ -442,7 +442,7 @@ namespace Larva.Hir.Lowering
                     arguments.Add(Operand.Copy(converted));
                 }
             }
-            var call = new IntrinsicRvalue(name, [.. arguments]);
+            var call = new IntrinsicRvalue(service.Name, [.. arguments]);
             if (plan.Result == service.Result)
             {
                 b.Assign(FunctionBuilder.ReturnPlace, call);
@@ -518,7 +518,7 @@ namespace Larva.Hir.Lowering
         /// <summary>Whether a body starts by calling the runtime service <c>runtime.enter</c> (an extern method).</summary>
         private bool EntersFirst(H.Stmt[] statements) =>
             statements is [H.ExprStmt { Expression: H.CallExpr { Method: { IsDefinition: true } called } }, ..]
-            && lowerer.Assembly.Method(called) is { } target && (target.Flags & H.MethodFlags.Extern) != 0 && target.ExternName == "runtime.enter";
+            && lowerer.Assembly.Method(called) is { } target && (target.Flags & H.MethodFlags.Extern) != 0 && target.ExternName is { } service && Intrinsics.Service(service, out _) is { Name: "runtime.enter" };
 
         private void Block(H.BlockStmt block)
         {

@@ -16,13 +16,13 @@ into namespace System.IO
 
 	public static class File
 	{
-		extern("file.read") ReadInto(u16[] path) : i64;
-		extern("file.take") TakeInto(u8[] bytes);
-		extern("file.write") WriteFrom(u16[] path, u8[] bytes, i64 append) : i64;
-		extern("file.kind") KindOf(u16[] path) : i64;
-		extern("file.delete") DeleteAt(u16[] path) : i64;
-		extern("file.time") TimeOf(u16[] path) : i64;
-		extern("file.more") More(i64 what, u16[] path, u16[] to) : i64;
+		extern("larva.v1.file.read") ReadInto(u16[] path) : i64;
+		extern("larva.v1.file.take") TakeInto(u8[] bytes);
+		extern("larva.v1.file.write") WriteFrom(u16[] path, u8[] bytes, i64 append) : i64;
+		extern("larva.v1.file.kind") KindOf(u16[] path) : i64;
+		extern("larva.v1.file.delete") DeleteAt(u16[] path) : i64;
+		extern("larva.v1.file.time") TimeOf(u16[] path) : i64;
+		extern("larva.v1.file.more") More(i64 what, u16[] path, u16[] to) : i64;
 
 		public:
 			Exists(str path) : bool => KindOf(Unicode.ToUtf16(path)) == 1;
@@ -112,12 +112,12 @@ into namespace System.IO
 
 	public static class Directory
 	{
-		extern("dir.create") CreateAt(u16[] path) : i64;
-		extern("dir.list") ListInto(u16[] path) : i64;
-		extern("dir.length") EntryLength(i64 index) : i64;
-		extern("dir.unit") EntryUnit(i64 index, i64 at) : i64;
-		extern("file.kind") KindOf(u16[] path) : i64;
-		extern("file.delete") DeleteAt(u16[] path) : i64;
+		extern("larva.v1.dir.create") CreateAt(u16[] path) : i64;
+		extern("larva.v1.dir.list") ListInto(u16[] path) : i64;
+		extern("larva.v1.dir.length") EntryLength(i64 index) : i64;
+		extern("larva.v1.dir.unit") EntryUnit(i64 index, i64 at) : i64;
+		extern("larva.v1.file.kind") KindOf(u16[] path) : i64;
+		extern("larva.v1.file.delete") DeleteAt(u16[] path) : i64;
 
 		/// An entry of a folder. Its name is taken as it is: on a system where `c:x` names a file, it is in the folder all the same.
 		Under(str folder, str name) : str => folder.Length == 0 || Separates(folder[folder.Length - 1]) ? folder + name : folder + "/" + name;

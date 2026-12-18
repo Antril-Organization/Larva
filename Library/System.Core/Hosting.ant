@@ -8,9 +8,9 @@ into namespace System
 	/// Runs a program until it is told to end. One per process.
 	public static class ProgramHost
 	{
-		extern("host.start") Listen(u16[] name) : i64;
-		extern("host.wait") Wait(i64 milliseconds) : i64;
-		extern("host.end") Ended(i64 code) : i64;
+		extern("larva.v1.host.start") Listen(u16[] name) : i64;
+		extern("larva.v1.host.wait") Wait(i64 milliseconds) : i64;
+		extern("larva.v1.host.end") Ended(i64 code) : i64;
 
 		bool service;
 
