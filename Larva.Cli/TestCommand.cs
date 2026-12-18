@@ -59,11 +59,15 @@ internal static class TestCommand
                 Console.Error.WriteLine($"larva test: {project.Name} is a profile (type: profile): nothing to run");
             return 2;
         }
-        string output = Path.Combine(project.Folder, "bin", "test", project.Name + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        // A project called `test` may build to the file `bin/test`: its tests go beside it.
+        string folder = Path.Combine(project.Folder, "bin", "test");
+        if (string.Equals(project.DefaultOutput(native: true), folder, StringComparison.OrdinalIgnoreCase))
+            folder += "s";
+        string output = Path.Combine(folder, project.Name + (OperatingSystem.IsWindows() ? ".exe" : ""));
         // As `larva run`: what it was built with is kept next to it. A build with options given here is not: the next one
         // without them builds again, so that what runs is what the project says.
         string fingerprint = RunCommand.Fingerprint(project, project.TestSources), stamp = output + RunCommand.StampExtension;
-        if (rebuild || options.Count > 0 || !RunCommand.UpToDate(project, queen, output, project.TestSources) || RunCommand.ReadStamp(stamp) != fingerprint)
+        if (rebuild || options.Count > 0 || !RunCommand.UpToDate(project, queen, output, [.. project.TestSources, .. BindProfile.StandardLibraryFiles("System.Testing")]) || RunCommand.ReadStamp(stamp) != fingerprint)
         {
             // The build's report goes to stderr: stdout is the tests'.
             var stdout = Console.Out;

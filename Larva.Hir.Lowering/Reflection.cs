@@ -166,14 +166,17 @@ namespace Larva.Hir.Lowering
             // A plugin is looked at through reflection by the program that loads it: its types, members, documentation and
             // assembly are all described.
             kit.Members = use.Members || Options.Plugin;
+            kit.WantsFunctions |= Options.Plugin;
             kit.WantsAssemblies = (use.Assemblies || Options.Plugin) && kit.AssemblyClass >= 0 && kit.AssemblyDescriber >= 0 && kit.Assemblies >= 0;
             kit.WantsDocumentation = use.Documentation || Options.Plugin;
             if (kit.WantsAssemblies)
                 kit.Origins = AssemblyOrigins();
+            // A program that asks for its functions looks at all it has: its own types too when they are in `System.…`.
+            var own = kit.WantsFunctions ? AssemblyOrigins().Find(o => o.Assembly == Assembly.Name) : default;
             for (int t = 0; t < Assembly.Types.Count; t++)
             {
                 string space = Assembly.Types[t].Namespace;
-                if (kit.EveryMember || named.Contains(t) || t == kit.Object || space != "System" && !space.StartsWith("System.", StringComparison.Ordinal))
+                if (kit.EveryMember || t >= own.FirstType && t < own.FirstType + own.TypeCount || named.Contains(t) || t == kit.Object || space != "System" && !space.StartsWith("System.", StringComparison.Ordinal))
                     kit.WithMembers.Add(t);
             }
             try
