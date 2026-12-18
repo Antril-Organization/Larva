@@ -68,6 +68,7 @@ namespace Larva.Hir.Lowering
         /// </summary>
         private void ValueEquality(string requirement, H.MemberToken same, int hashable)
         {
+            bool counted = (Options.Gc.Capabilities & GcCapabilities.RefCounting) != 0;
             foreach (var info in Types)
             {
                 var type = info.Definition;
@@ -80,7 +81,8 @@ namespace Larva.Hir.Lowering
                 if (body is null)
                 {
                     var fields = Enumerable.Range(0, type.Fields.Count).Where(f => (type.Fields[f].Flags & (H.FieldFlags.Static | H.FieldFlags.Const)) == 0).ToList();
-                    if (type.Kind != H.TypeKind.Struct || fields.Any(f => type.Fields[f].Type is H.InlineArrayType or H.PackExpansionType or H.ReferenceType))
+                    // Where references are counted, a value that holds objects is not a type argument: generic code never sees it.
+                    if (type.Kind != H.TypeKind.Struct || counted && HoldsObjects(self, []) || fields.Any(f => type.Fields[f].Type is H.InlineArrayType or H.PackExpansionType or H.ReferenceType))
                         continue;
                     foreach (int f in fields)
                     {
@@ -110,6 +112,20 @@ namespace Larva.Hir.Lowering
                 });
                 Implementations.Add(new Implementation(requirement, function));
             }
+
+            bool HoldsObjects(H.HirType type, HashSet<H.HirType> seen) => type switch
+            {
+                H.PrimitiveType or H.PointerType or H.GenericParamType or H.NativeFuncType => false,
+                H.NullableType n => HoldsObjects(n.Inner, seen),
+                H.NamedType { Type: { IsDefinition: true } at } named => Assembly.Types[at.Index].Kind switch
+                {
+                    H.TypeKind.Enum or H.TypeKind.Bitflags => false,
+                    H.TypeKind.Struct => seen.Add(type) && Assembly.Types[at.Index].Fields.Any(f => (f.Flags & (H.FieldFlags.Static | H.FieldFlags.Const)) == 0
+                        && HoldsObjects(Substitute(f.Type, named.Arguments), seen)),
+                    _ => true,
+                },
+                _ => true,
+            };
 
             // `a == b` through the type's own `op ==` on two of itself (null: it declares none).
             H.Expr? Declared(H.HirType type, H.Expr a, H.Expr b)

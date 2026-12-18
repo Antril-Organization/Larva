@@ -62,6 +62,7 @@ System.Web.Server.dll     an HTTP and HTTPS server: routes, forms, cookies, sign
 System.Text.Highlighting.dll  code in colors, by the grammars editors use
 System.Text.Markdown.dll  Markdown to HTML, the program's own or a visitor's
 System.Net.Mail.dll       mail through an SMTP server
+System.Testing.dll        tests and what runs them (larva test)
 languages\         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
 icons\             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .hive, .weave)

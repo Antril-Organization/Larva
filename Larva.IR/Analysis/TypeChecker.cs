@@ -204,7 +204,7 @@ namespace Larva.IR.Analysis
                 foreach (var requirement in parameters[i].Requirements)
                 {
                     var instantiated = requirement.Substitute(arguments);
-                    if (Requirements.CheckPerMember(instantiated, context) is { } problem)
+                    if (Requirements.CheckPerMember(instantiated, copies) is { } problem)
                         errors.Add(new(item, at, TypeErrorKind.UnsatisfiedConstraint,
                             $"`{IrPrinter.FormatRequirement(instantiated, context.Module, context.Generics)}`, required of " +
                             $"`{parameters[i].Name}` by `{target}`, {problem}"));

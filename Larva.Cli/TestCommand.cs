@@ -62,7 +62,7 @@ internal static class TestCommand
         string output = Path.Combine(project.Folder, "bin", "test", project.Name + (OperatingSystem.IsWindows() ? ".exe" : ""));
         // As `larva run`: what it was built with is kept next to it. A build with options given here is not: the next one
         // without them builds again, so that what runs is what the project says.
-        string fingerprint = RunCommand.Fingerprint(project), stamp = output + RunCommand.StampExtension;
+        string fingerprint = RunCommand.Fingerprint(project, project.TestSources), stamp = output + RunCommand.StampExtension;
         if (rebuild || options.Count > 0 || !RunCommand.UpToDate(project, queen, output, project.TestSources) || RunCommand.ReadStamp(stamp) != fingerprint)
         {
             // The build's report goes to stderr: stdout is the tests'.

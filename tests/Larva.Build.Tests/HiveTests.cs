@@ -181,6 +181,7 @@ public sealed class HiveTests(HiveTests.HiveFixture hive) : CheckedTest, IClassF
         Directory.CreateDirectory(Path.Combine(root, "shared"));
         Directory.CreateDirectory(Path.Combine(folder, "native"));
         File.WriteAllText(Path.Combine(folder, "Main.ant"), "Main() : i32 => 0;");
+        File.WriteAllText(Path.Combine(folder, "Main.test.ant"), "import System.Testing;\n[Test] Runs() { }");
         File.WriteAllText(Path.Combine(folder, "Draft.ant"), "Draft() : i32 => 0;");
         File.WriteAllText(Path.Combine(root, "shared", "Util.ant"), "Util() : i32 => 0;");
         File.WriteAllText(Path.Combine(folder, "data", "a.txt"), "a");
@@ -228,6 +229,8 @@ public sealed class HiveTests(HiveTests.HiveFixture hive) : CheckedTest, IClassF
             return;
         Check("SOURCES: include adds files outside the folder, exclude leaves some out",
             project.Sources.Any(s => s.EndsWith("Util.ant", StringComparison.Ordinal)) && !project.Sources.Any(s => s.EndsWith("Draft.ant", StringComparison.Ordinal)) && project.Sources.Any(s => s.EndsWith("Main.ant", StringComparison.Ordinal)));
+        Check("SOURCES: Name.test.ant is a test, not a source of the project",
+            project.TestSources is [var test] && test.EndsWith("Main.test.ant", StringComparison.Ordinal) && !project.AllSources().Contains(test), string.Join(", ", project.TestSources));
         Check("RESOURCES: patterns named by path, and named ones",
             project.Resources.Select(r => r.Name).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(["data/a.txt", "data/sub/b.bin", "logo"]));
         Check("FILES: copies keep their place under `into`", project.CopiedFiles.Select(f => f.Target).OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(["conf/assets/app.cfg", "conf/data/a.txt"]));

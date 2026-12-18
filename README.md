@@ -90,6 +90,7 @@ flowchart LR
 | --- | --- |
 | `larva new [<template> [<Name>]]` | Creates a project from a template. With no template, it lists them. |
 | `larva run` | Builds the current project if anything changed, then runs it. |
+| `larva test` | Builds and runs the project's tests (`[Test]`, in its sources and in `Name.test.ant`). |
 | `larva build` | Builds the current project or the files given: native, `--release` for an optimized program, `--target wasm` or `wasm-llvm`, `--check`, `--dll`, `-O0`…`-O3`. |
 | `larva lib -o <Name.dll> <files>` | Compiles a library against the standard library. |
 | `larva hive <command>` | Manages packages: `add`, `install`, `restore`, `pack`, `publish`, `verify`, `info`, `list`, `trust`, `key`. |
@@ -229,7 +230,7 @@ The [`installers`](.github/workflows/installers.yml) workflow builds all three o
 | `Larva.Cli` | The `larva` command. |
 | `Larva.Launcher` | The `larva` launcher: runs the installed version a command, a project or the default asks for; `larva versions`. |
 | `Larva.Setup` | The Windows installer. `tools/installer/install.sh` installs on Linux and macOS. |
-| `Library` | The standard library: `System.Core`, and those a build links when a source names them (`System.Bindings`, `System.Data`, `System.Net.Mail`, `System.Text.Highlighting`, `System.Text.Markdown`, `System.Web.Server`). |
+| `Library` | The standard library: `System.Core`, and those a build links when a source names them (`System.Bindings`, `System.Data`, `System.Net.Mail`, `System.Testing`, `System.Text.Highlighting`, `System.Text.Markdown`, `System.Web.Server`). |
 | `Templates` | The templates of `larva new`. |
 | `tests` | xUnit v3 test projects. |
 | `vscode-larva` | The VS Code extension. |

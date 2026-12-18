@@ -29,7 +29,7 @@ done
 cp -R "$root/artifacts/larva/languages" "$stage/languages"
 "$stage/larva" lib -o "$stage/System.Core.dll" --borrowcheck enforce "$root"/Library/System.Core/*.ant
 "$stage/larva" lib -o "$stage/System.Bindings.dll" "$root"/Library/System.Bindings/*.ant
-for library in System.Data System.Net.Mail System.Text.Highlighting System.Text.Markdown System.Web.Server; do
+for library in System.Data System.Net.Mail System.Testing System.Text.Highlighting System.Text.Markdown System.Web.Server; do
     "$stage/larva" lib -o "$stage/$library.dll" "$root/Library/$library"/*.ant
 done
 for template in "$root"/Templates/*/; do
@@ -56,6 +56,7 @@ System.Web.Server.dll  an HTTP and HTTPS server: routes, forms, cookies, sign in
 System.Text.Highlighting.dll  code in colors, by the grammars editors use
 System.Text.Markdown.dll  Markdown to HTML, the program's own or a visitor's
 System.Net.Mail.dll  mail through an SMTP server
+System.Testing.dll  tests and what runs them (larva test)
 languages/         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
 templates/         the project templates of larva new (larva new lists them; larva new <template> <Name> --lang <language>)

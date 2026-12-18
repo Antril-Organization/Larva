@@ -461,7 +461,7 @@ into namespace System
 				{
 					loop (MethodInfo m in current.OwnMethods())
 					{
-						if (Matches(wanted, m.IsPublic, m.IsStatic) && (current == this || !m.IsStatic) && !Overridden(found, m))
+						if (Matches(wanted, m.IsPublic, m.IsStatic) && (current == this || !m.IsStatic && !Overridden(found, m)))
 							found.Add(m);
 					}
 					at = (wanted & BindingFlags.DeclaredOnly) != BindingFlags.Default ? null : current.BaseType;

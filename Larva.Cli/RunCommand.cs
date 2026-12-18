@@ -139,15 +139,17 @@ internal static class RunCommand
 
     /// <summary>
     /// What a build depends on besides its files: every effective BUILD setting (the project's, with `larva config` filling
-    /// in what it does not set) and the larva that builds. A line each, so a stamp is readable. The options given on the
+    /// in what it does not set), the larva that builds and which sources there are (one added or removed; that a file the
+    /// program writes appears beside them changes nothing). A line each, so a stamp is readable. The options given on the
     /// command line are not part of it: a run with options always builds, and a run without them accepts the program as it
     /// was last built (else `larva run --backend x64` followed by `larva run` would build twice for nothing).
     /// </summary>
-    internal static string Fingerprint(Larva.Build.QueenProject project)
+    internal static string Fingerprint(Larva.Build.QueenProject project, IReadOnlyCollection<string>? tests = null)
     {
         var version = typeof(RunCommand).Assembly.GetName().Version?.ToString() ?? "0";
         var lines = new List<string> { $"larva: {version}", $"format: {Larva.Hir.Encoding.LvaFormat.Version}.{Larva.Hir.Encoding.LvaFormat.Minor}" };
         lines.AddRange(project.EffectiveBuild().Select(s => $"{s.Key}: {s.Value}"));
+        lines.AddRange(project.AllSources().Concat(tests ?? []).Select(s => $"source: {Path.GetRelativePath(project.Folder, s)}"));
         return string.Join("\n", lines) + "\n";
     }
 
@@ -181,8 +183,6 @@ internal static class RunCommand
         foreach (var pack in LanguageRegistry.All)
             inputs.Add(Path.Combine(pack.Folder, pack.Entry ?? LanguagePack.ManifestName));
         inputs.AddRange(tests ?? []);
-        // A source added to (or removed from) the project's folders changes a folder's write time.
-        inputs.AddRange(project.AllSources().Concat(tests ?? []).Select(Path.GetDirectoryName).Distinct()!);
-        return inputs.Where(i => i.Length > 0 && (File.Exists(i) || Directory.Exists(i))).All(i => File.GetLastWriteTimeUtc(i) <= built);
+        return inputs.Where(i => i.Length > 0 && File.Exists(i)).All(i => File.GetLastWriteTimeUtc(i) <= built);
     }
 }
