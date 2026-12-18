@@ -34,7 +34,7 @@ into namespace System.Collections
 
 	/// A doubly linked list: adding and removing at either end, or next to a node, costs the same at any size.
 	/// `loop (T x in list)` walks it from the first node.
-	public class LinkedList<T>
+	public class LinkedList<T> : IIterable<T>
 	{
 		LinkedListNode<T>? first;
 		LinkedListNode<T>? last;
@@ -192,7 +192,7 @@ into namespace System.Collections
 	}
 
 	/// The values of a linked list, from the first.
-	public value LinkedListIterator<T>
+	public value LinkedListIterator<T> : IIterator<T>
 	{
 		LinkedListNode<T>? next;
 		LinkedListNode<T>? current;

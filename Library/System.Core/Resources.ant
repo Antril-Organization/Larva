@@ -123,17 +123,17 @@ into namespace System.Resources
 	public static class Resources
 	{
 		// What the program was built with: the compiler writes these from the assembly's resources.
-		extern("$resources.count") static Count() : i32;
-		extern("$resources.name") static NameOf(i32 index) : u8[];
-		extern("$resources.bytes") static BytesOf(i32 index) : u8[];
-		extern("$resources.length") static LengthOf(i32 index) : i32;
-		unsafe extern("$resources.data") static DataOf(i32 index) : u8*;
+		extern("$resources.count") Count() : i32;
+		extern("$resources.name") NameOf(i32 index) : u8[];
+		extern("$resources.bytes") BytesOf(i32 index) : u8[];
+		extern("$resources.length") LengthOf(i32 index) : i32;
+		unsafe extern("$resources.data") DataOf(i32 index) : u8*;
 
-		static Dictionary<str, i32> builtIn = BuiltIn();
-		static Dictionary<str, u8[]> installed = new Dictionary<str, u8[]>();
-		static List<str> installedNames = new List<str>();
+		Dictionary<str, i32> builtIn = BuiltIn();
+		Dictionary<str, u8[]> installed = new Dictionary<str, u8[]>();
+		List<str> installedNames = new List<str>();
 
-		static BuiltIn() : Dictionary<str, i32>
+		BuiltIn() : Dictionary<str, i32>
 		{
 			Dictionary<str, i32> map = new Dictionary<str, i32>();
 			loop (i32 i = 0..Count())
@@ -143,7 +143,7 @@ into namespace System.Resources
 
 		public:
 			/// Adds a resource at run time (a later one with the same name replaces it, and hides a built-in one).
-			static Install(str name, u8[] bytes)
+			Install(str name, u8[] bytes)
 			{
 				if (!installed.ContainsKey(name))
 					installedNames.Add(name);
@@ -151,10 +151,10 @@ into namespace System.Resources
 			}
 
 			/// Whether the program has resource `name`.
-			static Has(str name) : bool => installed.ContainsKey(name) || builtIn.ContainsKey(name);
+			Has(str name) : bool => installed.ContainsKey(name) || builtIn.ContainsKey(name);
 
 			/// The bytes of resource `name` (a copy), or null when there is none.
-			static Read(str name) : u8[]?
+			Read(str name) : u8[]?
 			{
 				if (installed.ContainsKey(name))
 					return installed[name];
@@ -164,7 +164,7 @@ into namespace System.Resources
 			}
 
 			/// The text (UTF-8) of resource `name`, or null when there is none.
-			static ReadText(str name) : str?
+			ReadText(str name) : str?
 			{
 				if (Read(name) is u8[] bytes)
 					return new String<u8>(bytes);
@@ -172,7 +172,7 @@ into namespace System.Resources
 			}
 
 			/// Resource `name` read in place (no copy), or null when there is none.
-			static View(str name) : ResourceData?
+			View(str name) : ResourceData?
 			{
 				if (installed.ContainsKey(name))
 				{
@@ -197,7 +197,7 @@ into namespace System.Resources
 			}
 
 			/// The names of every resource: the built-in ones in build order, then the installed ones.
-			static Names() : str[]
+			Names() : str[]
 			{
 				List<str> names = new List<str>();
 				loop (i32 i = 0..Count())

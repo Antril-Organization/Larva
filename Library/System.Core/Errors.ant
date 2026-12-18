@@ -52,6 +52,7 @@ into namespace System
 	{
 		public:
 			new() : base("the key is not in the dictionary") { }
+			new(str message) : base(message) { }
 	}
 
 	/// Something the object cannot do in its state (an empty list's last element…).

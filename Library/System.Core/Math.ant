@@ -396,9 +396,9 @@ into namespace System
 		}
 
 		public:
-			static f64 PI { get => 3.141592653589793; }
-			static f64 E { get => 2.718281828459045; }
-			static f64 Tau { get => 6.283185307179586; }
+			f64 PI { get => 3.141592653589793; }
+			f64 E { get => 2.718281828459045; }
+			f64 Tau { get => 6.283185307179586; }
 
 			/// The square root; of an integer, the largest integer whose square is at most `x` (ISqrt).
 			[Inline] Sqrt<T : number>(T x) : T => T.One / (T.One + T.One) == T.Zero ? ISqrt(x) : T.One < T.One + T.FromF64(1.1102230246251565e-16) ? SqrtWide(x) : T.FromF64(SqrtOf(T.ToF64(x)));

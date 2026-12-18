@@ -239,10 +239,10 @@ into namespace Tareas
 				if (Shown == "todas")
 					return Items;
 				bool done = Shown == "hechas";
-				return Items.Where(t => t.Done == done);
+				return Items.Where(t => t.Done == done).ToList();
 			}
 
-			Pending() : i32 => Items.CountWhere(t => !t.Done);
+			Pending() : i32 => Items.Count(t => !t.Done);
 
 			Remove(Task task) { Items.RemoveAll(t => t == task); }
 

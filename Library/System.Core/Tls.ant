@@ -23,34 +23,34 @@ into namespace System.Net.Security
 	internal static class Schannel
 	{
 		public:
-			[Import("secur32.dll")] unsafe static AcquireCredentialsHandleW(u16* principal, u16* package, u32 direction, u8* logon, u8* data, u8* getKey, u8* getKeyArgument, u8* credential, u8* expiry) : i32;
-			[Import("secur32.dll")] unsafe static FreeCredentialsHandle(u8* credential) : i32;
-			[Import("secur32.dll")] unsafe static InitializeSecurityContextW(u8* credential, u8* context, u16* target, u32 flags, u32 reserved, u32 representation, u8* input, u32 reserved2, u8* made, u8* output, u32* attributes, u8* expiry) : i32;
-			[Import("secur32.dll")] unsafe static AcceptSecurityContext(u8* credential, u8* context, u8* input, u32 flags, u32 representation, u8* made, u8* output, u32* attributes, u8* expiry) : i32;
-			[Import("secur32.dll")] unsafe static DeleteSecurityContext(u8* context) : i32;
-			[Import("secur32.dll")] unsafe static FreeContextBuffer(u8* buffer) : i32;
-			[Import("secur32.dll")] unsafe static QueryContextAttributesW(u8* context, u32 attribute, u8* value) : i32;
-			[Import("secur32.dll")] unsafe static ApplyControlToken(u8* context, u8* input) : i32;
-			[Import("secur32.dll")] unsafe static EncryptMessage(u8* context, u32 quality, u8* message, u32 sequence) : i32;
-			[Import("secur32.dll")] unsafe static DecryptMessage(u8* context, u8* message, u32 sequence, u32* quality) : i32;
+			[Import("secur32.dll")] unsafe AcquireCredentialsHandleW(u16* principal, u16* package, u32 direction, u8* logon, u8* data, u8* getKey, u8* getKeyArgument, u8* credential, u8* expiry) : i32;
+			[Import("secur32.dll")] unsafe FreeCredentialsHandle(u8* credential) : i32;
+			[Import("secur32.dll")] unsafe InitializeSecurityContextW(u8* credential, u8* context, u16* target, u32 flags, u32 reserved, u32 representation, u8* input, u32 reserved2, u8* made, u8* output, u32* attributes, u8* expiry) : i32;
+			[Import("secur32.dll")] unsafe AcceptSecurityContext(u8* credential, u8* context, u8* input, u32 flags, u32 representation, u8* made, u8* output, u32* attributes, u8* expiry) : i32;
+			[Import("secur32.dll")] unsafe DeleteSecurityContext(u8* context) : i32;
+			[Import("secur32.dll")] unsafe FreeContextBuffer(u8* buffer) : i32;
+			[Import("secur32.dll")] unsafe QueryContextAttributesW(u8* context, u32 attribute, u8* value) : i32;
+			[Import("secur32.dll")] unsafe ApplyControlToken(u8* context, u8* input) : i32;
+			[Import("secur32.dll")] unsafe EncryptMessage(u8* context, u32 quality, u8* message, u32 sequence) : i32;
+			[Import("secur32.dll")] unsafe DecryptMessage(u8* context, u8* message, u32 sequence, u32* quality) : i32;
 
-			[Import("crypt32.dll")] unsafe static CertCreateCertificateContext(u32 encoding, u8* data, u32 size) : u8*;
-			[Import("crypt32.dll")] unsafe static CertFreeCertificateContext(u8* certificate) : i32;
-			[Import("crypt32.dll")] unsafe static CertSetCertificateContextProperty(u8* certificate, u32 property, u32 flags, u8* value) : i32;
-			[Import("crypt32.dll")] unsafe static CertOpenSystemStoreW(i64 provider, u16* name) : i64;
-			[Import("crypt32.dll")] unsafe static CertAddEncodedCertificateToStore(i64 store, u32 encoding, u8* data, u32 size, u32 disposition, u8* added) : i32;
-			[Import("crypt32.dll")] static CertCloseStore(i64 store, u32 flags) : i32;
+			[Import("crypt32.dll")] unsafe CertCreateCertificateContext(u32 encoding, u8* data, u32 size) : u8*;
+			[Import("crypt32.dll")] unsafe CertFreeCertificateContext(u8* certificate) : i32;
+			[Import("crypt32.dll")] unsafe CertSetCertificateContextProperty(u8* certificate, u32 property, u32 flags, u8* value) : i32;
+			[Import("crypt32.dll")] unsafe CertOpenSystemStoreW(i64 provider, u16* name) : i64;
+			[Import("crypt32.dll")] unsafe CertAddEncodedCertificateToStore(i64 store, u32 encoding, u8* data, u32 size, u32 disposition, u8* added) : i32;
+			[Import("crypt32.dll")] CertCloseStore(i64 store, u32 flags) : i32;
 
-			[Import("ncrypt.dll")] unsafe static NCryptOpenStorageProvider(i64* provider, u16* name, u32 flags) : i32;
-			[Import("ncrypt.dll")] unsafe static NCryptImportKey(i64 provider, i64 importKey, u16* type, u8* parameters, i64* key, u8* data, u32 size, u32 flags) : i32;
-			[Import("ncrypt.dll")] static NCryptDeleteKey(i64 key, u32 flags) : i32;
-			[Import("ncrypt.dll")] static NCryptFreeObject(i64 handle) : i32;
+			[Import("ncrypt.dll")] unsafe NCryptOpenStorageProvider(i64* provider, u16* name, u32 flags) : i32;
+			[Import("ncrypt.dll")] unsafe NCryptImportKey(i64 provider, i64 importKey, u16* type, u8* parameters, i64* key, u8* data, u32 size, u32 flags) : i32;
+			[Import("ncrypt.dll")] NCryptDeleteKey(i64 key, u32 flags) : i32;
+			[Import("ncrypt.dll")] NCryptFreeObject(i64 handle) : i32;
 
-			unsafe extern("mem.alloc") static Allocate(i64 bytes) : u8*;
-			unsafe extern("mem.free") static Release(u8* block);
-			unsafe extern("mem.copy") static Copy(u8* target, u8* source, i64 count);
+			unsafe extern("mem.alloc") Allocate(i64 bytes) : u8*;
+			unsafe extern("mem.free") Release(u8* block);
+			unsafe extern("mem.copy") Copy(u8* target, u8* source, i64 count);
 
-			unsafe static Zeroed(i32 bytes) : u8*
+			unsafe Zeroed(i32 bytes) : u8*
 			{
 				u8* block = Allocate(bytes);
 				loop (i32 i = 0..bytes)
@@ -59,7 +59,7 @@ into namespace System.Net.Security
 			}
 
 			/// A null-terminated UTF-16 copy in native memory.
-			unsafe static Text(str text) : u16*
+			unsafe Text(str text) : u16*
 			{
 				u16[] units = Cng.Wide(text);
 				u16* copy = (u16*)Allocate(units.Length * 2);
@@ -69,7 +69,7 @@ into namespace System.Net.Security
 			}
 
 			/// A copy in native memory.
-			unsafe static Bytes(u8[] data) : u8*
+			unsafe Bytes(u8[] data) : u8*
 			{
 				u8* copy = Allocate(data.Length + 1);
 				loop (i32 i = 0..data.Length)
@@ -78,7 +78,7 @@ into namespace System.Net.Security
 			}
 
 			/// What a failed status means.
-			static Why(i32 status) : str
+			Why(i32 status) : str
 			{
 				u32 code = (u32)status;
 				if (code == 0x80090325)
@@ -101,7 +101,7 @@ into namespace System.Net.Security
 			}
 
 			/// A credential: for a client (its flags) or for a server's certificate. Freed with Free.
-			static Credential(bool server, i64 certificate, u32 flags) : i64
+			Credential(bool server, i64 certificate, u32 flags) : i64
 			{
 				unsafe
 				{
@@ -145,7 +145,7 @@ into namespace System.Net.Security
 				}
 			}
 
-			static Free(i64 credential)
+			Free(i64 credential)
 			{
 				unsafe
 				{
@@ -310,7 +310,7 @@ into namespace System.Net.Security
 			sharing.Lock();
 			try
 			{
-				i32 count = shared.TryGet(name, 0) + change;
+				i32 count = (shared.TryGet(name) ?? 0) + change;
 				shared.Set(name, count);
 				return count;
 			}

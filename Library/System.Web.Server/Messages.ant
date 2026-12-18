@@ -62,8 +62,17 @@ into namespace System.Web.Server
 				values.Add(value);
 			}
 
-			/// The first value with that name, or null.
-			Get(str name) : str?
+			/// The first value with that name; a KeyNotFoundException when there is none (TryGet gives null).
+			Get(str name) : str
+			{
+				str? found = TryGet(name);
+				if (found == null)
+					throw new KeyNotFoundException("no field `" + name + "`");
+				return found;
+			}
+
+			/// The first value with that name, or null (`fields.TryGet(name) ?? fallback`).
+			TryGet(str name) : str?
 			{
 				loop (i32 i = 0..names.Count)
 					if (names[i] == name)
@@ -71,15 +80,13 @@ into namespace System.Web.Server
 				return null;
 			}
 
-			Get(str name, str fallback) : str => Get(name) ?? fallback;
-
 			/// The value as an integer, or `fallback` when there is none or it is not one.
-			GetInt(str name, i32 fallback) : i32 => Int32.TryParse(Get(name, "").Trim()) ?? fallback;
+			GetInt(str name, i32 fallback) : i32 => Int32.TryParse((TryGet(name) ?? "").Trim()) ?? fallback;
 
 			/// Whether it is there and says yes (`on`, `true`, `1`): a form's checkbox.
 			GetBool(str name) : bool
 			{
-				str value = Get(name, "").ToLower();
+				str value = (TryGet(name) ?? "").ToLower();
 				return value == "on" || value == "true" || value == "1" || value == "yes";
 			}
 
@@ -92,7 +99,7 @@ into namespace System.Web.Server
 				return found;
 			}
 
-			Contains(str name) : bool => Get(name) != null;
+			Contains(str name) : bool => TryGet(name) != null;
 
 			/// Written as a query has them (`a=1&b=x%20y`).
 			override ToString() : str
@@ -251,8 +258,11 @@ into namespace System.Web.Server
 				}
 			}
 
-			Get(str name) : str? => Fields.Get(name);
-			Get(str name, str fallback) : str => Fields.Get(name, fallback);
+			/// A field's first value; a KeyNotFoundException when there is none.
+			Get(str name) : str => Fields.Get(name);
+
+			/// A field's first value, or null (`form.TryGet(name) ?? fallback`).
+			TryGet(str name) : str? => Fields.TryGet(name);
 
 			/// The first file of that field, or null.
 			File(str name) : WebFile?
@@ -370,7 +380,7 @@ into namespace System.Web.Server
 			}
 
 			/// The host asked for, with its port when it is not the usual one ("" when none was given).
-			str Host { get => Headers.Get("Host", ""); }
+			str Host { get => (Headers.TryGet("Host") ?? ""); }
 
 			/// The host without its port, in lower case.
 			str HostName
@@ -426,7 +436,7 @@ into namespace System.Web.Server
 			{
 				get
 				{
-					str type = Headers.Get("Content-Type", "");
+					str type = (Headers.TryGet("Content-Type") ?? "");
 					i32 end = type.IndexOf(";");
 					return (end < 0 ? type : type.Substring(0, end)).Trim().ToLower();
 				}
@@ -491,7 +501,7 @@ into namespace System.Web.Server
 					if (type == "application/x-www-form-urlencoded")
 						read.Fields = WebFields.Parse(ReadText());
 					else if (type == "multipart/form-data")
-						read = WebForm.Multipart(ReadBytes(), Headers.Get("Content-Type", ""));
+						read = WebForm.Multipart(ReadBytes(), (Headers.TryGet("Content-Type") ?? ""));
 					form = read;
 					return read;
 				}
@@ -614,7 +624,7 @@ into namespace System.Web.Server
 
 			str ContentType
 			{
-				get => Headers.Get("Content-Type", "");
+				get => (Headers.TryGet("Content-Type") ?? "");
 				set => Headers.Set("Content-Type", value);
 			}
 
@@ -697,14 +707,14 @@ into namespace System.Web.Server
 					str type = ContentType;
 					if (Compress && body.Length >= 1024 && !Headers.Contains("Content-Encoding") && Status == 200 && Compressible(type))
 					{
-						str vary = Headers.Get("Vary", "");
+						str vary = (Headers.TryGet("Vary") ?? "");
 						Headers.Set("Vary", vary.Length == 0 ? "Accept-Encoding" : vary + ", Accept-Encoding");
 						if (TakesGzip(request))
 						{
 							body = GZip.Compress(body);
 							Headers.Set("Content-Encoding", "gzip");
 							// The same content in another form is another representation.
-							if (Headers.Get("ETag") is str tag && !tag.StartsWith("W/"))
+							if (Headers.TryGet("ETag") is str tag && !tag.StartsWith("W/"))
 								Headers.Set("ETag", "W/" + tag);
 						}
 					}
@@ -832,7 +842,7 @@ into namespace System.Web.Server
 			}
 
 			/// A part of the route ("" when it has none by that name).
-			Value(str name) : str => Route.TryGet(name, "");
+			Value(str name) : str => Route.TryGet(name) ?? "";
 
 			/// The answer is an error: the status and, when the handler wrote nothing, the app's page for it.
 			Fail(i32 status) { throw new HttpException(status, ""); }

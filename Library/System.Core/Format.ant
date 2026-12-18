@@ -122,7 +122,7 @@ into namespace System.Text
 	public static class NumberFormat
 	{
 		/// The exact digits of a finite f64 (every f64 is a finite decimal).
-		static ExactDigits(f64 x) : DecimalDigits
+		ExactDigits(f64 x) : DecimalDigits
 		{
 			i64 bits = Float64.Bits(x);
 			bool negative = bits < 0;
@@ -138,7 +138,7 @@ into namespace System.Text
 		}
 
 		/// The exact digits of mantissa × 2^e2.
-		static ExactOf(u64 mantissa, i32 e2, bool negative) : DecimalDigits
+		ExactOf(u64 mantissa, i32 e2, bool negative) : DecimalDigits
 		{
 			if (mantissa == 0)
 				return new DecimalDigits(new u8[1], 0, 0, negative);
@@ -155,7 +155,7 @@ into namespace System.Text
 		}
 
 		/// limbs = value (base 10^9); the count.
-		static Set(u32[] limbs, u64 value) : i32
+		Set(u32[] limbs, u64 value) : i32
 		{
 			i32 used = 0;
 			loop (value > 0)
@@ -167,7 +167,7 @@ into namespace System.Text
 			return used;
 		}
 
-		static TimesPowerOfTwo(u32[] limbs, i32 used, i32 power) : i32
+		TimesPowerOfTwo(u32[] limbs, i32 used, i32 power) : i32
 		{
 			loop (power > 0)
 			{
@@ -178,7 +178,7 @@ into namespace System.Text
 			return used;
 		}
 
-		static TimesPowerOfFive(u32[] limbs, i32 used, i32 power) : i32
+		TimesPowerOfFive(u32[] limbs, i32 used, i32 power) : i32
 		{
 			loop (power > 0)
 			{
@@ -194,7 +194,7 @@ into namespace System.Text
 
 		/// The decimal digits of a base-10^9 integer, over 10^shift: the first `limit` of them, then (when the rest is not
 		/// all zeros) a 1 standing for the rest, which keeps comparisons and rounding to fewer digits exact.
-		static DigitsOf(u32[] limbs, i32 used, i32 shift, bool negative, i32 limit) : DecimalDigits
+		DigitsOf(u32[] limbs, i32 used, i32 shift, bool negative, i32 limit) : DecimalDigits
 		{
 			if (used == 0)
 				return new DecimalDigits(new u8[1], 0, 0, negative);
@@ -248,7 +248,7 @@ into namespace System.Text
 
 
 		/// The exact digits of a wide mantissa × 2^e2 (an f128 or f256).
-		static ExactWide(u256 mantissa, i32 e2, bool negative) : DecimalDigits
+		ExactWide(u256 mantissa, i32 e2, bool negative) : DecimalDigits
 		{
 			if (mantissa == 0)
 				return new DecimalDigits(new u8[1], 0, 0, negative);
@@ -265,7 +265,7 @@ into namespace System.Text
 		}
 
 		/// limbs = value (base 10^9); the count.
-		static SetWide(u32[] limbs, u256 value) : i32
+		SetWide(u32[] limbs, u256 value) : i32
 		{
 			i32 used = 0;
 			loop (value > 0)
@@ -278,7 +278,7 @@ into namespace System.Text
 		}
 
 		/// a × factor (a wide integer: up to nine limbs), base 10^9, into `result`; the count.
-		static TimesWide(u32[] a, i32 used, u256 factor, u32[] result) : i32
+		TimesWide(u32[] a, i32 used, u256 factor, u32[] result) : i32
 		{
 			u32[] f = new u32[9];
 			i32 count = SetWide(f, factor);
@@ -309,7 +309,7 @@ into namespace System.Text
 		}
 
 		/// The shortest digits that read back as the same wide float (see ShortestOf).
-		static ShortestWide(u256 mantissa, i32 e2, bool boundary, i32 most) : DecimalDigits
+		ShortestWide(u256 mantissa, i32 e2, bool boundary, i32 most) : DecimalDigits
 		{
 			if (mantissa == 0)
 				return new DecimalDigits(new u8[1], 0, 0, false);
@@ -358,7 +358,7 @@ into namespace System.Text
 		}
 
 		/// a × factor (factor < 10^18: two limbs), base 10^9, into `result`; the count.
-		static TimesLarge(u32[] a, i32 used, u64 factor, u32[] result) : i32
+		TimesLarge(u32[] a, i32 used, u64 factor, u32[] result) : i32
 		{
 			u64 f0 = factor % 1000000000, f1 = factor / 1000000000;
 			loop (i32 i = 0..used + 3)
@@ -403,7 +403,7 @@ into namespace System.Text
 		}
 
 		/// a + b or a - b (a ≥ b), base 10^9, into `result`; the count.
-		static AddOrSubtract(u32[] a, i32 aUsed, u32[] b, i32 bUsed, bool add, u32[] result) : i32
+		AddOrSubtract(u32[] a, i32 aUsed, u32[] b, i32 bUsed, bool add, u32[] result) : i32
 		{
 			i64 carry = 0;
 			i32 used = aUsed > bUsed ? aUsed : bUsed;
@@ -434,7 +434,7 @@ into namespace System.Text
 		}
 
 		/// limbs × factor (factor < 2^34), in place; the new count.
-		static Multiply(u32[] limbs, i32 used, u64 factor) : i32
+		Multiply(u32[] limbs, i32 used, u64 factor) : i32
 		{
 			u64 carry = 0;
 			loop (i32 i = 0..used)
@@ -453,7 +453,7 @@ into namespace System.Text
 		}
 
 		/// The digits of an integer's magnitude.
-		static IntegerDigits(u64 magnitude, bool negative) : DecimalDigits
+		IntegerDigits(u64 magnitude, bool negative) : DecimalDigits
 		{
 			u8[] digits = new u8[20];
 			i32 count = 0;
@@ -471,7 +471,7 @@ into namespace System.Text
 		}
 
 		/// A format's letter (0 for none: general) and precision (-1 for none).
-		static Letter(str format) : u8
+		Letter(str format) : u8
 		{
 			if (format.Length == 0)
 				return 'G';
@@ -479,7 +479,7 @@ into namespace System.Text
 			return letter;
 		}
 
-		static Precision(str format) : i32
+		Precision(str format) : i32
 		{
 			u8[] bytes = format.Units();
 			if (bytes.Length <= 1)
@@ -496,7 +496,7 @@ into namespace System.Text
 		}
 
 		/// Fixed point: the integer digits (grouped by three with commas when `groups`), then `decimals` decimals.
-		static Fixed(NumberText text, DecimalDigits d, i32 decimals, bool groups)
+		Fixed(NumberText text, DecimalDigits d, i32 decimals, bool groups)
 		{
 			if (d.Point <= 0)
 			{
@@ -520,7 +520,7 @@ into namespace System.Text
 		}
 
 		/// Exponent form: one digit, `decimals` more after the point, then E (or e), the sign and `exponentDigits` or more.
-		static Scientific(NumberText text, DecimalDigits d, i32 decimals, u8 letter, i32 exponentDigits)
+		Scientific(NumberText text, DecimalDigits d, i32 decimals, u8 letter, i32 exponentDigits)
 		{
 			text.Add((u8)('0' + d.At(0)));
 			if (decimals > 0)
@@ -543,7 +543,7 @@ into namespace System.Text
 
 		/// General: `precision` significant digits (all of them when 0 or less), in exponent form when the exponent is
 		/// below -4 or at least `scientificFrom`; trailing zeros dropped.
-		static General(NumberText text, DecimalDigits d, i32 precision, i32 scientificFrom, u8 letter)
+		General(NumberText text, DecimalDigits d, i32 precision, i32 scientificFrom, u8 letter)
 		{
 			if (precision > 0)
 				d.Round(precision);
@@ -564,7 +564,7 @@ into namespace System.Text
 		}
 
 		/// The digits by a format letter (not D, X, B: those are integers' own).
-		static Digits(NumberText text, DecimalDigits d, u8 letter, i32 precision, i32 generalPrecision, i32 scientificFrom) : bool
+		Digits(NumberText text, DecimalDigits d, u8 letter, i32 precision, i32 generalPrecision, i32 scientificFrom) : bool
 		{
 			switch (letter)
 			{
@@ -791,7 +791,7 @@ into namespace System.Text
 		private:
 			/// The shortest digits that read back as the same f64 (the nearest of that length): those strictly between
 			/// the midpoints to its neighbours (or on them, when its mantissa is even and reading rounds to it).
-			static Shortest(f64 value) : DecimalDigits
+			Shortest(f64 value) : DecimalDigits
 			{
 				i64 bits = Float64.Bits(value) & 9223372036854775807;
 				i32 biased = (i32)(bits >> 52);
@@ -805,7 +805,7 @@ into namespace System.Text
 				return ShortestOf(mantissa, e2, biased > 1 && mantissa == 4503599627370496, 17);
 			}
 
-			static ShortestSingle(f32 value) : DecimalDigits
+			ShortestSingle(f32 value) : DecimalDigits
 			{
 				u32 bits = Float32.Bits(value) & 2147483647;
 				i32 biased = (i32)(bits >> 23);
@@ -819,7 +819,7 @@ into namespace System.Text
 				return ShortestOf(mantissa, e2, biased > 1 && mantissa == 8388608, 9);
 			}
 
-			static ShortestOf(u64 mantissa, i32 e2, bool boundary, i32 most) : DecimalDigits
+			ShortestOf(u64 mantissa, i32 e2, bool boundary, i32 most) : DecimalDigits
 			{
 				if (mantissa == 0)
 					return new DecimalDigits(new u8[1], 0, 0, false);
@@ -873,7 +873,7 @@ into namespace System.Text
 
 			/// `d` rounded to `keep` digits, into `target` (its array has room): only the digits that decide it are copied
 			/// (what follows the next one, never all zeros, stands as a 1).
-			static RoundInto(DecimalDigits d, i32 keep, DecimalDigits target)
+			RoundInto(DecimalDigits d, i32 keep, DecimalDigits target)
 			{
 				bool more = d.Count > keep + 1;
 				i32 count = more ? keep + 2 : d.Count;
@@ -886,7 +886,7 @@ into namespace System.Text
 			}
 
 			/// Which of two positive numbers is larger (-1, 0, 1).
-			static Compare(DecimalDigits a, DecimalDigits b) : i32
+			Compare(DecimalDigits a, DecimalDigits b) : i32
 			{
 				if (a.Point != b.Point)
 					return a.Point < b.Point ? -1 : 1;

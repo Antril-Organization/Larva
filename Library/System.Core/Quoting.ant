@@ -122,7 +122,7 @@ into namespace System.Runtime.Quoting
 
 		public:
 			/// What the build's translation run gives for the place `site` (a line of Save's file).
-			static Note(i64 site, str text)
+			Note(i64 site, str text)
 			{
 				StringBuilder written = notes ?? new StringBuilder();
 				notes = written;
@@ -130,13 +130,13 @@ into namespace System.Runtime.Quoting
 			}
 
 			/// The notes, written to `path`.
-			static Save(str path)
+			Save(str path)
 			{
 				System.IO.File.WriteAllText(path, notes is StringBuilder written ? written.ToString() : "");
 			}
 
 			/// The tree of the place `site`, made by `make` the first time.
-			static Tree(i64 site, func : QuoteNode make) : QuoteNode
+			Tree(i64 site, func : QuoteNode make) : QuoteNode
 			{
 				if (trees is Dictionary<i64, QuoteNode> kept)
 				{

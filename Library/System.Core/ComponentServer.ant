@@ -90,7 +90,7 @@ into namespace System.Web.Components
 
 		static Field(JsonValue o, str key) : str
 		{
-			if (o.Get(key) is JsonValue v && v.Kind == JsonKind.String)
+			if (o.TryGet(key) is JsonValue v && v.Kind == JsonKind.String)
 				return v.AsString;
 			return "";
 		}
@@ -220,11 +220,11 @@ into namespace System.Web.Components
 				if (!pages.ContainsKey(id))
 					return "[[\"reload\"]]";
 				ServerPage page = pages.Get(id);
-				i32 number = o.Get("id") is JsonValue n && n.Kind == JsonKind.Number ? (i32)n.AsNumber : -1;
+				i32 number = o.TryGet("id") is JsonValue n && n.Kind == JsonKind.Number ? (i32)n.AsNumber : -1;
 				if (page.Page.Node(number) is not MemoryNode node)
 					return "[]";
 				str value = Field(o, "value");
-				bool isChecked = o.Get("checked") is JsonValue c && c.Kind == JsonKind.Bool && c.AsBool;
+				bool isChecked = o.TryGet("checked") is JsonValue c && c.Kind == JsonKind.Bool && c.AsBool;
 				// The page's own state of the element first (what `bind:` reads), unsaid.
 				node.Value = value;
 				node.Checked = isChecked;

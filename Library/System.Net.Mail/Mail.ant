@@ -114,17 +114,17 @@ into namespace System.Net.Mail
 	internal static class MailText
 	{
 		public:
-			static IsLetterOrDigit(u8 c) : bool => c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+			IsLetterOrDigit(u8 c) : bool => c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
 
 			/// What goes in a header is one line.
-			static Check(str text, str what)
+			Check(str text, str what)
 			{
 				loop (u8 c in text.Units())
 					if (c < 32 && c != 9 || c == 127)
 						throw new FormatException(what + " of a message has a control character or a line break");
 			}
 
-			static IsPlain(str text) : bool
+			IsPlain(str text) : bool
 			{
 				loop (u8 c in text.Units())
 					if (c < 32 || c > 126)
@@ -133,7 +133,7 @@ into namespace System.Net.Mail
 			}
 
 			/// A header's free text: as it is when it is ASCII, else in encoded words (RFC 2047) that cut no character.
-			static Encoded(str text) : str
+			Encoded(str text) : str
 			{
 				if (IsPlain(text) && text.IndexOf("=?") < 0)
 					return text;
@@ -158,7 +158,7 @@ into namespace System.Net.Mail
 			}
 
 			/// The name before an address.
-			static Phrase(str name) : str
+			Phrase(str name) : str
 			{
 				if (!IsPlain(name) || name.IndexOf("=?") >= 0)
 					return Encoded(name);
@@ -170,7 +170,7 @@ into namespace System.Net.Mail
 			}
 
 			/// `name: value` with its line breaks at spaces, so that lines stay near 76 characters when they can.
-			static Header(StringBuilder to, str name, str value)
+			Header(StringBuilder to, str name, str value)
 			{
 				str line = name + ":";
 				loop (str word in value.Split(' '))
@@ -186,7 +186,7 @@ into namespace System.Net.Mail
 			}
 
 			/// Text as quoted-printable: lines of up to 76 characters, every line break as CRLF.
-			static QuotedPrintable(StringBuilder to, str text)
+			QuotedPrintable(StringBuilder to, str text)
 			{
 				str hex = "0123456789ABCDEF";
 				i32 column = 0;
@@ -222,13 +222,13 @@ into namespace System.Net.Mail
 					to.Append("\r\n");
 			}
 
-			static Base64(StringBuilder to, u8[] data)
+			Base64(StringBuilder to, u8[] data)
 			{
 				loop (i32 i = 0; i < data.Length; i += 57)
 					to.Append(Convert.ToBase64String(data, i, data.Length - i < 57 ? data.Length - i : 57) + "\r\n");
 			}
 
-			static Random() : str => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+			Random() : str => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 	}
 
 	/// A message to send.

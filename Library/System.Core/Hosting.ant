@@ -12,38 +12,38 @@ into namespace System
 		extern("host.wait") Wait(i64 milliseconds) : i64;
 		extern("host.end") Ended(i64 code) : i64;
 
-		static bool service;
+		bool service;
 
 		public:
 			/// Whether the system's service manager started the program (after Start).
-			static bool IsService { get => service; }
+			bool IsService { get => service; }
 
 			/// Starts to listen for the end: from here on Ctrl+C no longer ends the program by itself, so it has to look
 			/// (WaitForEnd). `name` is the service's, when it may run as one. A service starts in the system's folder: the
 			/// current folder becomes the program's.
-			static Start(str name)
+			Start(str name)
 			{
 				service = Listen(System.Text.Unicode.ToUtf16(name)) == 1;
 				if (service && Environment.ProgramDirectory.Length > 0)
 					Environment.CurrentDirectory = Environment.ProgramDirectory;
 			}
 
-			/// Waits up to `milliseconds` (-1: as long as it takes): whether the program was told to end.
-			static WaitForEnd(i32 milliseconds) : bool => Wait(milliseconds) == 1;
+			/// Waits up to `timeout` (TimeSpan.Infinite: as long as it takes): whether the program was told to end.
+			WaitForEnd(TimeSpan timeout) : bool => Wait(timeout.TimeoutMilliseconds) == 1;
 
 			/// Says the program finished (the service manager waits for it); `code` is not 0 when it failed.
-			static End(i32 code) { Ended(code); }
+			End(i32 code) { Ended(code); }
 
 			/// Starts with `start`, waits until the program is told to end, and then calls `stop`. An exception of either
 			/// ends the service as failed and goes on to the caller.
-			static Run(str name, func<> start, func<> stop)
+			Run(str name, func<> start, func<> stop)
 			{
 				Start(name);
 				i32 code = 1;
 				try
 				{
 					start();
-					WaitForEnd(-1);
+					WaitForEnd(TimeSpan.Infinite);
 					stop();
 					code = 0;
 				}

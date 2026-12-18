@@ -13,7 +13,7 @@ into namespace System
 		const str Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 		const str UrlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-		static Encode(u8[] bytes, i32 start, i32 count, str alphabet, bool pad) : str
+		Encode(u8[] bytes, i32 start, i32 count, str alphabet, bool pad) : str
 		{
 			u8[] letters = alphabet.Units();
 			u8[] text = new u8[(count + 2) / 3 * 4];
@@ -50,7 +50,7 @@ into namespace System
 		}
 
 		/// The value of a Base64 letter of either alphabet, or -1.
-		static Value(u8 c) : i32
+		Value(u8 c) : i32
 		{
 			if (c >= 'A' && c <= 'Z')
 				return c - 'A';
@@ -65,7 +65,7 @@ into namespace System
 			return -1;
 		}
 
-		static Decode(str text, bool url) : u8[]
+		Decode(str text, bool url) : u8[]
 		{
 			u8[] units = text.Units();
 			u8[] bytes = new u8[units.Length * 3 / 4 + 3];
@@ -112,7 +112,7 @@ into namespace System
 			return result;
 		}
 
-		static Digit(u8 c) : i32
+		Digit(u8 c) : i32
 		{
 			if (c >= '0' && c <= '9')
 				return c - '0';
@@ -125,22 +125,22 @@ into namespace System
 
 		public:
 			/// Base64 with `+`, `/` and `=` padding.
-			static ToBase64String(u8[] bytes) : str => Encode(bytes, 0, bytes.Length, Alphabet, true);
+			ToBase64String(u8[] bytes) : str => Encode(bytes, 0, bytes.Length, Alphabet, true);
 
 			/// Base64 of `count` bytes from `start`.
-			static ToBase64String(u8[] bytes, i32 start, i32 count) : str => Encode(bytes, start, count, Alphabet, true);
+			ToBase64String(u8[] bytes, i32 start, i32 count) : str => Encode(bytes, start, count, Alphabet, true);
 
 			/// The bytes of Base64 text (spaces and line breaks are skipped); a FormatException when it is not Base64.
-			static FromBase64String(str text) : u8[] => Decode(text, false);
+			FromBase64String(str text) : u8[] => Decode(text, false);
 
 			/// Base64 for URLs and file names: `-` and `_` for `+` and `/`, no padding.
-			static ToBase64Url(u8[] bytes) : str => Encode(bytes, 0, bytes.Length, UrlAlphabet, false);
+			ToBase64Url(u8[] bytes) : str => Encode(bytes, 0, bytes.Length, UrlAlphabet, false);
 
 			/// The bytes of URL-safe Base64 (with or without padding).
-			static FromBase64Url(str text) : u8[] => Decode(text, true);
+			FromBase64Url(str text) : u8[] => Decode(text, true);
 
 			/// Two hexadecimal digits a byte, lowercase (`"0a1f"`).
-			static ToHexStringLower(u8[] bytes) : str
+			ToHexStringLower(u8[] bytes) : str
 			{
 				u8[] digits = "0123456789abcdef".Units();
 				u8[] text = new u8[bytes.Length * 2];
@@ -153,10 +153,10 @@ into namespace System
 			}
 
 			/// Two hexadecimal digits a byte, uppercase (`"0A1F"`).
-			static ToHexString(u8[] bytes) : str => ToHexStringLower(bytes).ToUpper();
+			ToHexString(u8[] bytes) : str => ToHexStringLower(bytes).ToUpper();
 
 			/// The bytes of hexadecimal text (either case); a FormatException for an odd length or a letter that is no digit.
-			static FromHexString(str text) : u8[]
+			FromHexString(str text) : u8[]
 			{
 				u8[] units = text.Units();
 				if (units.Length % 2 != 0)
@@ -177,11 +177,11 @@ into namespace System
 	/// The system the program runs on.
 	public static class OperatingSystem
 	{
-		static i32 known;
+		i32 known;
 
 		public:
 			/// Whether it is Windows.
-			static IsWindows() : bool
+			IsWindows() : bool
 			{
 				if (known == 0)
 					known = Environment.GetEnvironmentVariable("SystemRoot") is str || Path.DirectorySeparatorChar == '\\' ? 1 : 2;
@@ -189,7 +189,7 @@ into namespace System
 			}
 
 			/// Whether it is Linux, macOS or another POSIX system.
-			static IsPosix() : bool => !IsWindows();
+			IsPosix() : bool => !IsWindows();
 	}
 }
 
@@ -199,7 +199,7 @@ into namespace System.Net
 	public static class WebUtility
 	{
 		/// The other entities: ` name=character ` one after another.
-		static str entities = " iexcl=¡ cent=¢ pound=£ curren=¤ yen=¥ brvbar=¦ sect=§ uml=¨ copy=© ordf=ª laquo=« not=¬ reg=® macr=¯ deg=°"
+		str entities = " iexcl=¡ cent=¢ pound=£ curren=¤ yen=¥ brvbar=¦ sect=§ uml=¨ copy=© ordf=ª laquo=« not=¬ reg=® macr=¯ deg=°"
 				+ " plusmn=± sup2=² sup3=³ acute=´ micro=µ para=¶ middot=· cedil=¸ sup1=¹ ordm=º raquo=» frac14=¼ frac12=½"
 				+ " frac34=¾ iquest=¿ Agrave=À Aacute=Á Acirc=Â Atilde=Ã Auml=Ä Aring=Å AElig=Æ Ccedil=Ç Egrave=È Eacute=É Ecirc=Ê"
 				+ " Euml=Ë Igrave=Ì Iacute=Í Icirc=Î Iuml=Ï ETH=Ð Ntilde=Ñ Ograve=Ò Oacute=Ó Ocirc=Ô Otilde=Õ Ouml=Ö times=×"
@@ -218,12 +218,12 @@ into namespace System.Net
 				+ " perp=⊥ sdot=⋅ lceil=⌈ rceil=⌉ lfloor=⌊ rfloor=⌋ lang=〈 rang=〉 loz=◊ spades=♠ clubs=♣ hearts=♥ diams=♦"
 				+ " shy=\u00AD ensp=\u2002 emsp=\u2003 thinsp=\u2009 zwnj=\u200C zwj=\u200D ";
 
-		static Unreserved(u8 c) : bool =>
+		Unreserved(u8 c) : bool =>
 			c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~';
 
-		static Hex(i32 digit) : u8 => (u8)(digit < 10 ? '0' + digit : 'A' + digit - 10);
+		Hex(i32 digit) : u8 => (u8)(digit < 10 ? '0' + digit : 'A' + digit - 10);
 
-		static Digit(u8 c) : i32
+		Digit(u8 c) : i32
 		{
 			if (c >= '0' && c <= '9')
 				return c - '0';
@@ -236,7 +236,7 @@ into namespace System.Net
 
 		public:
 			/// Every byte but letters, digits and `-_.~` as `%XX` (a URL's query value or path piece).
-			static UrlEncode(str text) : str
+			UrlEncode(str text) : str
 			{
 				StringBuilder written = new StringBuilder();
 				loop (u8 c in text.Units())
@@ -250,7 +250,7 @@ into namespace System.Net
 			}
 
 			/// `%XX` back to its byte, and `+` to a space (form values); a `%` without two digits stays as it is.
-			static UrlDecode(str text) : str
+			UrlDecode(str text) : str
 			{
 				u8[] units = text.Units();
 				u8[] bytes = new u8[units.Length];
@@ -279,7 +279,7 @@ into namespace System.Net
 			}
 
 			/// `&`, `<`, `>`, `"` and `'` as entities: text safe inside HTML elements and quoted attributes.
-			static HtmlEncode(str text) : str
+			HtmlEncode(str text) : str
 			{
 				u8[] units = text.Units();
 				bool plain = true;
@@ -313,7 +313,7 @@ into namespace System.Net
 			}
 
 			/// The named entities of HTML 4 (`&amp;`, `&copy;`, `&eacute;`…), `&#N;` and `&#xN;`, back to their characters.
-			static HtmlDecode(str text) : str
+			HtmlDecode(str text) : str
 			{
 				if (text.IndexOf("&") < 0)
 					return text;

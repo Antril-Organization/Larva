@@ -22,7 +22,7 @@ into namespace {{Name}}
 					return set;
 				JsonValue? at = read;
 				loop (str part in name.Split('.'))
-					at = at is JsonValue inner ? inner.Get(part) : null;
+					at = at is JsonValue inner ? inner.TryGet(part) : null;
 				if (at is not JsonValue value || value.IsNull)
 					return fallback;
 				return value.Kind == JsonKind.String ? value.AsString : value.ToString();

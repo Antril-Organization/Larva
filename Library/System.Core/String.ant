@@ -7,7 +7,7 @@ import System.Text;
 
 into namespace System
 {
-	public final class String<T : [u8, u16, u32]> : IHashable<String<T>>, IComparable<String<T>>, IToString
+	public final class String<T : [u8, u16, u32]> : IHashable<String<T>>, IComparable<String<T>>, IToString, IIterable<T>, IIndexable<i32, T>
 	{
 		/// The hash, once computed (0: not yet).
 		u64 hash;
@@ -583,7 +583,7 @@ into namespace System
 	}
 
 	/// The code units of a string, in order.
-	public value StringIterator<T : [u8, u16, u32]>
+	public value StringIterator<T : [u8, u16, u32]> : IIterator<T>
 	{
 		String<T> text;
 		i32 index;

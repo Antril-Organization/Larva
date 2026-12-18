@@ -1395,6 +1395,17 @@ namespace Larva.Hir.Lowering
                         var parameters = required.Parameters.Select(p => Substitute(p.Type, interfaceArguments)).ToArray();
                         var result = Substitute(required.Result, interfaceArguments);
                         var found = FindImplementation(info, required.Name, parameters, result);
+                        // A method whose result implements the interface's (`Iterator() : ListIterator<T>` for
+                        // `Iterator() : IIterator<T>`): its result is boxed, or taken as the interface, on the way out.
+                        H.HirType? covariant = null;
+                        if (found is null && result is H.NamedType { Type.IsDefinition: true } wanted && Types[wanted.Type.Index].IsInterface
+                            && FindImplementation(info, required.Name, parameters, null) is { } loose)
+                        {
+                            var candidate = Types[loose.Type].Definition.Methods[loose.Method];
+                            var looseResult = Substitute(candidate.Result, AncestorArguments(info.Index, OwnParameters(info), loose.Type));
+                            if (ResultImplements(looseResult, wanted))
+                                (found, covariant) = (loose, looseResult);
+                        }
                         if (found is null && required.Body is null)
                         {
                             Error(info.Name, $"implements {iface.Name} but has no method {required.Name} with its parameters", info.Definition.Location);
@@ -1410,7 +1421,7 @@ namespace Larva.Hir.Lowering
                         if (found is { } own)
                         {
                             var typeArguments = AncestorArguments(info.Index, OwnParameters(info), own.Type);
-                            call = new H.CallExpr(required.IsStatic ? null : new H.ParamExpr(0, selfType), H.MemberToken.Def(own.Type, own.Method), typeArguments, [.. arguments], result);
+                            call = new H.CallExpr(required.IsStatic ? null : new H.ParamExpr(0, selfType), H.MemberToken.Def(own.Type, own.Method), typeArguments, [.. arguments], covariant ?? result);
                         }
                         else if (required.IsStatic)
                         {
@@ -1438,7 +1449,13 @@ namespace Larva.Hir.Lowering
                             int defaultIndex = defaultOwner.Definition.Methods.IndexOf(defaultMethod);
                             call = new H.CallExpr(asInterface, H.MemberToken.Def(defaultOwner.Index, defaultIndex), defaultArguments, [.. arguments], result) { NonVirtual = true };
                         }
-                        H.Stmt body = result == H.HirType.Void ? new H.ExprStmt(call) : new H.ReturnStmt(call);
+                        H.Expr returned = call;
+                        if (covariant is not null)
+                        {
+                            bool handle = covariant is H.NamedType { Type.IsDefinition: true } c && (Types[c.Type.Index].IsClass || Types[c.Type.Index].IsInterface);
+                            returned = new H.ConvertExpr(call, handle ? H.ConversionKind.Upcast : H.ConversionKind.Box, result);
+                        }
+                        H.Stmt body = result == H.HirType.Void ? new H.ExprStmt(call) : new H.ReturnStmt(returned);
                         H.Parameter[] wrapperParameters = [.. parameters.Select((t, i) => new H.Parameter($"p{i}", t))];
                         wrapperParameters = required.IsStatic
                             ? [new H.Parameter("$self", new H.NullableType(new H.PointerType(selfType, false))), .. wrapperParameters]
@@ -1462,6 +1479,32 @@ namespace Larva.Hir.Lowering
                         });
                         Implementations.Add(new Implementation(RequirementName(iface, required), function));
                         Wrappers[(info.Index, WrapperKey(iface, required, interfaceArguments))] = function;
+                        if (info.IsStruct && !required.IsStatic && found is { } byRef)
+                        {
+                            // The same call on `&mut Self`, for the struct's box (see RefWrappers).
+                            var refType = new H.ReferenceType(selfType, Mutable: true);
+                            var receiverRef = new H.DerefExpr(new H.ParamExpr(0, refType), selfType);
+                            H.Expr refCall = new H.CallExpr(receiverRef, H.MemberToken.Def(byRef.Type, byRef.Method),
+                                AncestorArguments(info.Index, OwnParameters(info), byRef.Type), [.. arguments], covariant ?? result);
+                            if (covariant is not null)
+                                refCall = new H.ConvertExpr(refCall, returned is H.ConvertExpr rc ? rc.Kind : H.ConversionKind.Box, result);
+                            var refWrapper = new H.MethodDef($"$implref.{iface.Name}.{required.Name}", result, [new H.Parameter("self", refType), .. wrapperParameters[1..]])
+                            {
+                                Flags = H.MethodFlags.Static | H.MethodFlags.Generated,
+                                Body = new H.HirBody([], new H.BlockStmt([result == H.HirType.Void ? new H.ExprStmt(refCall) : new H.ReturnStmt(refCall)])),
+                            };
+                            string refWhere = $"{info.Name}.{refWrapper.Name}";
+                            int refFunction = Functions.Count;
+                            Functions.Add(null);
+                            Plans.Add(new MethodPlan(info.Index, -1, refFunction, null,
+                                [.. refWrapper.Parameters.Select(p => Lower(p.Type, refWhere, context))], Lower(result, refWhere, context))
+                            {
+                                Name = interfaceArguments.Length == 0 ? $"{info.Name}.$implref.{iface.Name}.{required.Name}" : $"{info.Name}.$implref.{WrapperKey(iface, required, interfaceArguments)}",
+                                Generics = FunctionGenerics(info, null, refWhere),
+                                Synthetic = refWrapper,
+                            });
+                            RefWrappers[(info.Index, WrapperKey(iface, required, interfaceArguments))] = refFunction;
+                        }
                     }
                 }
                 // The type's operators meet operator requirements (`op+(V, V) -> V`) for its own types; its conversions
@@ -1646,7 +1689,8 @@ namespace Larva.Hir.Lowering
             return iface.Definition.Properties.Any(p => p.Getter == index || p.Setter == index);
         }
 
-        internal (int Type, int Method)? FindImplementation(TypeInfo info, string name, H.HirType[] parameters, H.HirType result)
+        /// <summary>The method of <paramref name="info"/> (or a base) with the name, parameters and result; any result when <paramref name="result"/> is null.</summary>
+        internal (int Type, int Method)? FindImplementation(TypeInfo info, string name, H.HirType[] parameters, H.HirType? result)
         {
             var own = OwnParameters(info);
             for (int t = info.Index; t >= 0; t = Types[t].Base)
@@ -1658,13 +1702,32 @@ namespace Larva.Hir.Lowering
                     var candidate = methods[m];
                     if (candidate.Name == name && candidate.Generics.Count == 0
                         && candidate.Parameters.Select(p => Substitute(p.Type, arguments)).SequenceEqual(parameters.Select(p => SelfAsPrimitive(p, info)))
-                        && Substitute(candidate.Result, arguments) == SelfAsPrimitive(result, info))
+                        && (result is null || Substitute(candidate.Result, arguments) == SelfAsPrimitive(result, info)))
                         return (t, m);
                 }
                 if (!Types[t].IsClass)
                     break;
             }
             return null;
+        }
+
+        /// <summary>Whether a value of <paramref name="type"/> is the interface <paramref name="wanted"/> (itself, its bases' or the interfaces those extend), with its arguments.</summary>
+        private bool ResultImplements(H.HirType type, H.NamedType wanted)
+        {
+            if (type == wanted)
+                return true;
+            if (ValueInfo(type) is not { } info)
+                return false;
+            var given = type is H.NamedType named ? named.Arguments : [];
+            for (int t = info.Index; t >= 0; t = Types[t].Base)
+            {
+                var arguments = AncestorArguments(info.Index, given, t);
+                if (Types[t].Definition.Interfaces.Any(i => ResultImplements(Substitute(i, arguments), wanted)))
+                    return true;
+                if (!Types[t].IsClass)
+                    break;
+            }
+            return false;
         }
 
         /// <summary>A primitive's members name it by its type (<c>Int32</c>) or its keyword (<c>i32</c>): both match.</summary>

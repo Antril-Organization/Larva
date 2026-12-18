@@ -263,9 +263,9 @@ into namespace System.Web.Server
 	/// keeps them (version 3), so its users come with their passwords.
 	public static class PasswordHasher
 	{
-		static Four(u8[] data, i32 at) : i32 => (i32)data[at] << 24 | (i32)data[at + 1] << 16 | (i32)data[at + 2] << 8 | (i32)data[at + 3];
+		Four(u8[] data, i32 at) : i32 => (i32)data[at] << 24 | (i32)data[at + 1] << 16 | (i32)data[at + 2] << 8 | (i32)data[at + 3];
 
-		static Put(u8[] data, i32 at, i32 value)
+		Put(u8[] data, i32 at, i32 value)
 		{
 			loop (i32 i = 0..4)
 				data[at + i] = (u8)(value >> (24 - 8 * i));
@@ -276,7 +276,7 @@ into namespace System.Web.Server
 			const i32 Iterations = 100000;
 
 			/// A new password's text to keep.
-			static Hash(str password) : str
+			Hash(str password) : str
 			{
 				u8[] salt = RandomNumberGenerator.GetBytes(16);
 				u8[] key = CryptographicOperations.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA512, 32);
@@ -291,7 +291,7 @@ into namespace System.Web.Server
 			}
 
 			/// Whether `password` is the one that was kept as `hashed`.
-			static Verify(str hashed, str password) : bool
+			Verify(str hashed, str password) : bool
 			{
 				u8[] whole = [];
 				try
@@ -318,7 +318,7 @@ into namespace System.Web.Server
 			}
 
 			/// Whether it was kept with fewer rounds, or another way, than a new one is: hash it again when it is next typed.
-			static NeedsRehash(str hashed) : bool
+			NeedsRehash(str hashed) : bool
 			{
 				try
 				{
@@ -358,7 +358,7 @@ into namespace System.Web.Server
 	{
 		DataProtector protector;
 
-		static Text(JsonValue o, str key) : str => o.Get(key) is JsonValue v && v.Kind == JsonKind.String ? v.AsString : "";
+		static Text(JsonValue o, str key) : str => o.TryGet(key) is JsonValue v && v.Kind == JsonKind.String ? v.AsString : "";
 
 		Write(WebContext context, WebUser user, bool remember)
 		{
@@ -420,7 +420,7 @@ into namespace System.Web.Server
 				JsonValue o = JsonValue.Parse(text);
 				WebUser user = new WebUser(Text(o, "id"), Text(o, "name"));
 				user.Stamp = Text(o, "stamp");
-				if (o.Get("roles") is JsonValue roles && roles.Kind == JsonKind.Array)
+				if (o.TryGet("roles") is JsonValue roles && roles.Kind == JsonKind.Array)
 					loop (i32 i = 0..roles.Count)
 						if (roles.At(i).Kind == JsonKind.String)
 							user.Roles.Add(roles.At(i).AsString);
@@ -437,7 +437,7 @@ into namespace System.Web.Server
 					}
 					user = now;
 					// A visit makes the session last again.
-					Write(context, user, o.Get("keep") is JsonValue k && k.Kind == JsonKind.Bool && k.AsBool);
+					Write(context, user, o.TryGet("keep") is JsonValue k && k.Kind == JsonKind.Bool && k.AsBool);
 				}
 				context.User = user;
 			}
@@ -463,7 +463,7 @@ into namespace System.Web.Server
 			Token(WebContext context) : str
 			{
 				str secret = "";
-				if (context.Items.TryGet("antiforgery", null) is str made)
+				if (context.Items.ContainsKey("antiforgery") && context.Items.Get("antiforgery") is str made)
 					secret = made;
 				else if (context.Request.Cookie(CookieName) is str held && held.Length >= 22)
 					secret = held;
@@ -486,9 +486,9 @@ into namespace System.Web.Server
 			{
 				if (context.Request.Cookie(CookieName) is not str secret)
 					return false;
-				str token = context.Request.Headers.Get("X-Token", "");
+				str token = (context.Request.Headers.TryGet("X-Token") ?? "");
 				if (token.Length == 0)
-					token = context.Request.Form.Get(FieldName, "");
+					token = (context.Request.Form.TryGet(FieldName) ?? "");
 				str expected = secret + "|" + (context.User is WebUser user ? user.Id : "");
 				return protector.Unprotect(token) is str said && CryptographicOperations.FixedTimeEquals(said.Units(), expected.Units());
 			}

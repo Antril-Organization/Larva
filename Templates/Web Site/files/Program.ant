@@ -85,7 +85,7 @@ into namespace {{Name}}
 				context.Response.Redirect("/enter?to=/board");
 				return;
 			}
-			str text = context.Request.Form.Get("text", "").Trim();
+			str text = (context.Request.Form.TryGet("text") ?? "").Trim();
 			if (text.Length == 0 || text.Length > 8000)
 			{
 				Board(context, text, "A note has to say something, and not too much.");
@@ -103,8 +103,8 @@ into namespace {{Name}}
 			page.ByMail = isNew && accounts.HasMail;
 			page.Error = error;
 			bool sent = context.Request.Method == "POST";
-			page.Email = sent ? context.Request.Form.Get("email", "") : "";
-			page.To = Local(sent ? context.Request.Form.Get("to", "/") : context.Request.Query.Get("to", "/"));
+			page.Email = sent ? (context.Request.Form.TryGet("email") ?? "") : "";
+			page.To = Local(sent ? (context.Request.Form.TryGet("to") ?? "/") : (context.Request.Query.TryGet("to") ?? "/"));
 			context.Response.Component(page);
 		}
 
@@ -113,11 +113,11 @@ into namespace {{Name}}
 			forms.Require(context);
 			accounts.Limit(context);
 			WebForm form = context.Request.Form;
-			str error = accounts.Enter(context, form.Get("email", "").Trim(), form.Get("password", ""));
+			str error = accounts.Enter(context, (form.TryGet("email") ?? "").Trim(), (form.TryGet("password") ?? ""));
 			if (error.Length > 0)
 				Form(context, false, error);
 			else
-				context.Response.Redirect(Local(form.Get("to", "/")));
+				context.Response.Redirect(Local((form.TryGet("to") ?? "/")));
 		}
 
 		Join(WebContext context)
@@ -125,8 +125,8 @@ into namespace {{Name}}
 			forms.Require(context);
 			accounts.Limit(context);
 			WebForm form = context.Request.Form;
-			str email = form.Get("email", "").Trim();
-			str error = accounts.HasMail ? accounts.Ask(email) : accounts.Join(form.Get("name", ""), email, form.Get("password", ""));
+			str email = (form.TryGet("email") ?? "").Trim();
+			str error = accounts.HasMail ? accounts.Ask(email) : accounts.Join((form.TryGet("name") ?? ""), email, (form.TryGet("password") ?? ""));
 			if (error.Length > 0)
 				Form(context, true, error);
 			else if (accounts.HasMail)
@@ -160,10 +160,10 @@ into namespace {{Name}}
 			forms.Require(context);
 			accounts.Limit(context);
 			WebForm form = context.Request.Form;
-			str code = form.Get("code", "");
+			str code = (form.TryGet("code") ?? "");
 			if (accounts.AddressOf(code) is not str email)
 				throw new HttpException(400, "The link is not good any more.");
-			str error = accounts.Finish(email, form.Get("name", ""), form.Get("password", ""));
+			str error = accounts.Finish(email, (form.TryGet("name") ?? ""), (form.TryGet("password") ?? ""));
 			if (error.Length > 0)
 				Confirm(context, code, error);
 			else
@@ -218,7 +218,7 @@ into namespace {{Name}}
 				app.Get("/join", c => Form(c, true, ""));
 				app.Post("/join", c => Join(c));
 				app.Post("/leave", c => Leave(c));
-				app.Get("/confirm", c => Confirm(c, c.Request.Query.Get("code", ""), ""));
+				app.Get("/confirm", c => Confirm(c, (c.Request.Query.TryGet("code") ?? ""), ""));
 				app.Post("/confirm", c => Finish(c));
 				app.Get("/feed.xml", c => Feed(c));
 				app.Get("/healthz", c => c.Response.Text("ok\n"));

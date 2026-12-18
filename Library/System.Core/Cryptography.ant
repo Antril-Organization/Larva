@@ -32,28 +32,28 @@ into namespace System.Security.Cryptography
 			const u32 EccPublicP256 = 0x31534345;
 			const u32 EccPrivateP256 = 0x32534345;
 
-			[Import("bcrypt.dll")] unsafe static BCryptGenRandom(i64 algorithm, u8* buffer, u32 count, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptOpenAlgorithmProvider(i64* algorithm, u16* id, u16* implementation, u32 flags) : i32;
-			[Import("bcrypt.dll")] static BCryptCloseAlgorithmProvider(i64 algorithm, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptSetProperty(i64 handle, u16* property, u8* value, u32 size, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptGenerateSymmetricKey(i64 algorithm, i64* key, u8* objectBuffer, u32 objectSize, u8* secret, u32 secretSize, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptEncrypt(i64 key, u8* input, u32 inputSize, u8* padding, u8* iv, u32 ivSize, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptDecrypt(i64 key, u8* input, u32 inputSize, u8* padding, u8* iv, u32 ivSize, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
-			[Import("bcrypt.dll")] static BCryptDestroyKey(i64 key) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptImportKeyPair(i64 algorithm, i64 importKey, u16* blobType, i64* key, u8* input, u32 inputSize, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptExportKey(i64 key, i64 exportKey, u16* blobType, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptGenerateKeyPair(i64 algorithm, i64* key, u32 length, u32 flags) : i32;
-			[Import("bcrypt.dll")] static BCryptFinalizeKeyPair(i64 key, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptSignHash(i64 key, u8* padding, u8* hash, u32 hashSize, u8* signature, u32 signatureSize, u32* written, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptVerifySignature(i64 key, u8* padding, u8* hash, u32 hashSize, u8* signature, u32 signatureSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptGenRandom(i64 algorithm, u8* buffer, u32 count, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptOpenAlgorithmProvider(i64* algorithm, u16* id, u16* implementation, u32 flags) : i32;
+			[Import("bcrypt.dll")] BCryptCloseAlgorithmProvider(i64 algorithm, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptSetProperty(i64 handle, u16* property, u8* value, u32 size, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptGenerateSymmetricKey(i64 algorithm, i64* key, u8* objectBuffer, u32 objectSize, u8* secret, u32 secretSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptEncrypt(i64 key, u8* input, u32 inputSize, u8* padding, u8* iv, u32 ivSize, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptDecrypt(i64 key, u8* input, u32 inputSize, u8* padding, u8* iv, u32 ivSize, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] BCryptDestroyKey(i64 key) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptImportKeyPair(i64 algorithm, i64 importKey, u16* blobType, i64* key, u8* input, u32 inputSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptExportKey(i64 key, i64 exportKey, u16* blobType, u8* output, u32 outputSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptGenerateKeyPair(i64 algorithm, i64* key, u32 length, u32 flags) : i32;
+			[Import("bcrypt.dll")] BCryptFinalizeKeyPair(i64 key, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptSignHash(i64 key, u8* padding, u8* hash, u32 hashSize, u8* signature, u32 signatureSize, u32* written, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptVerifySignature(i64 key, u8* padding, u8* hash, u32 hashSize, u8* signature, u32 signatureSize, u32 flags) : i32;
 
-			[Import("bcrypt.dll")] unsafe static BCryptCreateHash(i64 algorithm, i64* hash, u8* objectBuffer, u32 objectSize, u8* secret, u32 secretSize, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptHashData(i64 hash, u8* input, u32 inputSize, u32 flags) : i32;
-			[Import("bcrypt.dll")] unsafe static BCryptFinishHash(i64 hash, u8* output, u32 outputSize, u32 flags) : i32;
-			[Import("bcrypt.dll")] static BCryptDestroyHash(i64 hash) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptCreateHash(i64 algorithm, i64* hash, u8* objectBuffer, u32 objectSize, u8* secret, u32 secretSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptHashData(i64 hash, u8* input, u32 inputSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] unsafe BCryptFinishHash(i64 hash, u8* output, u32 outputSize, u32 flags) : i32;
+			[Import("bcrypt.dll")] BCryptDestroyHash(i64 hash) : i32;
 
 			/// The text as null-terminated UTF-16 units.
-			static Wide(str text) : u16[]
+			Wide(str text) : u16[]
 			{
 				u16[] units = Unicode.ToUtf16(text);
 				u16[] wide = new u16[units.Length + 1];
@@ -61,20 +61,20 @@ into namespace System.Security.Cryptography
 				return wide;
 			}
 
-			static Check(i32 status, str what)
+			Check(i32 status, str what)
 			{
 				if (status != 0)
 					throw new CryptographicException(what + " failed (NTSTATUS 0x" + Convert.ToHexString([(u8)(status >> 24), (u8)(status >> 16), (u8)(status >> 8), (u8)status]) + ")");
 			}
 
-			static Require(str what)
+			Require(str what)
 			{
 				if (!OperatingSystem.IsWindows())
 					throw new PlatformNotSupportedException(what + " needs the system's cryptography, which Larva uses on Windows only");
 			}
 
 			/// An algorithm provider by its CNG name (`AES`, `ECDSA_P256`).
-			static Open(str id) : i64
+			Open(str id) : i64
 			{
 				i64 handle = 0;
 				u16[] name = Wide(id);
@@ -88,7 +88,7 @@ into namespace System.Security.Cryptography
 	internal static class SystemPbkdf2
 	{
 		public:
-			static Derive(u8[] password, u8[] salt, i32 iterations, str algorithm, i32 size, i32 length) : u8[]
+			Derive(u8[] password, u8[] salt, i32 iterations, str algorithm, i32 size, i32 length) : u8[]
 			{
 				i64 provider = 0;
 				u16[] name = Cng.Wide(algorithm);
@@ -132,7 +132,7 @@ into namespace System.Security.Cryptography
 				}
 			}
 
-			static Round(i64 hash, u8[] input, u8[] output)
+			Round(i64 hash, u8[] input, u8[] output)
 			{
 				i32 status = 0;
 				unsafe
@@ -153,7 +153,7 @@ into namespace System.Security.Cryptography
 	{
 		public:
 			/// Fills `data` with random bytes.
-			static Fill(u8[] data)
+			Fill(u8[] data)
 			{
 				if (data.Length == 0)
 					return;
@@ -176,7 +176,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// `count` random bytes.
-			static GetBytes(i32 count) : u8[]
+			GetBytes(i32 count) : u8[]
 			{
 				u8[] data = new u8[count];
 				Fill(data);
@@ -184,7 +184,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// A random integer from `low` up to, not including, `high`.
-			static GetInt32(i32 low, i32 high) : i32
+			GetInt32(i32 low, i32 high) : i32
 			{
 				if (high <= low)
 					throw new ArgumentException("GetInt32: the range is empty");
@@ -318,7 +318,7 @@ into namespace System.Security.Cryptography
 		public:
 			/// The tag at `at`, the start of its content and its length (`[tag, start, length]`); a CryptographicException when it
 			/// does not fit in `data`.
-			static Read(u8[] data, i32 at) : i32[]
+			Read(u8[] data, i32 at) : i32[]
 			{
 				if (at + 2 > data.Length)
 					throw new CryptographicException("DER: cut short");
@@ -342,7 +342,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// The content of a TLV as a new array.
-			static Content(u8[] data, i32[] tlv) : u8[]
+			Content(u8[] data, i32[] tlv) : u8[]
 			{
 				u8[] content = new u8[tlv[2]];
 				Array.Copy(data, tlv[1], content, 0, tlv[2]);
@@ -350,7 +350,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// A TLV with that tag around `content`.
-			static Write(i32 tag, u8[] content) : u8[]
+			Write(i32 tag, u8[] content) : u8[]
 			{
 				i32 n = content.Length;
 				i32 head = n < 0x80 ? 2 : n < 0x100 ? 3 : n < 0x10000 ? 4 : 5;
@@ -369,7 +369,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// The pieces one after the other.
-			static Join(List<u8[]> pieces) : u8[]
+			Join(List<u8[]> pieces) : u8[]
 			{
 				i32 total = 0;
 				loop (u8[] p in pieces)
@@ -385,10 +385,10 @@ into namespace System.Security.Cryptography
 			}
 
 			/// A SEQUENCE of the pieces.
-			static Sequence(List<u8[]> pieces) : u8[] => Write(0x30, Join(pieces));
+			Sequence(List<u8[]> pieces) : u8[] => Write(0x30, Join(pieces));
 
 			/// An unsigned big-endian number as a DER INTEGER (no extra leading zeros; one when the high bit is set).
-			static Integer(u8[] value) : u8[]
+			Integer(u8[] value) : u8[]
 			{
 				i32 skip = 0;
 				loop (skip < value.Length - 1 && value[skip] == 0)
@@ -400,7 +400,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// The text between `-----BEGIN label-----` and its END line, as bytes; null when there is no such block.
-			static FromPem(str pem, str label) : u8[]?
+			FromPem(str pem, str label) : u8[]?
 			{
 				str begin = "-----BEGIN " + label + "-----";
 				i32 start = pem.IndexOf(begin);
@@ -414,7 +414,7 @@ into namespace System.Security.Cryptography
 			}
 
 			/// Bytes as a PEM block: Base64 in lines of 64.
-			static ToPem(u8[] data, str label) : str
+			ToPem(u8[] data, str label) : str
 			{
 				str text = Convert.ToBase64String(data);
 				StringBuilder pem = new StringBuilder();

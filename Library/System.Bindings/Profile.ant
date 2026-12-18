@@ -101,9 +101,9 @@ into namespace System.Bindings
 					}
 				}
 				model.Enums = enums;
-				model.Structs = model.Structs.Where(x => profile.Struct(x));
-				model.Constants = model.Constants.Where(c => profile.Constant(c));
-				model.Functions = model.Functions.Where(f => profile.Function(f));
+				model.Structs = model.Structs.Where(x => profile.Struct(x)).ToList();
+				model.Constants = model.Constants.Where(c => profile.Constant(c)).ToList();
+				model.Functions = model.Functions.Where(f => profile.Function(f)).ToList();
 
 				// 2. What C wrote with an enum's typedef takes the enum (`u32 flags` of `SDL_InitFlags` → `InitFlags flags`).
 				Dictionary<str, str> typedefs = new Dictionary<str, str>();
@@ -219,7 +219,7 @@ into namespace System.Bindings
 			}
 
 		/// `name` in `place` when nothing else has it there, else the C name (and a warning).
-		static Unique(Dictionary<str, str> taken, str place, str name, str cName, str what) : str
+		Unique(Dictionary<str, str> taken, str place, str name, str cName, str what) : str
 		{
 			str key = place + "." + name;
 			if (taken.ContainsKey(key) && taken.Get(key) != cName)
@@ -232,12 +232,12 @@ into namespace System.Bindings
 			return name;
 		}
 
-		static Line(StringBuilder text, str key, str value)
+		Line(StringBuilder text, str key, str value)
 		{
 			text.Append(key).Append("=").Append(value).Append("\n");
 		}
 
-		static Both(List<str> first, List<str> second) : List<str>
+		Both(List<str> first, List<str> second) : List<str>
 		{
 			List<str> all = new List<str>();
 			all.AddRange(first);
@@ -246,7 +246,7 @@ into namespace System.Bindings
 		}
 
 		/// A number type written with `typedefs`' enum takes it (pointers keep their stars).
-		static Retype(CType type, Dictionary<str, str> typedefs)
+		Retype(CType type, Dictionary<str, str> typedefs)
 		{
 			if (type.Typedef.Length == 0 || !typedefs.ContainsKey(type.Typedef))
 				return;
@@ -259,14 +259,14 @@ into namespace System.Bindings
 		}
 
 		/// The name a header gives its namespace, class or file: its stem without the settings' prefixes, in Pascal case.
-		static HeaderName(BindingSettings s, str header) : str =>
+		HeaderName(BindingSettings s, str header) : str =>
 			header.Length == 0 ? s.Class : Names.Writable(Names.Pascal(Names.Strip(Names.Stem(header), s.HeaderStrip.Count > 0 ? s.HeaderStrip : s.Strip)));
 
-		static NamespaceOf(BindingSettings s, str given, str header) : str =>
+		NamespaceOf(BindingSettings s, str given, str header) : str =>
 			given.Length > 0 ? given : s.NamespaceByHeader && header.Length > 0 ? s.Namespace + "." + HeaderName(s, header) : s.Namespace;
 
 		/// The class of a function or constant; one with the name of a type of its namespace gets `Functions` after it.
-		static ClassOf(BindingModel model, str given, str ns, str header) : str
+		ClassOf(BindingModel model, str given, str ns, str header) : str
 		{
 			BindingSettings s = model.Settings;
 			str name = given.Length > 0 ? given : s.ClassByHeader && header.Length > 0 ? HeaderName(s, header) : s.Class;
@@ -276,7 +276,7 @@ into namespace System.Bindings
 		}
 
 		/// The file a declaration goes to (its stem: larva adds the language's extension); "" is the class's file.
-		static FileOf(BindingSettings s, str given, str kind, str ns, str cls, str header) : str
+		FileOf(BindingSettings s, str given, str kind, str ns, str cls, str header) : str
 		{
 			if (given.Length > 0)
 				return given;
@@ -290,7 +290,7 @@ into namespace System.Bindings
 		}
 
 		/// `text` with every name of `names` replaced (`SDL_Rect*` → `Rect*`).
-		static Renamed(str text, Dictionary<str, str> names) : str
+		Renamed(str text, Dictionary<str, str> names) : str
 		{
 			StringBuilder result = new StringBuilder();
 			i32 i = 0;
@@ -315,7 +315,7 @@ into namespace System.Bindings
 		}
 
 		/// The binding as larva's description: the first library, then each declaration after where it goes.
-		static Describe(BindingModel model, Dictionary<str, str> typeNames) : str
+		Describe(BindingModel model, Dictionary<str, str> typeNames) : str
 		{
 			BindingSettings s = model.Settings;
 			StringBuilder text = new StringBuilder();

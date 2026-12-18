@@ -2,7 +2,7 @@
 
 into namespace System.Collections
 {
-	public class List<T>
+	public class List<T> : IIterable<T>, IMutableIndexable<i32, T>
 	{
 		T[] items;
 		i32 count;
@@ -152,54 +152,6 @@ into namespace System.Collections
 			/// Sorts the items in place by `order` (negative: a goes first; not stable).
 			Sort(func<T, T> : i32 order) { Array.Sort(items, 0, count, order); }
 
-			/// A new list with the items `predicate` accepts, in order.
-			Where(func<T> : bool predicate) : List<T>
-			{
-				List<T> kept = new List<T>();
-				loop (i32 i = 0..count)
-				{
-					T item = items[i];
-					if (predicate(item))
-						kept.Add(item);
-				}
-				return kept;
-			}
-
-			/// A new list with `convert` of each item.
-			Select<R>(func<T> : R convert) : List<R>
-			{
-				List<R> made = new List<R>(count);
-				loop (i32 i = 0..count)
-					made.Add(convert(items[i]));
-				return made;
-			}
-
-			/// Whether some item is accepted by `predicate`.
-			Any(func<T> : bool predicate) : bool => FindIndex(predicate) >= 0;
-
-			/// Whether every item is accepted by `predicate`.
-			All(func<T> : bool predicate) : bool
-			{
-				loop (i32 i = 0..count)
-				{
-					if (!predicate(items[i]))
-						return false;
-				}
-				return true;
-			}
-
-			/// How many items `predicate` accepts.
-			CountWhere(func<T> : bool predicate) : i32
-			{
-				i32 found = 0;
-				loop (i32 i = 0..count)
-				{
-					if (predicate(items[i]))
-						found++;
-				}
-				return found;
-			}
-
 			/// Where the first item that `predicate` accepts is, or -1.
 			FindIndex(func<T> : bool predicate) : i32
 			{
@@ -209,22 +161,6 @@ into namespace System.Collections
 						return i;
 				}
 				return -1;
-			}
-
-			/// The first item that `predicate` accepts (InvalidOperationException when there is none).
-			First(func<T> : bool predicate) : T
-			{
-				i32 at = FindIndex(predicate);
-				if (at < 0)
-					throw new InvalidOperationException("First: no item matches");
-				return items[at];
-			}
-
-			/// Runs `action` on each item, in order.
-			ForEach(func<T> action)
-			{
-				loop (i32 i = 0..count)
-					action(items[i]);
 			}
 
 			/// Takes out every item `predicate` accepts; how many it took.
@@ -247,15 +183,6 @@ into namespace System.Collections
 				return removed;
 			}
 
-			/// `seed` combined with each item in turn (`Aggregate(0, (sum, x) => sum + x)`).
-			Aggregate<A>(A seed, func<A, T> : A combine) : A
-			{
-				A result = seed;
-				loop (i32 i = 0..count)
-					result = combine(result, items[i]);
-				return result;
-			}
-
 			/// The array the items are kept in (its first Count elements are the items; shared, not copied).
 			Items() : T[] => items;
 
@@ -263,8 +190,37 @@ into namespace System.Collections
 			Iterator() : ListIterator<T> => new ListIterator<T>(items, count);
 	}
 
+	/// What a list of comparable items can say of them: where an item is, and taking it out.
+	ext<T : IHashable<T>>(List<T> list)
+	{
+		public:
+			/// Where `item` first is (by Equals), or -1.
+			IndexOf(T item) : i32
+			{
+				loop (i32 i = 0..list.Count)
+				{
+					if (list[i].Equals(item))
+						return i;
+				}
+				return -1;
+			}
+
+			/// Whether the list has `item` (by Equals).
+			Contains(T item) : bool => list.IndexOf(item) >= 0;
+
+			/// Takes out the first `item` (by Equals); false when it was not there.
+			Remove(T item) : bool
+			{
+				i32 at = list.IndexOf(item);
+				if (at < 0)
+					return false;
+				list.RemoveAt(at);
+				return true;
+			}
+	}
+
 	/// The items of a list, in order.
-	public value ListIterator<T>
+	public value ListIterator<T> : IIterator<T>
 	{
 		T[] items;
 		i32 count;

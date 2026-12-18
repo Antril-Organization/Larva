@@ -299,8 +299,8 @@ into namespace System.Text.Markdown
 	public static class MarkdownText
 	{
 		public:
-			static ToHtml(str text, MarkdownOptions options) : str => new MarkdownWriter(options).Write(MarkdownDocument.Parse(text, options).Root);
-			static ToHtml(str text) : str => ToHtml(text, new MarkdownOptions());
+			ToHtml(str text, MarkdownOptions options) : str => new MarkdownWriter(options).Write(MarkdownDocument.Parse(text, options).Root);
+			ToHtml(str text) : str => ToHtml(text, new MarkdownOptions());
 	}
 
 	/// Reads a document line by line, keeping the blocks that are open (the way of CommonMark's own reader).
@@ -1090,7 +1090,7 @@ into namespace System.Text.Markdown
 					if (kind == MarkdownKind.Heading && options.Anchors)
 					{
 						str anchor = Anchor(child.PlainText());
-						i32 seen = anchors.TryGet(anchor, 0);
+						i32 seen = anchors.TryGet(anchor) ?? 0;
 						anchors.Set(anchor, seen + 1);
 						child.Info = seen == 0 ? anchor : anchor + "-" + seen;
 					}

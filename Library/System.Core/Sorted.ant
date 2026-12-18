@@ -5,7 +5,7 @@ into namespace System.Collections
 {
 	/// A map from keys to values kept in key order: Set, Get, `map[key]`, TryGet, ContainsKey, Remove, MinKey, MaxKey,
 	/// and `loop (KeyValuePair<K, V> pair in map)` from the smallest key.
-	public class SortedDictionary<K : IComparable<K>, V>
+	public class SortedDictionary<K : IComparable<K>, V> : IIterable<KeyValuePair<K, V>>, IMutableIndexable<K, V>
 	{
 		// Node n: keys[n], values[n], its children left[n] and right[n] (0: none), height[n] (0 for node 0, "none").
 		K[] keys;
@@ -284,11 +284,11 @@ into namespace System.Collections
 			At(K key) : V => Get(key);
 			SetAt(K key, V value) { Set(key, value); }
 
-			/// The value of `key`, or `fallback` when there is none.
-			TryGet(K key, V fallback) : V
+			/// The value of `key`, or null when there is none (`map.TryGet(key) ?? fallback`).
+			TryGet(K key) : V?
 			{
 				i32 n = Find(key);
-				return n == 0 ? fallback : values[n];
+				return n == 0 ? null : values[n];
 			}
 
 			ContainsKey(K key) : bool => Find(key) != 0;
@@ -350,6 +350,7 @@ into namespace System.Collections
 
 			Iterator() : SortedIterator<K, V> => new SortedIterator<K, V>(this);
 
+		internal:
 			/// The tree (for the iterator).
 			i32 Root { get => root; }
 			LeftOf(i32 n) : i32 => left[n];
@@ -359,7 +360,7 @@ into namespace System.Collections
 	}
 
 	/// The pairs of a sorted map, from the smallest key: an in-order walk with its own stack.
-	public value SortedIterator<K : IComparable<K>, V>
+	public value SortedIterator<K : IComparable<K>, V> : IIterator<KeyValuePair<K, V>>
 	{
 		SortedDictionary<K, V> map;
 		i32[] stack;
@@ -400,7 +401,7 @@ into namespace System.Collections
 	}
 
 	/// A set kept in order: Add, Contains, Remove, Min, Max, and `loop (T item in set)` from the smallest.
-	public class SortedSet<T : IComparable<T>>
+	public class SortedSet<T : IComparable<T>> : IIterable<T>
 	{
 		SortedDictionary<T, bool> tree;
 
@@ -429,7 +430,7 @@ into namespace System.Collections
 			Iterator() : SortedSetIterator<T> => new SortedSetIterator<T>(tree.Iterator());
 	}
 
-	public value SortedSetIterator<T : IComparable<T>>
+	public value SortedSetIterator<T : IComparable<T>> : IIterator<T>
 	{
 		SortedIterator<T, bool> inner;
 

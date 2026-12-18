@@ -66,6 +66,6 @@ into namespace System.Text
 	public static class Encoding
 	{
 		public:
-			static UTF8Encoding UTF8 { get => new UTF8Encoding(); }
+			UTF8Encoding UTF8 { get => new UTF8Encoding(); }
 	}
 }

@@ -341,9 +341,9 @@ into namespace System.Web.Server
 	/// Files of a folder, with what browsers need to keep them: an ETag, the date, parts of them (Range).
 	public static class StaticFiles
 	{
-		static Dictionary<str, str> types = Types();
+		Dictionary<str, str> types = Types();
 
-		static Types() : Dictionary<str, str>
+		Types() : Dictionary<str, str>
 		{
 			Dictionary<str, str> t = new Dictionary<str, str>();
 			t.Set(".html", "text/html; charset=utf-8");
@@ -380,7 +380,7 @@ into namespace System.Web.Server
 		}
 
 		/// Whether a path asked for names a file inside the folder, and one to show (no `..`, no `.hidden`).
-		static Safe(str path) : bool
+		Safe(str path) : bool
 		{
 			loop (u8 c in path.Units())
 				if (c < 32 || c == ':' || c == '\\' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
@@ -405,13 +405,13 @@ into namespace System.Web.Server
 
 		public:
 			/// The type of a file by its extension.
-			static TypeOf(str path) : str => types.TryGet(Path.GetExtension(path).ToLower(), "application/octet-stream");
+			TypeOf(str path) : str => types.TryGet(Path.GetExtension(path).ToLower()) ?? "application/octet-stream";
 
 			/// Adds a type, or changes it: `AddType(".ant", "text/plain; charset=utf-8")`, before the server starts.
-			static AddType(str extension, str type) { types.Set(extension.ToLower(), type); }
+			AddType(str extension, str type) { types.Set(extension.ToLower(), type); }
 
 			/// Answers with the file `name` names in `folder` (a folder's `index.html`): false when there is none.
-			static Send(WebContext context, str folder, str name, i32 maxAge) : bool
+			Send(WebContext context, str folder, str name, i32 maxAge) : bool
 			{
 				str wanted = name.EndsWith("/") || name.Length == 0 ? name + "index.html" : name;
 				if (!Safe(wanted))
@@ -424,7 +424,7 @@ into namespace System.Web.Server
 			}
 
 			/// Answers with a file.
-			static SendFile(WebContext context, str path, str type, i32 maxAge)
+			SendFile(WebContext context, str path, str type, i32 maxAge)
 			{
 				WebRequest request = context.Request;
 				WebResponse response = context.Response;
@@ -463,7 +463,7 @@ into namespace System.Web.Server
 					i64 start = 0;
 					i64 count = length;
 					response.Headers.Set("Accept-Ranges", "bytes");
-					if (request.Headers.Get("Range") is str range && request.Headers.Get("If-Range", tag) == tag)
+					if (request.Headers.TryGet("Range") is str range && (request.Headers.TryGet("If-Range") ?? tag) == tag)
 					{
 						i64[] part = Part(range, length);
 						if (part[0] == -2)
@@ -502,9 +502,9 @@ into namespace System.Web.Server
 			}
 
 			/// Whether the browser's copy is still good (If-None-Match, or If-Modified-Since when it has no tag).
-			static Unchanged(WebRequest request, str tag, i64 time) : bool
+			Unchanged(WebRequest request, str tag, i64 time) : bool
 			{
-				if (request.Headers.Get("If-None-Match") is str known)
+				if (request.Headers.TryGet("If-None-Match") is str known)
 				{
 					loop (str one in known.Split(','))
 					{
@@ -514,13 +514,13 @@ into namespace System.Web.Server
 					}
 					return false;
 				}
-				return time > 0 && request.Headers.Get("If-Modified-Since", "") == DateTime.FromUnixTimeSeconds(time).ToString("R");
+				return time > 0 && (request.Headers.TryGet("If-Modified-Since") ?? "") == DateTime.FromUnixTimeSeconds(time).ToString("R");
 			}
 
 		private:
 			/// `bytes=a-b`, `bytes=a-`, `bytes=-n`: where and how much; -1 when it is not one part (all of it goes), -2 when there is
 			/// nothing there.
-			static Part(str range, i64 length) : i64[]
+			Part(str range, i64 length) : i64[]
 			{
 				if (!range.StartsWith("bytes=") || range.IndexOf(",") >= 0)
 					return [-1, 0];
@@ -546,7 +546,7 @@ into namespace System.Web.Server
 	/// Another server behind this one.
 	public static class Proxy
 	{
-		static OfTheHop(HttpHeaders headers, str name) : bool
+		OfTheHop(HttpHeaders headers, str name) : bool
 		{
 			str lower = name.ToLower();
 			return lower == "connection" || lower == "keep-alive" || lower == "transfer-encoding" || lower == "te" || lower == "trailer"
@@ -555,7 +555,7 @@ into namespace System.Web.Server
 		}
 
 		/// Copies what one end writes to the other, until it ends.
-		static Pump(Stream from, Stream to)
+		Pump(Stream from, Stream to)
 		{
 			u8[] buffer = new u8[16384];
 			try
@@ -579,7 +579,7 @@ into namespace System.Web.Server
 			/// Asks the server at `origin` (`http://127.0.0.1:5081`) for what was asked here, and answers what it answers. The
 			/// host goes as the visitor wrote it, with X-Forwarded-For, -Proto and -Host. A WebSocket goes through. A server that
 			/// does not answer is a 502.
-			static Forward(WebContext context, str origin)
+			Forward(WebContext context, str origin)
 			{
 				WebRequest asked = context.Request;
 				WebResponse response = context.Response;
@@ -598,7 +598,7 @@ into namespace System.Web.Server
 				if (upgrade)
 				{
 					request.Headers.Set("Connection", "Upgrade");
-					request.Headers.Set("Upgrade", asked.Headers.Get("Upgrade", ""));
+					request.Headers.Set("Upgrade", (asked.Headers.TryGet("Upgrade") ?? ""));
 				}
 				u8[] body = asked.ReadBytes();
 				if (body.Length > 0 || asked.Headers.Contains("Content-Length") || asked.Headers.Contains("Transfer-Encoding"))
@@ -614,7 +614,7 @@ into namespace System.Web.Server
 					if (exchange.Status == 101)
 					{
 						response.Headers.Set("Connection", "Upgrade");
-						response.Headers.Set("Upgrade", exchange.Headers.Get("Upgrade", ""));
+						response.Headers.Set("Upgrade", (exchange.Headers.TryGet("Upgrade") ?? ""));
 						Stream visitor = response.Detach();
 						exchange.Client.ReceiveTimeout = 0;
 						Stream server = exchange.Connection;
@@ -671,7 +671,7 @@ into namespace System.Web.Server
 			}
 
 		private:
-			static Ask(HttpRequest request) : HttpExchange
+			Ask(HttpRequest request) : HttpExchange
 			{
 				try
 				{

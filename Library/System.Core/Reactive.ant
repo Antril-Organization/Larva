@@ -281,15 +281,15 @@ into namespace System.Reactive
 
 	public static class Reactive
 	{
-		static i32 depth;
-		static List<Effect?> pending = new List<Effect?>();
+		i32 depth;
+		List<Effect?> pending = new List<Effect?>();
 
 		public:
 			/// The effect running now (what a Source being read should track), or null.
-			static Effect? Current;
+			Effect? Current;
 
 			/// Runs `body` now, and again whenever a reactive value it read changes.
-			static Watch(func<> : void body) : Effect
+			Watch(func<> : void body) : Effect
 			{
 				Effect effect = new Effect(body);
 				effect.Run();
@@ -297,7 +297,7 @@ into namespace System.Reactive
 			}
 
 			/// Runs `body`; the effects its changes trigger run once each when it is done.
-			static Batch(func<> : void body)
+			Batch(func<> : void body)
 			{
 				depth++;
 				try
@@ -314,7 +314,7 @@ into namespace System.Reactive
 			}
 
 			/// Runs an effect now, or once at the end of the batch in progress.
-			static Schedule(Effect effect)
+			Schedule(Effect effect)
 			{
 				if (depth == 0)
 				{
@@ -332,7 +332,7 @@ into namespace System.Reactive
 		/// Computes a lazy effect now, also inside a batch: a read of a computed sees the current values, not what it
 		/// kept before the batch changed something it depends on. One scheduled in the batch is done with (it does
 		/// not go stale again when the batch ends).
-		internal static Refresh(Effect tracker)
+		internal Refresh(Effect tracker)
 		{
 			if (tracker.Pending)
 			{
@@ -347,7 +347,7 @@ into namespace System.Reactive
 				tracker.Run();
 		}
 
-		static Flush()
+		Flush()
 		{
 			List<Effect?> due = pending;
 			pending = new List<Effect?>();

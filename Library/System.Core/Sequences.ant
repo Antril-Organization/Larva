@@ -1,0 +1,199 @@
+// Sequences: what every IIterable (a list, a set, a dictionary, a string, a function with `yield`) can do, written
+// once. `Where`, `Select`, `Take`… are lazy: they give an iterator that does its work as it is walked, one value at a
+// time, so `list.Where(p).Select(f).First()` stops at the first match. `ToList()` and `ToArray()` make a collection
+// of what is walked. An iterator is walked once: to walk the values again, ask again (`list.Where(p)`).
+
+import System.Collections;
+
+into namespace System
+{
+	ext<T>(IIterable<T> source)
+	{
+		public:
+			/// The values `predicate` accepts, in order.
+			Where(func<T> : bool predicate) : Iterator<T>
+			{
+				loop (T value in source)
+				{
+					if (predicate(value))
+						yield value;
+				}
+			}
+
+			/// `convert` of each value, in order.
+			Select<R>(func<T> : R convert) : Iterator<R>
+			{
+				loop (T value in source)
+					yield convert(value);
+			}
+
+			/// The values of each sequence `expand` gives for each value, in order.
+			SelectMany<R>(func<T> : IIterable<R> expand) : Iterator<R>
+			{
+				loop (T value in source)
+				{
+					loop (R inner in expand(value))
+						yield inner;
+				}
+			}
+
+			/// The first `count` values (all of them when there are fewer).
+			Take(i32 count) : Iterator<T>
+			{
+				if (count <= 0)
+					yield break;
+				i32 given = 0;
+				loop (T value in source)
+				{
+					yield value;
+					given++;
+					if (given >= count)
+						yield break;
+				}
+			}
+
+			/// The values after the first `count`.
+			Skip(i32 count) : Iterator<T>
+			{
+				i32 seen = 0;
+				loop (T value in source)
+				{
+					if (seen >= count)
+						yield value;
+					else
+						seen++;
+				}
+			}
+
+			/// The values up to the first that `predicate` refuses.
+			TakeWhile(func<T> : bool predicate) : Iterator<T>
+			{
+				loop (T value in source)
+				{
+					if (!predicate(value))
+						yield break;
+					yield value;
+				}
+			}
+
+			/// The values from the first that `predicate` refuses on.
+			SkipWhile(func<T> : bool predicate) : Iterator<T>
+			{
+				bool skipping = true;
+				loop (T value in source)
+				{
+					if (skipping && predicate(value))
+						continue;
+					skipping = false;
+					yield value;
+				}
+			}
+
+			/// These values, then those of `more`.
+			Concat(IIterable<T> more) : Iterator<T>
+			{
+				loop (T value in source)
+					yield value;
+				loop (T value in more)
+					yield value;
+			}
+
+			/// Whether there is a value.
+			Any() : bool
+			{
+				loop (T value in source)
+					return true;
+				return false;
+			}
+
+			/// Whether some value is accepted by `predicate`.
+			Any(func<T> : bool predicate) : bool
+			{
+				loop (T value in source)
+				{
+					if (predicate(value))
+						return true;
+				}
+				return false;
+			}
+
+			/// Whether every value is accepted by `predicate` (true when there is none).
+			All(func<T> : bool predicate) : bool
+			{
+				loop (T value in source)
+				{
+					if (!predicate(value))
+						return false;
+				}
+				return true;
+			}
+
+			/// How many values there are (walks them all).
+			Count() : i32
+			{
+				i32 found = 0;
+				loop (T value in source)
+					found++;
+				return found;
+			}
+
+			/// How many values `predicate` accepts.
+			Count(func<T> : bool predicate) : i32
+			{
+				i32 found = 0;
+				loop (T value in source)
+				{
+					if (predicate(value))
+						found++;
+				}
+				return found;
+			}
+
+			/// The first value (InvalidOperationException when there is none).
+			First() : T
+			{
+				loop (T value in source)
+					return value;
+				throw new InvalidOperationException("First: there is no value");
+			}
+
+			/// The first value `predicate` accepts (InvalidOperationException when there is none).
+			First(func<T> : bool predicate) : T
+			{
+				loop (T value in source)
+				{
+					if (predicate(value))
+						return value;
+				}
+				throw new InvalidOperationException("First: no value matches");
+			}
+
+			/// `seed` combined with each value in turn (`Aggregate(0, (sum, x) => sum + x)`).
+			Aggregate<A>(A seed, func<A, T> : A combine) : A
+			{
+				A result = seed;
+				loop (T value in source)
+					result = combine(result, value);
+				return result;
+			}
+
+			/// Runs `action` on each value, in order.
+			ForEach(func<T> action)
+			{
+				loop (T value in source)
+					action(value);
+			}
+
+			/// A new list of the values, in order.
+			ToList() : List<T>
+			{
+				List<T> made = new List<T>();
+				loop (T value in source)
+					made.Add(value);
+				return made;
+			}
+
+			/// A new array of the values, in order.
+			ToArray() : T[] => source.ToList().ToArray();
+	}
+}

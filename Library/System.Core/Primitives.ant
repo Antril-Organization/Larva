@@ -1122,12 +1122,14 @@ into namespace System
 	}
 
 	[Primitive("bool")]
-	public value Boolean : IHashable<bool>, IToString
+	/// `bool`'s members. false orders before true (D9: a list of bools sorts, a key may be one).
+	public value Boolean : IHashable<bool>, IComparable<bool>, IToString
 	{
 		public:
 			ToString() : str => this ? "true" : "false";
 			Hash() : u64 => this ? 1 : 0;
 			Equals(bool other) : bool => this == other;
+			CompareTo(bool other) : i32 => this == other ? 0 : this ? 1 : -1;
 	}
 
 	/// Numbers as text and back.
