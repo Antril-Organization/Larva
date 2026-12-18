@@ -310,6 +310,34 @@ public sealed class HiveRegistryTests : IDisposable
     }
 
     [Fact]
+    public void A_lock_says_its_format_and_a_later_one_is_refused()
+    {
+        string folder = Directory.CreateTempSubdirectory("hive-lock").FullName;
+        try
+        {
+            HiveLock? Read(string text)
+            {
+                File.WriteAllText(Path.Combine(folder, HiveLock.FileName), text);
+                return HiveLock.Load(folder);
+            }
+            Assert.Null(HiveLock.Load(folder));
+            new HiveLock { Packages = [new HiveLockEntry("T/A", "1.0.0", "00", null, "mem", [])] }.Save(folder);
+            Assert.Contains($"\"format\": {HiveLock.CurrentFormat}", File.ReadAllText(Path.Combine(folder, HiveLock.FileName)));
+            Assert.Equal("1.0.0", HiveLock.Load(folder)!.Find("T/A")!.Version);
+            // One that says no format is in the first; what a later Larva adds without a new format is let be.
+            Assert.Equal(1, Read("""{ "packages": [] }""")!.Format);
+            Assert.Equal(1, Read("""{ "format": 0, "packages": [] }""")!.Format);
+            Assert.Empty(Read("""{ "format": 1, "packages": [], "later": true }""")!.Packages);
+            Assert.Equal("hive.lock is in format 2; this Hive reads up to 1: update Larva", Refused(() => Read("""{ "format": 2, "packages": [] }""")));
+            Assert.Equal("hive.lock is empty", Refused(() => Read("null")));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Requirements_no_version_meets_are_explained()
     {
         var registry = new Memory("mem");

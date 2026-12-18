@@ -156,11 +156,11 @@ into namespace System
 			[Inline] static ToF64(f64 value) : f64 => value;
 			static f64 NegativeOne { get => -1.0; }
 
-		extern("format.f64") FormatInto(f64 value) : i64;
-		extern("format.unit") FormattedUnit(i64 index) : i64;
-		extern("parse.f64") ParseBits(u16[] text) : i64;
-		extern("f64.bits") BitsOf(f64 value) : i64;
-		extern("f64.from_bits") FromBitsOf(i64 bits) : f64;
+		extern("larva.v1.format.f64") FormatInto(f64 value) : i64;
+		extern("larva.v1.format.unit") FormattedUnit(i64 index) : i64;
+		extern("larva.v1.parse.f64") ParseBits(u16[] text) : i64;
+		extern("larva.v1.f64.bits") BitsOf(f64 value) : i64;
+		extern("larva.v1.f64.from_bits") FromBitsOf(i64 bits) : f64;
 
 		/// Digits, an optional point and more digits, an optional exponent: what ParseBits reads.
 		static IsNumber(str text) : bool

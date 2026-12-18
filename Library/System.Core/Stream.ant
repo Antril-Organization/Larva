@@ -519,12 +519,12 @@ into namespace System.IO
 	/// A file the runtime has open, by handle (0, 1 and 2 are the console's input, output and error): no buffer of its own.
 	public class HandleStream : Stream
 	{
-		extern("stream.close") CloseHandle(i64 handle) : i64;
-		extern("stream.read") ReadRange(i64 handle, u8[] bytes, i64 offset, i64 count) : i64;
-		extern("stream.write") WriteRange(i64 handle, u8[] bytes, i64 offset, i64 count) : i64;
-		extern("stream.seek") SeekTo(i64 handle, i64 offset, i64 origin) : i64;
-		extern("stream.length") LengthOf(i64 handle) : i64;
-		extern("stream.flush") FlushHandle(i64 handle) : i64;
+		extern("larva.v1.stream.close") CloseHandle(i64 handle) : i64;
+		extern("larva.v1.stream.read") ReadRange(i64 handle, u8[] bytes, i64 offset, i64 count) : i64;
+		extern("larva.v1.stream.write") WriteRange(i64 handle, u8[] bytes, i64 offset, i64 count) : i64;
+		extern("larva.v1.stream.seek") SeekTo(i64 handle, i64 offset, i64 origin) : i64;
+		extern("larva.v1.stream.length") LengthOf(i64 handle) : i64;
+		extern("larva.v1.stream.flush") FlushHandle(i64 handle) : i64;
 
 		i64 handle;
 		str name;
@@ -629,7 +629,7 @@ into namespace System.IO
 	/// A file read and written in ranges of bytes, at a position, through a buffer.
 	public class FileStream : Stream
 	{
-		extern("stream.open") OpenAt(u16[] path, i64 mode) : i64;
+		extern("larva.v1.stream.open") OpenAt(u16[] path, i64 mode) : i64;
 
 		BufferedStream buffered;
 		str path;

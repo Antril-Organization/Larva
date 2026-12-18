@@ -287,7 +287,8 @@ public sealed class LvaContractTests : CheckedTest
     /// A <c>.lva</c> written here byte by byte (not by the writer): assembly <c>Tiny</c>, class <c>Tiny.T</c>, one method
     /// <c>M() : i32</c> with <paramref name="body"/>. The strings are Tiny, T, M; the one type is i32.
     /// </summary>
-    private static byte[] Tiny(byte[] body, int? bodyLength = null, int bodyStart = 0, byte[]? types = null, int typeCount = 1, int nameString = 0, int version = LvaFormat.Version)
+    private static byte[] Tiny(byte[] body, int? bodyLength = null, int bodyStart = 0, byte[]? types = null, int typeCount = 1, int nameString = 0, int version = LvaFormat.Version, int minor = LvaFormat.Minor, int needs = 0,
+        Action<ByteSink>? sections = null)
     {
         var meta = new ByteSink();
         meta.UInt(nameString);          // name
@@ -309,9 +310,15 @@ public sealed class LvaContractTests : CheckedTest
         meta.UInt(bodyStart);
         for (int i = 0; i < 6; i++)
             meta.UInt(0);               // properties, events, operators, attributes, location, doc
+        sections?.Invoke(meta);
         var file = new ByteSink();
         file.Raw("LVA"u8);
         file.UInt(version);
+        if (version != LvaFormat.Oldest)
+        {
+            file.UInt(minor);
+            file.UInt(needs);
+        }
         file.UInt(3);
         file.Utf8("Tiny"); file.Utf8("T"); file.Utf8("M");
         file.UInt(typeCount);
@@ -335,6 +342,38 @@ public sealed class LvaContractTests : CheckedTest
     }
 
     [Fact]
+    public void Files_of_other_versions_read_when_they_only_add()
+    {
+        static bool IsTiny(HirAssembly read) => read.Types is [{ FullName: "Tiny.T" }] && read.Types[0].Methods[0].Body is { Block.Statements: [ReturnStmt] };
+        // A section: its name (a string of the table: 1 is T), its length and its bytes.
+        static void Section(ByteSink m, int name, params byte[] bytes)
+        {
+            m.UInt(name);
+            m.UInt(bytes.Length);
+            m.Raw(bytes);
+        }
+
+        var later = ReadAll(Tiny(ReturnOne, minor: LvaFormat.Minor + 3, sections: m => { Section(m, 1, 9, 9, 9); Section(m, 2); }));
+        Check("a later minor version's file reads, without the sections this Larva does not know", IsTiny(later) && later.LanguageData.Count == 0);
+
+        // The oldest version has no minor one, and the language's data straight after the types.
+        var plain = ReadAll(Tiny(ReturnOne, version: LvaFormat.Oldest));
+        Check("the oldest version still reads", IsTiny(plain));
+        var old = ReadAll(Tiny(ReturnOne, version: LvaFormat.Oldest, sections: m => { m.UInt(1); m.UInt(1); m.UInt(2); m.Raw([7, 8]); }));
+        Check("and its language's data", IsTiny(old) && old.LanguageData is [{ Name: "T" } only] && only.Data.SequenceEqual(new byte[] { 7, 8 }));
+        var again = LvaFormat.Write(old);
+        Check("written again, it is of this version, with the same data", again[3] == LvaFormat.Version && ReadAll(again).LanguageData is [{ Name: "T" } kept] && kept.Data.SequenceEqual(new byte[] { 7, 8 }));
+
+        // What a later version adds at the end of a section there is, is not read.
+        int at = again.AsSpan().LastIndexOf((ReadOnlySpan<byte>)[1, 1, 2, 7, 8]);
+        Check("the data is at the end of its section", at > 0 && again[at - 1] == 5);
+
+        Check("a program is told why a file is refused", LvaFormat.Refusal(Tiny(ReturnOne)) is null && LvaFormat.Refusal(Tiny(ReturnOne, version: LvaFormat.Oldest)) is null
+            && LvaFormat.Refusal("nothing"u8) is { } no && no.Contains(".lva", StringComparison.Ordinal)
+            && LvaFormat.Refusal(Tiny(ReturnOne, needs: LvaFormat.Minor + 1)) is { } update && update.EndsWith("update Larva", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Each_malformed_file_is_refused_with_a_message_that_says_what_is_wrong()
     {
         void Refused(string what, byte[] data, string message)
@@ -349,13 +388,18 @@ public sealed class LvaContractTests : CheckedTest
         Refused("lowercase magic", "lva\u0005"u8.ToArray(), notLva);
         Refused("the magic alone", "LVA"u8.ToArray(), "unexpected end of file");
         Refused("the magic and the version alone", [.. "LVA"u8, LvaFormat.Version], "unexpected end of file");
-        Refused("an older version", Tiny(ReturnOne, version: LvaFormat.Version - 1), $"format version {LvaFormat.Version - 1}; this Larva reads version {LvaFormat.Version}");
-        Refused("a newer version", Tiny(ReturnOne, version: LvaFormat.Version + 1), $"format version {LvaFormat.Version + 1}; this Larva reads version {LvaFormat.Version}");
+        Refused("the magic and the three numbers of the version", [.. "LVA"u8, LvaFormat.Version, 0, 0], "unexpected end of file");
+        Refused("a file only a later minor version reads", Tiny(ReturnOne, minor: LvaFormat.Minor + 2, needs: LvaFormat.Minor + 1),
+            $"format version {LvaFormat.Version}.{LvaFormat.Minor + 2}, which needs a Larva that reads {LvaFormat.Version}.{LvaFormat.Minor + 1}; this one reads up to {LvaFormat.Version}.{LvaFormat.Minor}: update Larva");
+        Refused("a section longer than the file", Tiny(ReturnOne, sections: m => { m.UInt(0); m.UInt(90); }), "a count of 90");
+        Refused("a section with a name the string table does not have", Tiny(ReturnOne, sections: m => { m.UInt(7); m.UInt(0); }), "string index out of range");
+        Refused("an older version", Tiny(ReturnOne, version: LvaFormat.Oldest - 1), $"format version {LvaFormat.Oldest - 1}; this Larva reads versions {LvaFormat.Oldest} to {LvaFormat.Version}");
+        Refused("a newer version", Tiny(ReturnOne, version: LvaFormat.Version + 1), $"format version {LvaFormat.Version + 1}; this Larva reads versions {LvaFormat.Oldest} to {LvaFormat.Version}: update Larva");
         Refused("version 300 (two bytes)", Tiny(ReturnOne, version: 300), "format version 300");
         Refused("a version past the integers", [.. "LVA"u8, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F], "count out of range");
         Refused("an integer of eleven bytes", [.. "LVA"u8, .. Enumerable.Repeat((byte)0xFF, 11)], "integer too long");
-        Refused("more strings than bytes", [.. "LVA"u8, LvaFormat.Version, 0x40], "a count of 64 with 0 bytes left (the file is damaged)");
-        Refused("a string longer than the file", [.. "LVA"u8, LvaFormat.Version, 1, 0x7F, (byte)'x'], "unexpected end of file");
+        Refused("more strings than bytes", [.. "LVA"u8, LvaFormat.Version, 0, 0, 0x40], "a count of 64 with 0 bytes left (the file is damaged)");
+        Refused("a string longer than the file", [.. "LVA"u8, LvaFormat.Version, 0, 0, 1, 0x7F, (byte)'x'], "unexpected end of file");
         Refused("an unknown type tag", Tiny(ReturnOne, types: [0x63, 0]), "unknown type tag 99");
         Refused("a type made of a type after it", Tiny(ReturnOne, types: [(byte)TypeTag.Nullable, 1, (byte)TypeTag.Primitive, (byte)Primitive.I32], typeCount: 2), "type index out of range");
         Refused("a type made of itself", Tiny(ReturnOne, types: [(byte)TypeTag.Array, 0, 1]), "type index out of range");

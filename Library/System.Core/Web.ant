@@ -27,31 +27,31 @@ into namespace System.Web
 	/// A JavaScript value the program holds (until the JsValue is collected, or Dispose).
 	public final class JsValue
 	{
-		extern("js.global") GlobalNative(u8[] name) : i64;
-		extern("js.string") StringNative(u8[] text) : i64;
-		extern("js.number") NumberNative(f64 value) : i64;
-		extern("js.bool") BoolNative(bool value) : i64;
-		extern("js.has") HasNative(i64 handle, u8[] key) : i64;
-		extern("js.get") GetNative(i64 handle, u8[] key) : i64;
-		extern("js.set") SetNative(i64 handle, u8[] key, i64 value) : i64;
-		extern("js.arg") ArgNative(i64 handle);
-		extern("js.call") CallNative(i64 handle, u8[] name) : i64;
-		extern("js.new") NewNative(i64 handle) : i64;
-		extern("js.kind") KindNative(i64 handle) : i64;
-		extern("js.to.number") NumberOf(i64 handle) : f64;
-		extern("js.text") TextNative(i64 handle) : i64;
-		extern("js.text.take") TakeNative(i64 transfer, u8[] bytes);
-		extern("js.text.length") TextLengthNative(i64 transfer) : i64;
-		extern("js.error.text") ErrorTextNative(i64 handle) : i64;
-		extern("js.free") FreeNative(i64 handle);
-		extern("js.thrown") ThrownNative() : i64;
-		extern("js.callback") CallbackNative(func body) : i64;
-		extern("js.callback.dispose") DisposeCallbackNative(i64 handle);
-		extern("js.callback.count") CountNative() : i64;
-		extern("js.callback.arg") ArgOfNative(i64 index) : i64;
-		extern("js.callback.return") ReturnNative(i64 handle);
-		extern("js.same") SameNative(i64 a, i64 b) : i64;
-		extern("js.eval") EvalNative(u8[] code) : i64;
+		extern("larva.v1.js.global") GlobalNative(u8[] name) : i64;
+		extern("larva.v1.js.string") StringNative(u8[] text) : i64;
+		extern("larva.v1.js.number") NumberNative(f64 value) : i64;
+		extern("larva.v1.js.bool") BoolNative(bool value) : i64;
+		extern("larva.v1.js.has") HasNative(i64 handle, u8[] key) : i64;
+		extern("larva.v1.js.get") GetNative(i64 handle, u8[] key) : i64;
+		extern("larva.v1.js.set") SetNative(i64 handle, u8[] key, i64 value) : i64;
+		extern("larva.v1.js.arg") ArgNative(i64 handle);
+		extern("larva.v1.js.call") CallNative(i64 handle, u8[] name) : i64;
+		extern("larva.v1.js.new") NewNative(i64 handle) : i64;
+		extern("larva.v1.js.kind") KindNative(i64 handle) : i64;
+		extern("larva.v1.js.to.number") NumberOf(i64 handle) : f64;
+		extern("larva.v1.js.text") TextNative(i64 handle) : i64;
+		extern("larva.v1.js.text.take") TakeNative(i64 transfer, u8[] bytes);
+		extern("larva.v1.js.text.length") TextLengthNative(i64 transfer) : i64;
+		extern("larva.v1.js.error.text") ErrorTextNative(i64 handle) : i64;
+		extern("larva.v1.js.free") FreeNative(i64 handle);
+		extern("larva.v1.js.thrown") ThrownNative() : i64;
+		extern("larva.v1.js.callback") CallbackNative(func body) : i64;
+		extern("larva.v1.js.callback.dispose") DisposeCallbackNative(i64 handle);
+		extern("larva.v1.js.callback.count") CountNative() : i64;
+		extern("larva.v1.js.callback.arg") ArgOfNative(i64 index) : i64;
+		extern("larva.v1.js.callback.return") ReturnNative(i64 handle);
+		extern("larva.v1.js.same") SameNative(i64 a, i64 b) : i64;
+		extern("larva.v1.js.eval") EvalNative(u8[] code) : i64;
 
 		i64 handle;
 

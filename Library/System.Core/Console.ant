@@ -7,13 +7,13 @@ into namespace System
 {
 	public static class Console
 	{
-		extern("print.utf8") PrintUtf8(u8[] bytes);
-		extern("print.i64") PrintInteger(i64 value);
-		extern("print.u64") PrintUnsigned(u64 value);
-		extern("print.bool") PrintBool(bool value);
-		extern("print.line") PrintLine();
-		extern("read.line") ReadInto() : i64;
-		extern("read.unit") ReadUnit(i64 index) : i64;
+		extern("larva.v1.print.utf8") PrintUtf8(u8[] bytes);
+		extern("larva.v1.print.i64") PrintInteger(i64 value);
+		extern("larva.v1.print.u64") PrintUnsigned(u64 value);
+		extern("larva.v1.print.bool") PrintBool(bool value);
+		extern("larva.v1.print.line") PrintLine();
+		extern("larva.v1.read.line") ReadInto() : i64;
+		extern("larva.v1.read.unit") ReadUnit(i64 index) : i64;
 
 		StreamWriter? output;
 		StreamWriter? error;

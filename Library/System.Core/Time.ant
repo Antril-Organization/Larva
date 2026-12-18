@@ -595,7 +595,7 @@ into namespace System
 	/// The calendar's arithmetic (proleptic Gregorian, days since 0001-01-01).
 	static class Dates
 	{
-		extern("time.utc") Utc() : i64;
+		extern("larva.v1.time.utc") Utc() : i64;
 
 		public:
 			/// Now, in ticks since 1970-01-01 UTC.
@@ -659,7 +659,7 @@ into namespace System
 	/// only on quarter hours).
 	static class LocalZone
 	{
-		extern("time.offset") OffsetAt(i64 seconds) : i64;
+		extern("larva.v1.time.offset") OffsetAt(i64 seconds) : i64;
 
 		i64 quarter = -9223372036854775807 - 1;
 		i64 cached;

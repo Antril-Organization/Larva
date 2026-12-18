@@ -31,13 +31,13 @@ public sealed class BuildTargetsTests
     public void A_core_library_that_is_not_one_is_said_before_anything_is_compiled()
     {
         var (folder, larva) = Sources(("Junk.dll", "junk"), ("Old.lva", "LVA\u007frest of an older library"));
-        foreach (string core in new[] { "Junk.dll", "Old.lva" })
+        foreach (var (core, why) in new[] { ("Junk.dll", "not a Larva HIR assembly (.lva)"), ("Old.lva", "format version 127; this Larva reads versions ") })
         {
             foreach (string[] command in new string[][] { ["build", "--check", "--core", core, "Program.ant"], ["lib", "-o", "L.dll", "--core", core, "lib.ant"], ["types", "--core", core, "Program.ant"] })
             {
                 var (code, output) = larva.Run(command);
                 Assert.True(code == 1, $"larva {string.Join(" ", command)} exited {code}: {output}");
-                Assert.StartsWith($"larva: {core} is not a System.Core this larva reads (Larva libraries of format ", output);
+                Assert.StartsWith($"larva: {core} is not a System.Core this larva reads ({why}", output);
                 Assert.EndsWith("); reinstall Larva", output.Trim());
             }
         }

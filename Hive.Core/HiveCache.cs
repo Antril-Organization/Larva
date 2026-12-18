@@ -212,7 +212,9 @@ namespace Hive
     {
         public const string FileName = "hive.lock";
 
-        public int Format { get; init; } = 1;
+        public const int CurrentFormat = 1;
+
+        public int Format { get; init; } = CurrentFormat;
         public List<HiveLockEntry> Packages { get; init; } = [];
 
         public HiveLockEntry? Find(string package) => Packages.FirstOrDefault(p => p.Package == package);
@@ -224,7 +226,11 @@ namespace Hive
                 return null;
             try
             {
-                return JsonSerializer.Deserialize<HiveLock>(File.ReadAllBytes(path), HiveManifest.Json);
+                var read = JsonSerializer.Deserialize<HiveLock>(File.ReadAllBytes(path), HiveManifest.Json) ?? throw new HiveException($"{FileName} is empty");
+                // Building with what a later Hive pinned, read wrong, would not be the same build: it is refused, not guessed.
+                if (read.Format > CurrentFormat)
+                    throw new HiveException($"{FileName} is in format {read.Format}; this Hive reads up to {CurrentFormat}: update Larva");
+                return read.Format < 1 ? read with { Format = 1 } : read;
             }
             catch (JsonException e)
             {

@@ -146,7 +146,7 @@ internal static class RunCommand
     internal static string Fingerprint(Larva.Build.QueenProject project)
     {
         var version = typeof(RunCommand).Assembly.GetName().Version?.ToString() ?? "0";
-        var lines = new List<string> { $"larva: {version}", $"format: {Larva.Hir.Encoding.LvaFormat.Version}" };
+        var lines = new List<string> { $"larva: {version}", $"format: {Larva.Hir.Encoding.LvaFormat.Version}.{Larva.Hir.Encoding.LvaFormat.Minor}" };
         lines.AddRange(project.EffectiveBuild().Select(s => $"{s.Key}: {s.Value}"));
         return string.Join("\n", lines) + "\n";
     }

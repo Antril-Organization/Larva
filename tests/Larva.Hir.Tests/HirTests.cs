@@ -131,12 +131,12 @@ public sealed class HirTests : CheckedTest
         }
         TestContext.Current.TestOutputHelper?.WriteLine($"{valid.Length} bytes: {accepted} variants read, {refused} refused, {wrong.Count} wrong");
         Check("every damaged .lva reads or is a HirFormatException with a message", wrong.Count == 0, $"{wrong.Count} wrong: " + string.Join("; ", wrong.Take(6)));
-        // A string count of 2^28 - 1 (four LEB128 bytes after the version) used to allocate 2 GB before reaching the end of the file.
+        // A string count of 2^28 - 1 (four LEB128 bytes after the magic and the version: major, minor, needs) used to allocate 2 GB before reaching the end of the file.
         var huge = (byte[])valid.Clone();
-        huge[4] = 0xFF;
-        huge[5] = 0xFF;
         huge[6] = 0xFF;
-        huge[7] = 0x7F;
+        huge[7] = 0xFF;
+        huge[8] = 0xFF;
+        huge[9] = 0x7F;
         var watch = Stopwatch.StartNew();
         string refusal = "";
         try
