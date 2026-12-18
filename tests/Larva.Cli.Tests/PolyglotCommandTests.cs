@@ -301,7 +301,7 @@ public sealed class PolyglotCommandTests
     /// <summary>Runs a script with Node in a folder: its exit code and what it wrote.</summary>
     internal static (int Code, string Output) RunNode(string node, string folder, string script)
     {
-        var start = new System.Diagnostics.ProcessStartInfo(node, script.Length > 0 ? [script] : []) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new System.Diagnostics.ProcessStartInfo(node, script.Length > 0 ? [script] : []) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
         using var process = System.Diagnostics.Process.Start(start)!;
         var errors = process.StandardError.ReadToEndAsync();
         string output = process.StandardOutput.ReadToEnd();

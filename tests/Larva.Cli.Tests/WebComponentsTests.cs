@@ -616,7 +616,7 @@ export function parseInto(parent, html) {
 
     private static (int Code, string Output) RunProgram(string program)
     {
-        var start = new System.Diagnostics.ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program)!, RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new System.Diagnostics.ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program)!, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8, RedirectStandardError = true };
         using var process = System.Diagnostics.Process.Start(start)!;
         var errors = process.StandardError.ReadToEndAsync();
         string output = process.StandardOutput.ReadToEnd();
@@ -724,7 +724,7 @@ export function parseInto(parent, html) {
             """)), ("Counter.weave", Counter), ("Notes.weave", Notes));
         if (BuildNative(folder, larva, "main.ant", "Counter.weave", "Notes.weave") is not { } program)
             return;
-        var start = new System.Diagnostics.ProcessStartInfo(program) { WorkingDirectory = folder, RedirectStandardOutput = true };
+        var start = new System.Diagnostics.ProcessStartInfo(program) { WorkingDirectory = folder, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8 };
         using var process = System.Diagnostics.Process.Start(start)!;
         try
         {
