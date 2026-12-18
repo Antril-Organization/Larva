@@ -80,24 +80,26 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/bench
-          key: bench-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: bench-${{ runner.os }}-
+          key: bench-v2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: bench-v2-${{ runner.os }}-
       - name: Build phases against prod's
+        id: bench
         env:
           LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
         working-directory: Larva
         shell: pwsh
         run: ./tools/bench.ps1 -Larva "Larva.Cli/bin/Debug/net10.0/larva$(if ($IsWindows) { '.exe' })" -Out "${{ runner.temp }}/bench/now.json" -Baseline "${{ runner.temp }}/bench/prod.json"
+      # Also when it was slower: prod is what the next ones are compared with, and a measure that came out wrong is replaced.
       - name: Keep the measure as prod's
-        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        if: always() && steps.bench.outcome != 'skipped' && github.event_name == 'push' && github.ref == 'refs/heads/prod'
         shell: pwsh
         run: Copy-Item "${{ runner.temp }}/bench/now.json" "${{ runner.temp }}/bench/prod.json" -Force
       - name: Save the measure
-        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        if: always() && steps.bench.outcome != 'skipped' && github.event_name == 'push' && github.ref == 'refs/heads/prod'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/bench
-          key: bench-${{ runner.os }}-${{ github.run_id }}
+          key: bench-v2-${{ runner.os }}-${{ github.run_id }}
 
   # The same tests on Linux: larva builds and runs Linux programs there (LLVM, linked by cc). Tests that run Windows code in
   # their own process (the JIT, the x64 back end, the in-process runtime) skip themselves.
@@ -169,24 +171,26 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/bench
-          key: bench-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: bench-${{ runner.os }}-
+          key: bench-v2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: bench-v2-${{ runner.os }}-
       - name: Build phases against prod's
+        id: bench
         env:
           LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
         working-directory: Larva
         shell: pwsh
         run: ./tools/bench.ps1 -Larva "Larva.Cli/bin/Debug/net10.0/larva$(if ($IsWindows) { '.exe' })" -Out "${{ runner.temp }}/bench/now.json" -Baseline "${{ runner.temp }}/bench/prod.json"
+      # Also when it was slower: prod is what the next ones are compared with, and a measure that came out wrong is replaced.
       - name: Keep the measure as prod's
-        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        if: always() && steps.bench.outcome != 'skipped' && github.event_name == 'push' && github.ref == 'refs/heads/prod'
         shell: pwsh
         run: Copy-Item "${{ runner.temp }}/bench/now.json" "${{ runner.temp }}/bench/prod.json" -Force
       - name: Save the measure
-        if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+        if: always() && steps.bench.outcome != 'skipped' && github.event_name == 'push' && github.ref == 'refs/heads/prod'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/bench
-          key: bench-${{ runner.os }}-${{ github.run_id }}
+          key: bench-v2-${{ runner.os }}-${{ github.run_id }}
 
   # And on macOS (B5): larva builds and runs macOS programs there (LLVM, linked by cc, which the runner has). Not a required
   # check yet: it becomes one when it passes.
