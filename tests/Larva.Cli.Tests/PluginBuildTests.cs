@@ -15,6 +15,9 @@ public sealed class PluginBuildTests
 
         into namespace Shared
         {
+        	// Every type is described: a static member without a body has nothing to call.
+        	public interface IMaker<T> { static Make() : T; }
+
         	public static class Loader
         	{
         		public:

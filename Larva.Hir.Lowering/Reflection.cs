@@ -1096,10 +1096,14 @@ namespace Larva.Hir.Lowering
                 var methodInfo = new H.NamedType(H.TypeToken.Def(kit.MethodInfo), []);
                 var listed = Enumerable.Range(0, def.Methods.Count).Where(m =>
                     def.Methods[m] is { Kind: H.MethodKind.Normal or H.MethodKind.Operator } method && (method.Flags & H.MethodFlags.Generated) == 0 && Shows(method.Name)).ToList();
+                bool implementedByParameter = def.Generics.Any(g => g.Types.Any(t => t is H.NamedType { Type.IsDefinition: true } n && n.Type.Index == index));
                 var callable = Enumerable.Range(0, def.Methods.Count).Where(m =>
                     def.Methods[m] is { Kind: H.MethodKind.Normal or H.MethodKind.Operator or H.MethodKind.Getter or H.MethodKind.Setter } method
                     && (method.Flags & H.MethodFlags.Generated) == 0 && method.Generics.Count == 0 && Shows(method.Name)
-                    && method.Parameters.All(p => Passable(p.Type)) && Passable(method.Result)).ToList();
+                    && method.Parameters.All(p => Passable(p.Type)) && Passable(method.Result)
+                    // An interface's static member without a body is its implementations': called through a type parameter that
+                    // must be one (`INumber<TSelf : INumber<TSelf>>`), and nothing to call without it.
+                    && !(IsInterface && method.IsStatic && (method.Flags & H.MethodFlags.Abstract) != 0 && !implementedByParameter)).ToList();
                 if (listed.Count > 0)
                 {
                     Override("Methods", new H.ArrayType(methodInfo), [owner], Return(Array(methodInfo, listed.Select(m =>

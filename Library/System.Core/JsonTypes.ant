@@ -19,7 +19,7 @@ into namespace System.Text
 
 	/// A type written as JSON and read from it. `class User : IJson<User>` is enough: both functions are made from its fields
 	/// (each one's type is an IJson, or a list, an array, a nullable or a dictionary by str of one), unless the type has its own.
-	public interface IJson<TSelf>
+	public interface IJson<TSelf : IJson<TSelf>>
 	{
 		/// The object, a member for each field.
 		derive ToJson() : JsonValue
