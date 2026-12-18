@@ -220,7 +220,7 @@ namespace Larva.Runtime.Vm
                 case 18:
                 {
                     string name = TextOf(Pop(stack)), library = TextOf(Pop(stack));
-                    var handle = System.Runtime.InteropServices.NativeLibrary.Load(library);
+                    var handle = library.Length == 0 ? System.Runtime.InteropServices.NativeLibrary.GetMainProgramHandle() : System.Runtime.InteropServices.NativeLibrary.Load(library);
                     if (!System.Runtime.InteropServices.NativeLibrary.TryGetExport(handle, name, out var address))
                         throw new VmException($"`{name}` not found in `{library}`");
                     stack.Add(Value.FromInt((ulong)address, IrType.U64));

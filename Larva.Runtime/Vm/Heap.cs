@@ -518,6 +518,10 @@ namespace Larva.Runtime.Vm
                     return Value.FromInt(AsInteger(value), type);
                 case PrimitiveType { IsFloat: true }:
                     return CoerceFloat(value, type);
+                case PointerType when value.Kind == ValueKind.Function:
+                    // A function's address: C code's as any address C gave, the interpreter's own with its tag.
+                    return Value.FromPointer(value.Function is < 0 and not int.MinValue ? FromNative(NativeAddressOf(value.Function))
+                        : Address.Unpack((ulong)AsInteger(value)), type);
                 case ReferenceType or GcType or BoxType or PointerType or OptionalType:
                     return Value.FromPointer(AsAddress(value), type);
                 case FunctionType when value.Kind == ValueKind.Function:
@@ -526,7 +530,11 @@ namespace Larva.Runtime.Vm
                 {
                     // An address as a function: one of the interpreter's (tagged) or C code.
                     ulong raw = (ulong)(AsInteger(value) & ulong.MaxValue);
+                    var place = Address.Unpack(raw);
                     return (raw & Address.FunctionTag) != 0 ? Value.FromFunction((int)(raw & ~Address.FunctionTag))
+                        // An address C gave (what GetProcAddress or dlsym found), as the interpreter keeps it.
+                        : place.Offset >= 0 && allocations.TryGetValue(place.Allocation, out var held) && held.Kind == AllocationKind.Native && place.Offset < held.NativeSize
+                            ? NativeFunction(held.NativeBase + place.Offset)
                         : raw == 0 ? Value.FromFunction(int.MinValue) : NativeFunction((nint)raw);
                 }
                 default:

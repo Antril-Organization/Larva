@@ -71,7 +71,7 @@ namespace Larva.Runtime.Vm
             if (symbols.TryGetValue((library, name), out var known))
                 return known;
             if (!libraries.TryGetValue(library, out var handle))
-                libraries[library] = handle = NativeLibrary.Load(library);
+                libraries[library] = handle = library.Length == 0 ? NativeLibrary.GetMainProgramHandle() : NativeLibrary.Load(library);
             if (!NativeLibrary.TryGetExport(handle, name, out var address))
                 throw new VmException($"`{name}` not found in `{library}`");
             return symbols[(library, name)] = address;
