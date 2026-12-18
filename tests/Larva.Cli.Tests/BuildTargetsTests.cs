@@ -69,7 +69,12 @@ public sealed class BuildTargetsTests
     {
         var (_, larva) = Sources((Path.Combine("core", "Core.ant"), "into namespace System { public class Broken { \n"));
         var (_, output) = larva.Run("build", "--check", "--core", "core", "Program.ant");
-        Assert.Single(output.Trim().ReplaceLineEndings("\n").Split('\n'));
+        // The error, and under it the place it is also about: the `{` that is not closed.
+        var lines = output.Trim().ReplaceLineEndings("\n").Split('\n');
+        Assert.Equal(2, lines.Length);
+        Assert.Contains("Core.ant(2,1): error AN0010: ", lines[0]);
+        Assert.StartsWith("  ", lines[1]);
+        Assert.EndsWith("Core.ant(1,45): note: this `{` is not closed", lines[1]);
     }
 
     [Fact]
