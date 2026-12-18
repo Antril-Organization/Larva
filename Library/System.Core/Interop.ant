@@ -2,6 +2,8 @@
 // declared with `[Import("lib.dll")]` (or `[Import("lib.dll", "Entry")]`) on a function without a body; a `str`
 // argument travels as a temporary null-terminated UTF-8 copy, a `String<u16>` as UTF-16.
 
+import System;
+import System.IO;
 import System.Text;
 
 into namespace System.Runtime.InteropServices
@@ -212,6 +214,175 @@ into namespace System.Runtime.InteropServices
 			}
 
 			unsafe Clear(void* block, u64 bytes) { Fill(block, bytes, 0); }
+	}
+
+	/// A native library that could not be loaded, or that has no such symbol.
+	public class NativeLibraryException : Exception
+	{
+		public:
+			new(str message) : base(message) { }
+	}
+
+	/// A native library (`.dll`, `.so`, `.dylib`) loaded while the program runs: for a library that may not be there, or whose
+	/// name is known only then. One the program always needs is declared with `[Import]` instead.
+	public final class NativeLibrary
+	{
+		void* handle;
+
+		new(str name, void* handle)
+		{
+			Name = name;
+			this.handle = handle;
+		}
+
+		public:
+			/// What it was loaded with.
+			str Name { get; private set; }
+
+			/// The library at `path`, or the one the system finds for a name without a folder (`sqlite3.dll`, `libm.so.6`): on
+			/// Windows next to the program or among the system's own, elsewhere where the system's loader looks. Loading runs the
+			/// library's own start code. Throws NativeLibraryException when it cannot be loaded.
+			static Load(str path) : NativeLibrary
+			{
+				str? problem = null;
+				NativeLibrary? loaded = Open(path, &mut problem);
+				if (loaded == null)
+					throw new NativeLibraryException($"cannot load the native library `{path}`: {problem ?? "it could not be loaded"}");
+				return loaded;
+			}
+
+			/// As Load, or null when it cannot be loaded.
+			static TryLoad(str path) : NativeLibrary?
+			{
+				str? problem = null;
+				return Open(path, &mut problem);
+			}
+
+			/// The address of the function or variable the library exports as `symbol`. A function's is converted to its type
+			/// and called in unsafe code, which is what says that the type is right: `(func*<i32> : i32)library.Get("abs")`.
+			/// Throws NativeLibraryException when the library has none.
+			Get(str symbol) : void*
+			{
+				void* address = TryGet(symbol);
+				unsafe
+				{
+					if (address == null)
+						throw new NativeLibraryException($"`{symbol}` not found in `{Name}`");
+				}
+				return address;
+			}
+
+			/// As Get, or a null pointer when the library has none.
+			TryGet(str symbol) : void*
+			{
+				unsafe
+				{
+					if (handle == null)
+						throw new InvalidOperationException($"the native library `{Name}` was disposed");
+					return OperatingSystem.IsWindows() ? WindowsLoader.GetProcAddress(handle, symbol) : PosixLoader.Find(handle, symbol);
+				}
+			}
+
+			/// Gives the library back: the system unloads it once nothing else uses it. The addresses taken from it are no
+			/// longer good.
+			Dispose()
+			{
+				unsafe
+				{
+					void* old = handle;
+					handle = null;
+					if (old == null)
+						return;
+					if (OperatingSystem.IsWindows())
+						WindowsLoader.FreeLibrary(old);
+					else
+						PosixLoader.Close(old);
+				}
+			}
+
+		static Open(str path, &mut str? problem) : NativeLibrary?
+		{
+			if (path.Length == 0)
+				throw new ArgumentException("a native library has a name");
+			// With a folder it is that file, whatever the current folder is later; a name alone is the system's to find.
+			bool file = path.Contains("/") || OperatingSystem.IsWindows() && path.Contains("\\");
+			str name = file ? Path.GetFullPath(path) : path;
+			if (file && !File.Exists(name))
+			{
+				problem = "there is no such file";
+				return null;
+			}
+			unsafe
+			{
+				void* opened;
+				if (OperatingSystem.IsWindows())
+				{
+					// Never from the PATH or the current folder, where anything may be: its own folder (0x100) for what it
+					// needs, the program's (0x200), the system's (0x800).
+					opened = WindowsLoader.LoadLibraryExW(new String<u16>(Unicode.ToUtf16(name)), null, file ? 0xB00u32 : 0xA00u32);
+					if (opened == null)
+						problem = file ? "it is not a library for this system, or one it needs is missing"
+							: "it is neither next to the program nor one of the system's";
+				}
+				else
+					opened = PosixLoader.Open(name, &mut problem);
+				if (opened == null)
+					return null;
+				return new NativeLibrary(path, opened);
+			}
+		}
+	}
+
+	/// The loader of Windows.
+	internal static class WindowsLoader
+	{
+		public:
+			[Import("kernel32.dll")] LoadLibraryExW(String<u16> file, void* reserved, u32 flags) : void*;
+			[Import("kernel32.dll")] GetProcAddress(void* module, str name) : void*;
+			[Import("kernel32.dll")] FreeLibrary(void* module) : i32;
+	}
+
+	/// The loader of the other systems. Its functions are in the C library, whose file has another name on each, so they are
+	/// looked up in the program itself (the library ""), which is linked with it.
+	internal static class PosixLoader
+	{
+		unsafe extern("larva.v1.native.symbol") SymbolOf(u16[] library, u16[] name) : u64;
+
+		unsafe Symbol(str name) : u64 => SymbolOf(Unicode.ToUtf16(""), Unicode.ToUtf16(name));
+
+		public:
+			/// The library, or null and what went wrong.
+			unsafe Open(str file, &mut str? problem) : void*
+			{
+				// Found before it is needed: finding a function goes through the loader, which forgets its last error.
+				func*<> : u8* error = (func*<> : u8*)Symbol("dlerror");
+				func*<u8*, i32> : void* open = (func*<u8*, i32> : void*)Symbol("dlopen");
+				u8* text = CStrings.Utf8(file);
+				void* library = open(text, 2); // RTLD_NOW: a symbol it lacks is said now, not in the middle of a call
+				CStrings.Release(text);
+				if (library == null)
+				{
+					u8* said = error();
+					if (said != null)
+						problem = Marshal.PtrToStringUTF8(said);
+				}
+				return library;
+			}
+
+			unsafe Find(void* library, str name) : void*
+			{
+				func*<void*, u8*> : void* find = (func*<void*, u8*> : void*)Symbol("dlsym");
+				u8* text = CStrings.Utf8(name);
+				void* address = find(library, text);
+				CStrings.Release(text);
+				return address;
+			}
+
+			unsafe Close(void* library)
+			{
+				func*<void*> : i32 close = (func*<void*> : i32)Symbol("dlclose");
+				close(library);
+			}
 	}
 
 	/// How the fields of a `value` are placed in memory.

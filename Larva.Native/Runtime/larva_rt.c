@@ -4909,8 +4909,8 @@ LARVA_API int64_t larva_mem_cmp(const void *left, const void *right, int64_t cou
 #include <dlfcn.h>
 #endif
 
-/* The address of C function `name` in library `library` (both as a str: length, then UTF-16 units); stops the
-   program when either is missing. */
+/* The address of C function `name` in library `library` (both as a str: length, then UTF-16 units; "" is the program
+   itself, with the libraries it is linked with except on Windows, where each has its name); stops the program when either is missing. */
 LARVA_API int64_t larva_native_symbol(const int64_t *library, const int64_t *name) {
     char entry[512];
     const uint16_t *units = (const uint16_t *)(name + 1);
@@ -4923,7 +4923,7 @@ LARVA_API int64_t larva_native_symbol(const int64_t *library, const int64_t *nam
     int64_t size = library[0] < 1023 ? library[0] : 1023;
     memcpy(file, library + 1, (size_t)size * 2);
     file[size] = 0;
-    HMODULE module = GetModuleHandleW(file);
+    HMODULE module = GetModuleHandleW(size ? file : NULL);
     /* Next to the program or the system's own; Windows has SQLite under another name; and only then whatever program of
        the PATH has one. */
     if (!module)
@@ -4948,7 +4948,7 @@ LARVA_API int64_t larva_native_symbol(const int64_t *library, const int64_t *nam
     for (int64_t i = 0; i < size; i++)
         file[i] = (char)fileUnits[i];
     file[size] = 0;
-    void *module = dlopen(file, RTLD_NOW);
+    void *module = dlopen(size ? file : NULL, RTLD_NOW);
     if (!module && strcmp(file, "sqlite3.dll") == 0) {
         module = dlopen("libsqlite3.so.0", RTLD_NOW);
         if (!module)
