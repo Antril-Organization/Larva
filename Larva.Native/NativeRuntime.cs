@@ -86,7 +86,7 @@ namespace Larva.Native
             Allocations = Frees = Errors = Retains = Releases = Barriers = Pins = Polls = MaxPinned = 0;
             Collections = Collected = 0;
             sinceCollection = 0;
-            StressGc = false;
+            StressGc = collectRequested = false;
             LastPanic = null;
             ResetThreads();
             ResetHandles();
