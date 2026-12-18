@@ -18,6 +18,8 @@ into namespace System.Text
 		// A number that is this integer exactly (`exact`): an f64 holds them only up to 2^53.
 		i64 whole;
 		bool exact;
+		// `whole` has the bits of a u64 past the largest i64.
+		bool wide;
 		// A string's text, or that of a number read that is no i64 (empty for the others).
 		str text;
 		// An array's items, or an object's member values (made when the first one comes).
@@ -234,7 +236,7 @@ into namespace System.Text
 			{
 				if (value <= 9223372036854775807)
 					return Of((i64)value);
-				return Read((f64)value, value.ToString());
+				return Wide((f64)value, value.ToString(), value);
 			}
 
 			/// A number that is no i64, as its text says it, and the f64 nearest to it.
@@ -242,6 +244,15 @@ into namespace System.Text
 			{
 				JsonValue v = Of(value);
 				v.text = text;
+				return v;
+			}
+
+			/// A number past the largest i64 that is this u64 exactly.
+			internal static Wide(f64 value, str text, u64 whole) : JsonValue
+			{
+				JsonValue v = Read(value, text);
+				v.whole = (i64)whole;
+				v.wide = true;
 				return v;
 			}
 
@@ -313,7 +324,7 @@ into namespace System.Text
 				{
 					if (TryAsInteger is i64 small)
 						return small >= 0 ? (u64)small : null;
-					return kind == JsonKind.Number && text.Length > 0 ? UInt64.TryParse(text) : null;
+					return wide ? (u64)whole : null;
 				}
 			}
 
@@ -581,6 +592,7 @@ into namespace System.Text
 			{
 				// Its digits without the zeros at either end, and the power of ten they are multiplied by.
 				u64 value = 0;
+				bool large = false; // past a u64
 				i32 digits = 0;
 				i32 zeros = 0;
 				i32 power = 0;
@@ -603,11 +615,14 @@ into namespace System.Text
 							zeros++;
 						continue;
 					}
-					loop (i32 z = 0; z <= zeros && digits < 20; z++)
+					loop (i32 z = 0; z <= zeros && !large; z++)
 					{
 						digits++;
-						if (digits <= 19)
-							value = value * 10 + (u64)(z == zeros ? c - '0' : 0);
+						u64 digit = (u64)(z == zeros ? c - '0' : 0);
+						if (value > (18446744073709551615 - digit) / 10)
+							large = true;
+						else
+							value = value * 10 + digit;
 					}
 					zeros = 0;
 				}
@@ -631,13 +646,19 @@ into namespace System.Text
 				}
 				if (power < 0)
 					return JsonValue.Read(parsed, text);
-				if (digits + power > 19)
+				if (large || digits + power > 20)
 					return JsonValue.Read(parsed, text);
 				loop (i32 z = 0..power)
+				{
+					if (value > 1844674407370955161)
+						return JsonValue.Read(parsed, text);
 					value = value * 10;
+				}
 				if (value < 9223372036854775808)
 					return JsonValue.Of(negative ? -(i64)value : (i64)value);
-				return negative && value == 9223372036854775808 ? JsonValue.Of(Int64.MinValue) : JsonValue.Read(parsed, text);
+				if (negative)
+					return value == 9223372036854775808 ? JsonValue.Of(Int64.MinValue) : JsonValue.Read(parsed, text);
+				return JsonValue.Wide(parsed, text, value);
 			}
 
 			/// Past the digits here; how many there were.

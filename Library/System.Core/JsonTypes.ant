@@ -21,14 +21,14 @@ into namespace System.Text
 	/// (each one's type is an IJson, or a list, an array, a nullable or a dictionary by str of one), unless the type has its own.
 	public interface IJson<TSelf : IJson<TSelf>>
 	{
-		/// The object, a member for each field.
+		/// The object, a member for each field. Two fields with one name are an InvalidOperationException.
 		derive ToJson() : JsonValue
 		{
 			JsonValue json = JsonValue.NewObject();
 			static loop (field F f in TSelf)
 			{
 				static if (!f.Has<JsonIgnoreAttribute>())
-					json.Set(f.Argument<JsonNameAttribute>(0, nameof(f)), Json.Write(this.f));
+					Json.Put(json, f.Argument<JsonNameAttribute>(0, nameof(f)), Json.Write(this.f));
 			}
 			return json;
 		}
@@ -157,10 +157,19 @@ into namespace System.Text
 					}
 					catch (FormatException e)
 					{
-						throw Inside("[" + i + "]", e);
+						throw At("[" + i + "]", e);
 					}
 				}
 				return items;
+			}
+
+			/// A field's member: a second one with that name would take the first one's place.
+			Put(JsonValue json, str name, JsonValue value)
+			{
+				i32 before = json.Count;
+				json.Set(name, value);
+				if (json.Count == before)
+					throw new InvalidOperationException("two fields are written as the JSON member `" + name + "`");
 			}
 
 			ExpectObject(JsonValue json)
@@ -170,7 +179,13 @@ into namespace System.Text
 			}
 
 			/// The error of a member, with its place: `address.lines[2]: the JSON value is not a string`.
-			Inside(str member, FormatException e) : FormatException
+			/// A name with punctuation of paths is quoted: `rates["a.b"]`.
+			Inside(str member, FormatException e) : FormatException =>
+				At(member.Length > 0 && member.IndexOf(".") < 0 && member.IndexOf("[") < 0 && member.IndexOf("]") < 0 && member.IndexOf("\"") < 0
+					? member : "[" + JsonValue.Of(member) + "]", e);
+
+			/// The same with the place as it is written.
+			internal At(str member, FormatException e) : FormatException
 			{
 				// A message that has a place already goes on from this one.
 				if (e is JsonMemberException)
