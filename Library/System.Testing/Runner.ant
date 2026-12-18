@@ -1,0 +1,314 @@
+// What `larva test` builds the project with as its entry: the program's tests found by reflection, run on several threads,
+// told on the console and, when asked, in a JUnit file (what CI systems read).
+
+import System;
+import System.Collections;
+import System.IO;
+import System.Reflection;
+import System.Text;
+import System.Threading;
+import System.Threading.Tasks;
+
+into namespace System.Testing
+{
+	/// One test: a method and the arguments it runs with.
+	internal final class TestCase
+	{
+		public:
+			Type Owner;
+			MethodInfo Method;
+			any?[] Arguments;
+			str Name;
+			str? Skip;
+			bool Alone;
+			/// What went wrong (null: it passed, or has not run).
+			str? Failure;
+			i64 Milliseconds;
+
+			new(Type owner, MethodInfo method, any?[] arguments, TestAttribute mark)
+			{
+				Owner = owner;
+				Method = method;
+				Arguments = arguments;
+				Skip = mark.Skip;
+				Alone = mark.Alone;
+				StringBuilder name = new StringBuilder();
+				if (Group.Length > 0)
+					name.Append(Group).Append(".");
+				name.Append(mark.Name ?? method.Name);
+				if (mark is CaseAttribute)
+				{
+					name.Append("(");
+					loop (i32 i = 0..arguments.Length)
+						name.Append(i > 0 ? ", " : "").Append(Shown.Of(arguments[i]));
+					name.Append(")");
+				}
+				Name = name.ToString().Replace("\n", "\\n");
+			}
+
+			/// The type it is in; for a function outside a type, its namespace.
+			str Group { get => Owner.Name.StartsWith("$") ? Owner.Namespace : Owner.FullName; }
+
+			/// Runs it: a new object for a method that is not static, the task waited for, the object disposed.
+			Run()
+			{
+				i64 since = Environment.TickCount64;
+				try
+				{
+					any? target = Method.IsStatic ? null : Activator.CreateInstance(Owner);
+					try
+					{
+						if (Method.Invoke(target, Arguments) is Task task)
+							task.Wait();
+					}
+					finally
+					{
+						if (target is any made && Owner.GetMethod("Dispose", []) is MethodInfo dispose && !dispose.IsStatic)
+							dispose.Invoke(made, null);
+					}
+				}
+				catch (AssertionException e)
+				{
+					Failure = e.Message;
+				}
+				catch (Exception e)
+				{
+					Failure = "threw " + e.ToString();
+				}
+				catch (any thrown)
+				{
+					Failure = "threw " + thrown.ToString(); // a task may fail with anything
+				}
+				Milliseconds = Environment.TickCount64 - since;
+			}
+	}
+
+	/// The program `larva test` runs.
+	public static class TestRunner
+	{
+		const str Usage = "usage: larva test [--filter <text>] [--list] [--jobs <n>] [--report <file.xml>]";
+
+		public:
+			Main() : i32
+			{
+				List<str> given = Environment.GetCommandLineArgs();
+				str filter = "";
+				str report = "";
+				bool list = false;
+				i32 jobs = Environment.ProcessorCount;
+				loop (i32 i = 0; i < given.Count; i++)
+				{
+					if (given[i] == "--list")
+						list = true;
+					else if (given[i] == "--filter" && i + 1 < given.Count)
+						filter = given[++i];
+					else if (given[i] == "--report" && i + 1 < given.Count)
+						report = given[++i];
+					else if (given[i] == "--jobs" && i + 1 < given.Count && i32.TryParse(given[i + 1]) is i32 n && n > 0)
+					{
+						jobs = n;
+						i++;
+					}
+					else
+					{
+						Console.WriteLine(Usage);
+						return 2;
+					}
+				}
+				List<TestCase> tests = new List<TestCase>();
+				List<str> wrong = new List<str>();
+				Find(tests, wrong);
+				loop (str problem in wrong)
+					Console.WriteLine("larva test: " + problem);
+				if (wrong.Count > 0)
+					return 2;
+				List<TestCase> chosen = new List<TestCase>();
+				loop (TestCase test in tests)
+				{
+					if (test.Name.ToLower().Contains(filter.ToLower()))
+						chosen.Add(test);
+				}
+				if (chosen.Count == 0)
+				{
+					Console.WriteLine(tests.Count == 0 ? "larva test: no tests ([Test] on a method or a function)" : $"larva test: none of the {tests.Count} tests has `{filter}` in its name");
+					return 2;
+				}
+				if (list)
+				{
+					loop (TestCase test in chosen)
+						Console.WriteLine(test.Name);
+					return 0;
+				}
+				i64 since = Environment.TickCount64;
+				RunAll(chosen, jobs);
+				return Tell(chosen, Environment.TickCount64 - since, report);
+			}
+
+		private:
+			Find(List<TestCase> tests, List<str> wrong)
+			{
+				if (Assembly.Entry is not Assembly program)
+					return;
+				loop (MethodInfo function in program.GetFunctions())
+					Look(function.DeclaringType, function, tests, wrong);
+				loop (Type type in program.GetTypes())
+				{
+					loop (MethodInfo method in type.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+						Look(type, method, tests, wrong);
+				}
+			}
+
+			/// The tests a method is: one for `[Test]`, one for each `[Case]`.
+			Look(Type type, MethodInfo method, List<TestCase> tests, List<str> wrong)
+			{
+				loop (any mark in method.GetCustomAttributes(typeof(TestAttribute)))
+				{
+					if (mark is not TestAttribute test)
+						continue;
+					any?[] arguments = test is CaseAttribute given ? given.Arguments : [];
+					ParameterInfo[] parameters = method.GetParameters();
+					loop (i32 i = 0..Math.Min(arguments.Length, parameters.Length))
+						arguments[i] = Fit(arguments[i], parameters[i].ParameterType);
+					TestCase found = new TestCase(type, method, arguments, test);
+					if (method.IsGenericMethod)
+						wrong.Add($"{found.Name} has type parameters: a test has none");
+					else if (arguments.Length != parameters.Length)
+						wrong.Add($"{found.Name} takes {parameters.Length} argument(s) and is given {arguments.Length}");
+					else if (!method.IsStatic && (type.IsAbstract || type.GetConstructor([]) == null))
+						wrong.Add($"{found.Name}: {type.FullName} cannot be made without arguments, so its tests have no object");
+					else
+						tests.Add(found);
+				}
+			}
+
+			/// A number written in a `[Case]` (an `i32`, an `i64`, an `f64`) as the number type the parameter has, when it fits.
+			Fit(any? value, Type wanted) : any?
+			{
+				Type type = wanted.IsNullable && wanted.GetGenericArguments().Length == 1 ? wanted.GetGenericArguments()[0] : wanted;
+				if (value is f64 real)
+					return type == typeof(f32) && ((f32)real - (f32)real == 0 || real - real != 0) ? (f32)real : value; // not one too large
+				i64 n = 0;
+				if (value is i32 small)
+					n = small;
+				else if (value is i64 large)
+					n = large;
+				else
+					return value;
+				if (type == typeof(i64)) return n;
+				if (type == typeof(f64)) return (f64)n;
+				if (type == typeof(f32)) return (f32)n;
+				if (type == typeof(u8) && n == (u8)n) return (u8)n;
+				if (type == typeof(i8) && n == (i8)n) return (i8)n;
+				if (type == typeof(u16) && n == (u16)n) return (u16)n;
+				if (type == typeof(i16) && n == (i16)n) return (i16)n;
+				if (type == typeof(u32) && n == (u32)n) return (u32)n;
+				if (type == typeof(u64) && n >= 0) return (u64)n;
+				return value;
+			}
+
+			/// The ones that can run together, `jobs` at a time; then, one by one, the others. This thread is the scheduler's:
+			/// while the others run tests it runs their tasks and timers.
+			RunAll(List<TestCase> tests, i32 jobs)
+			{
+				List<TestCase> together = new List<TestCase>();
+				List<TestCase> alone = new List<TestCase>();
+				loop (TestCase test in tests)
+				{
+					if (test.Skip == null)
+						(test.Alone || jobs == 1 ? alone : together).Add(test);
+				}
+				AtomicI32 next = new AtomicI32();
+				List<Task> finished = new List<Task>();
+				loop (i32 i = 0..Math.Min(jobs, together.Count))
+				{
+					// A thread of its own, not the pool's: a test that waits for a Task.Run needs the pool free.
+					Task done = new Task();
+					Scheduler.Started();
+					Thread thread = new Thread(() =>
+					{
+						loop (i32 at = next.Increment() - 1; at < together.Count; at = next.Increment() - 1)
+							together[at].Run();
+						done.Complete();
+						Scheduler.Finished();
+					});
+					thread.Start();
+					finished.Add(done);
+				}
+				loop (Task done in finished)
+					done.Wait();
+				loop (TestCase test in alone)
+					test.Run();
+			}
+
+			/// The results, in the order the tests are written: the exit code (0: none failed).
+			Tell(List<TestCase> tests, i64 milliseconds, str report) : i32
+			{
+				i32 passed = 0;
+				i32 failed = 0;
+				i32 skipped = 0;
+				loop (TestCase test in tests)
+				{
+					if (test.Skip is str why)
+					{
+						skipped++;
+						Console.WriteLine($"skipped {test.Name}: {why}");
+					}
+					else if (test.Failure is str failure)
+					{
+						failed++;
+						Console.WriteLine($"FAILED  {test.Name} ({test.Milliseconds} ms)");
+						Console.WriteLine("  " + failure.Replace("\n", "\n  "));
+					}
+					else
+						passed++;
+				}
+				Console.WriteLine($"{passed} passed, {failed} failed, {skipped} skipped ({milliseconds} ms)");
+				if (report.Length > 0)
+					File.WriteAllText(report, JUnit(tests, failed, skipped, milliseconds));
+				return failed > 0 ? 1 : 0;
+			}
+
+			JUnit(List<TestCase> tests, i32 failed, i32 skipped, i64 milliseconds) : str
+			{
+				StringBuilder text = new StringBuilder();
+				text.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+				text.Append($"<testsuites>\n<testsuite name=\"{Xml(Assembly.Entry?.Name ?? "")}\" tests=\"{tests.Count}\" failures=\"{failed}\" skipped=\"{skipped}\" time=\"{Seconds(milliseconds)}\">\n");
+				loop (TestCase test in tests)
+				{
+					str name = test.Group.Length > 0 ? test.Name.Substring(test.Group.Length + 1) : test.Name;
+					text.Append($"<testcase classname=\"{Xml(test.Group)}\" name=\"{Xml(name)}\" time=\"{Seconds(test.Milliseconds)}\"");
+					if (test.Skip is str why)
+						text.Append($"><skipped message=\"{Xml(why)}\"/></testcase>\n");
+					else if (test.Failure is str failure)
+						text.Append($"><failure message=\"{Xml(failure)}\"/></testcase>\n");
+					else
+						text.Append("/>\n");
+				}
+				text.Append("</testsuite>\n</testsuites>\n");
+				return text.ToString();
+			}
+
+			Seconds(i64 milliseconds) : str => $"{milliseconds / 1000}.{(milliseconds % 1000 + 1000).ToString().Substring(1)}";
+
+			/// Text inside an attribute: what XML 1.0 has no way to write is a `?`.
+			Xml(str text) : str
+			{
+				StringBuilder result = new StringBuilder();
+				u8[] units = text.Units();
+				loop (i32 i = 0..units.Length)
+				{
+					u8 c = units[i];
+					if (c == '&') result.Append("&amp;");
+					else if (c == '<') result.Append("&lt;");
+					else if (c == '>') result.Append("&gt;");
+					else if (c == '"') result.Append("&quot;");
+					else if (c == '\n') result.Append("&#10;");
+					else if (c == '\r') result.Append("&#13;");
+					else if (c == '\t') result.Append("&#9;");
+					else if (c < ' ') result.Append("?");
+					else result.Append(text, i, 1);
+				}
+				return result.ToString();
+			}
+	}
+}

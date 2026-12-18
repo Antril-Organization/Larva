@@ -70,4 +70,21 @@ public sealed class RunCommandTests
         // Options given always build.
         Assert.Contains(shown, larva.Ok(["run", .. options]));
     }
+
+    /// <summary>What a program writes beside its sources changes nothing; a resource taken away does.</summary>
+    [Fact]
+    public void Run_builds_again_when_a_resource_is_gone_and_not_for_other_files()
+    {
+        var world = ProjectWorld.Shared;
+        string queen = world.Project("embeds", "queen 1.0;\n\nchunk PROJ:\n   name: embeds,\n   type: exe\n\nchunk RESOURCES:\n   embed: *.txt\n",
+            ("Program.ant", ProjectWorld.Program()), ("a.txt", "a"), ("b.txt", "b"));
+        string folder = Path.GetDirectoryName(queen)!;
+        var larva = world.In(folder);
+        Assert.Contains("back end", larva.Ok("run"));
+        File.WriteAllText(Path.Combine(folder, "written.log"), "by the program");
+        Assert.DoesNotContain("back end", larva.Ok("run"));
+        File.Delete(Path.Combine(folder, "b.txt"));
+        Assert.Contains("back end", larva.Ok("run"));
+        Assert.DoesNotContain("back end", larva.Ok("run"));
+    }
 }

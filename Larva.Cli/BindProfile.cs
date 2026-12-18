@@ -218,6 +218,25 @@ internal static class BindProfile
     internal static byte[]? BindingsLibrary(byte[] coreBytes, out string? path, bool quiet = false) =>
         StandardLibrary("System.Bindings", coreBytes, out path, quiet);
 
+    /// <summary>The sources of a standard library in a working copy of Larva (<c>Library/NAME</c>), or null.</summary>
+    private static string? StandardLibraryFolder(string name)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            string candidate = Path.Combine(dir.FullName, "Library", name);
+            if (Directory.Exists(candidate))
+                return candidate;
+        }
+        return null;
+    }
+
+    /// <summary>The files a standard library comes from: the one installed next to larva, else its sources.</summary>
+    internal static string[] StandardLibraryFiles(string name)
+    {
+        string installed = Path.Combine(AppContext.BaseDirectory, name + ".dll");
+        return System.IO.File.Exists(installed) ? [installed] : StandardLibraryFolder(name) is { } folder ? Directory.GetFiles(folder) : [];
+    }
+
     /// <summary>
     /// A library of Larva's own beside System.Core (System.Bindings, System.Data): <c>Name.dll</c> next to larva (an
     /// installation), or the sources of <c>Library/Name</c> above it (a working copy), compiled once against System.Core
@@ -232,13 +251,7 @@ internal static class BindProfile
             path = installed;
             return LvaContainer.Unwrap(File.ReadAllBytes(installed));
         }
-        string? folder = null;
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null && folder is null; dir = dir.Parent)
-        {
-            string candidate = Path.Combine(dir.FullName, "Library", name);
-            if (Directory.Exists(candidate))
-                folder = candidate;
-        }
+        string? folder = StandardLibraryFolder(name);
         if (folder is null)
         {
             if (!quiet)

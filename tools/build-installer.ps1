@@ -39,7 +39,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $sources = (Get-ChildItem "$root/Library/System.Data/*.ant").FullName
 & "$stage/larva.exe" lib -o "$stage/System.Data.dll" @sources  # databases: connections, commands, rows (SQLite, PostgreSQL)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-foreach ($library in @("System.Net.Mail", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server")) {  # what a web site uses
+foreach ($library in @("System.Net.Mail", "System.Testing", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server")) {  # what a web site uses, and tests
     $sources = @((Get-ChildItem "$root/Library/$library/*.ant").FullName)  # a list, even of one file
     & "$stage/larva.exe" lib -o "$stage/$library.dll" @sources
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -62,6 +62,7 @@ System.Web.Server.dll     an HTTP and HTTPS server: routes, forms, cookies, sign
 System.Text.Highlighting.dll  code in colors, by the grammars editors use
 System.Text.Markdown.dll  Markdown to HTML, the program's own or a visitor's
 System.Net.Mail.dll       mail through an SMTP server
+System.Testing.dll        tests and what runs them (larva test)
 languages\         the languages larva compiles: one folder each, with its frontend and its manifest
                    (language.json: author, version, the SHA-256 of its files, its signature); larva languages lists them
 icons\             the icons of larva's files (.lva, .lvo, .lvm, .bind, .queen, .hive, .weave)

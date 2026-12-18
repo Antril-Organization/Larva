@@ -8,11 +8,13 @@ namespace Larva.Hir.Lowering
     /// Equality, hash and text for any type: <c>System.Runtime.Records.Same</c>, <c>HashOf</c> and <c>TextOf</c> ask for
     /// <c>IHashable.Equals</c>, <c>IHashable.Hash</c> and <c>IToString.ToString</c> on their type parameter, and a compiler
     /// calls them for a field of any type (a generic record's, a tuple's). A type that implements the interface answers
-    /// directly once generics are resolved; for the others this registers the last resorts:
+    /// directly once generics are resolved, and a value without an <c>Equals</c> of its own is compared field by field, as
+    /// its <c>==</c> is (or by its <c>op ==</c>: <see cref="ValueEquality"/>); for the others this registers the last resorts:
     /// <list type="bullet">
     /// <item>an object (a handle): <c>Records.SameObject</c>, <c>ObjectHash</c>, <c>ObjectText</c> (the same object, any's
     /// virtual <c>Hash()</c> and <c>ToString()</c>);</item>
     /// <item>a nullable object: null against null, else its object's answer;</item>
+    /// <item>another nullable, an array: null against null, element by element (<c>Records.SameNullable</c>, <c>Equal</c>…);</item>
     /// <item>anything else: <c>Records.NoSame</c>, <c>NoHash</c>, <c>NoText</c>.</item>
     /// </list>
     /// </summary>
@@ -48,8 +50,97 @@ namespace Larva.Hir.Lowering
                     Implementations.Add(new Implementation(requirement + fallback, AddFunction(ObjectFallback(requirement, arity, result, objectFunction))));
                 if (Function("NullText", 0) is int nullText)
                     Implementations.Add(new Implementation(requirement + fallback, AddFunction(NullableFallback(requirement, arity, result, nullText))));
+                foreach (string shape in arity == 2 ? new[] { "SameNullable", "Equal" } : result == IrType.U64 ? ["HashNullable", "Hash"] : ["TextNullable", "Text"])
+                {
+                    if (Function(shape, arity) is int shaped)
+                        Implementations.Add(new Implementation(requirement + fallback, shaped));
+                }
                 if (Function(valueName, arity) is int valueFunction)
                     Implementations.Add(new Implementation(requirement + fallback + fallback, valueFunction));
+            }
+            if (Method(records, "Same", 2) is var same and >= 0)
+                ValueEquality(kinds[0].Requirement, H.MemberToken.Def(records, same), hashable);
+        }
+
+        /// <summary>
+        /// The <c>Equals</c> generic code finds for a type that implements none: its <c>op ==</c> when it declares one, else
+        /// (a value) its fields one by one, so a <c>T</c> compares as the type does outside generic code.
+        /// </summary>
+        private void ValueEquality(string requirement, H.MemberToken same, int hashable)
+        {
+            bool counted = (Options.Gc.Capabilities & GcCapabilities.RefCounting) != 0;
+            foreach (var info in Types)
+            {
+                var type = info.Definition;
+                if (type.Kind is not (H.TypeKind.Struct or H.TypeKind.Class) || info.IsPrimitive || (type.Flags & (H.TypeFlags.Static | H.TypeFlags.Generated)) != 0
+                    || type.Interfaces.Any(i => i is H.NamedType { Type: { IsDefinition: true } at } && at.Index == hashable))
+                    continue;
+                var self = new H.NamedType(H.TypeToken.Def(info.Index), OwnParameters(info));
+                H.Expr a = new H.ParamExpr(0, self), b = new H.ParamExpr(1, self);
+                var body = Declared(self, a, b);
+                if (body is null)
+                {
+                    var fields = Enumerable.Range(0, type.Fields.Count).Where(f => (type.Fields[f].Flags & (H.FieldFlags.Static | H.FieldFlags.Const)) == 0).ToList();
+                    // Where references are counted, a value that holds objects is not a type argument: generic code never sees it.
+                    if (type.Kind != H.TypeKind.Struct || counted && HoldsObjects(self, []) || fields.Any(f => type.Fields[f].Type is H.InlineArrayType or H.PackExpansionType or H.ReferenceType))
+                        continue;
+                    foreach (int f in fields)
+                    {
+                        var member = H.MemberToken.Def(info.Index, f);
+                        var field = type.Fields[f].Type;
+                        H.Expr x = new H.FieldExpr(a, member, field), y = new H.FieldExpr(b, member, field);
+                        var equal = Declared(field, x, y) ?? (field is H.PrimitiveType or H.PointerType ? new H.BinaryExpr(H.BinaryOp.Equal, x, y, H.HirType.Bool)
+                            : new H.CallExpr(null, same, [field], [x, y], H.HirType.Bool));
+                        body = body is null ? equal : new H.BinaryExpr(H.BinaryOp.And, body, equal, H.HirType.Bool);
+                    }
+                    body ??= new H.LiteralExpr(new H.BoolConstant(true), H.HirType.Bool);
+                }
+                string where = $"{info.Name}.$same";
+                var context = new GenericContext(info.GenericCount);
+                int function = Functions.Count;
+                Functions.Add(null);
+                var parameter = Lower(self, where, context);
+                Plans.Add(new MethodPlan(info.Index, -1, function, null, [parameter, parameter], IrType.Bool)
+                {
+                    Name = where,
+                    Generics = FunctionGenerics(info, null, where),
+                    Synthetic = new H.MethodDef("$same", H.HirType.Bool, [new H.Parameter("a", self), new H.Parameter("b", self)])
+                    {
+                        Flags = H.MethodFlags.Static | H.MethodFlags.Generated,
+                        Body = new H.HirBody([], new H.BlockStmt([new H.ReturnStmt(body)])),
+                    },
+                });
+                Implementations.Add(new Implementation(requirement, function));
+            }
+
+            bool HoldsObjects(H.HirType type, HashSet<H.HirType> seen) => type switch
+            {
+                H.PrimitiveType or H.PointerType or H.GenericParamType or H.NativeFuncType => false,
+                H.NullableType n => HoldsObjects(n.Inner, seen),
+                H.NamedType { Type: { IsDefinition: true } at } named => Assembly.Types[at.Index].Kind switch
+                {
+                    H.TypeKind.Enum or H.TypeKind.Bitflags => false,
+                    H.TypeKind.Struct => seen.Add(type) && Assembly.Types[at.Index].Fields.Any(f => (f.Flags & (H.FieldFlags.Static | H.FieldFlags.Const)) == 0
+                        && HoldsObjects(Substitute(f.Type, named.Arguments), seen)),
+                    _ => true,
+                },
+                _ => true,
+            };
+
+            // `a == b` through the type's own `op ==` on two of itself (null: it declares none).
+            H.Expr? Declared(H.HirType type, H.Expr a, H.Expr b)
+            {
+                if (type is not H.NamedType { Type: { IsDefinition: true } at } named)
+                    return null;
+                var definition = Assembly.Types[at.Index];
+                foreach (var op in definition.Operators.Where(o => o.Symbol == "=="))
+                {
+                    var method = definition.Methods[op.Method];
+                    if (method.IsStatic && method.Generics.Count == 0 && method.Result == H.HirType.Bool && method.Parameters.Count == 2
+                        && method.Parameters.All(p => Substitute(p.Type, named.Arguments) == type))
+                        return new H.CallExpr(null, H.MemberToken.Def(at.Index, op.Method), named.Arguments, [a, b], H.HirType.Bool);
+                }
+                return null;
             }
         }
 

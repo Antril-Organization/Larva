@@ -114,6 +114,15 @@ namespace Larva.Build
         /// <summary>The project's own source files (absolute paths), in a stable order.</summary>
         public List<string> Sources { get; } = [];
 
+        /// <summary>
+        /// The project's tests (<c>Name.test.ant</c>: <see cref="IsTest"/>), found as its sources are: what <c>larva test</c>
+        /// compiles with them, and no other build.
+        /// </summary>
+        public List<string> TestSources { get; } = [];
+
+        /// <summary>Whether <paramref name="path"/> is a source with tests by its name: <c>.test</c> before the language's extension.</summary>
+        public static bool IsTest(string path) => IsSource(path) && Path.GetFileNameWithoutExtension(path).EndsWith(".test", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>The compilation options of the <c>BUILD</c> chunk.</summary>
         public CompilationOptions Compilation => CompilationOptions.Default with
         {
@@ -367,7 +376,7 @@ namespace Larva.Build
                 foreach (var dependency in project.Dependencies)
                     Add(dependency);
                 if (!project.AllowUnsafe)
-                    result.AddRange(project.Sources);
+                    result.AddRange([.. project.Sources, .. project.TestSources]);
             }
             Add(this);
             return result;
@@ -806,6 +815,8 @@ namespace Larva.Build
                 foreach (var file in found.Where(f => !Ignored(Relative(f)) && seen.Add(f)))
                     Sources.Add(file);
             }
+            TestSources.AddRange(Sources.Where(IsTest));
+            Sources.RemoveAll(IsTest);
             return;
 
             void Walk(string folder, bool top)

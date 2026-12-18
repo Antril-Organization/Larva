@@ -17,6 +17,12 @@ namespace Larva.IR.Lowering
     /// </summary>
     public static class Monomorphizer
     {
+        /// <summary>
+        /// What a requirement is resolved in: its types met the type parameters' constraints where each call was checked, for
+        /// its own collector (`copy` of a struct with objects depends on it), so here they are taken as copied.
+        /// </summary>
+        private static TypeContext Checked(IrModule module) => new(module, []) { HandlesCopyFreely = true };
+
         /// <param name="roots">
         /// Non-generic functions to start from (the linker passes the entry, exports and reflected functions, dropping dead
         /// code); every non-generic function when <c>null</c>.
@@ -281,7 +287,7 @@ namespace Larva.IR.Lowering
                 var statements = block.Statements.Select(s => MapStatement(s, map)).ToList();
                 // Type arguments are already in instance numbering (Pair<i32> = struct#N): back to source types to resolve.
                 var requirement = function.Generics[call.Required!.Param].Requirements[call.Required.Index].Substitute(arguments).Map(Unmap);
-                var resolution = Requirements.Resolve(requirement, new TypeContext(module, []), out string? problem)
+                var resolution = Requirements.Resolve(requirement, Checked(module), out string? problem)
                     ?? throw new InvalidOperationException($"{function.Name}: `{IrPrinter.FormatRequirement(requirement, module)}` {problem ?? "is not provided"}");
                 switch (resolution)
                 {
@@ -956,7 +962,7 @@ namespace Larva.IR.Lowering
             /// </summary>
             private Rvalue ResolveImplementation(Requirement requirement)
             {
-                var resolution = Requirements.Resolve(requirement, new TypeContext(module, []), out string? problem) as FunctionResolution
+                var resolution = Requirements.Resolve(requirement, Checked(module), out string? problem) as FunctionResolution
                     ?? throw new InvalidOperationException($"`impl {IrPrinter.FormatRequirement(requirement, module)}` {problem ?? "is not provided"}");
                 return new FunctionRefRvalue(Instantiate(resolution.Function, [.. resolution.TypeArguments.Select(MapType)], specialize: true), []);
             }
