@@ -567,6 +567,13 @@ namespace Larva.IR
             }
         }
 
+        /// <summary>Makes <see cref="PollSockets"/> let go of a socket about to be closed: the system keeps it open while something waits on it.</summary>
+        private void Unwatch()
+        {
+            if (waker is not null)
+                WakePoll();
+        }
+
         public long Close(long handle)
         {
             if (handle < 3)
@@ -581,6 +588,7 @@ namespace Larva.IR
             {
                 if (listeners.Remove(handle, out listener))
                 {
+                    Unwatch();
                     listener.Stop();
                     return 0;
                 }
@@ -600,6 +608,8 @@ namespace Larva.IR
                 if (!files.Remove(handle, out stream))
                     return -1;
             }
+            if (stream is System.Net.Sockets.NetworkStream)
+                Unwatch();
             job?.Dispose(); // ends what is left in it
             if (process is not null && tree && job is null)
             {
