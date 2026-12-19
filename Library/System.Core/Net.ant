@@ -20,6 +20,8 @@ into namespace System.Net
 			i64 Key;
 			/// When it has waited too long (Environment.TickCount64).
 			i64 Until;
+			/// Which one it is.
+			i64 Number;
 			/// Another one that waits for the same.
 			SocketWait? Next;
 			/// What to call instead of finishing a task (TcpClient.OnReadable).
@@ -45,6 +47,7 @@ into namespace System.Net
 		Mutex guard = new Mutex();
 		Dictionary<i64, SocketWait> waits = new Dictionary<i64, SocketWait>();
 		bool started;
+		i64 numbers;
 		/// No wait ends before this (under the lock), and until when the thread sleeps.
 		i64 soonest = Never;
 
@@ -59,6 +62,8 @@ into namespace System.Net
 				guard.Unlock();
 				i64 left = first == Never ? -1 : first - Environment.TickCount64;
 				i64 count = Poll(told, first != Never && left < 0 ? 0 : left);
+				if (count < 0)
+					Thread.Sleep(TimeSpan.FromMilliseconds(50)); // the system has no room for it: not over and over
 				guard.Lock();
 				loop (i32 i = 0..(i32)count)
 				{
@@ -136,6 +141,37 @@ into namespace System.Net
 			}
 		}
 
+		/// The system does not watch it (closed just before, or no room for one more): it fails, instead of trying again and again.
+		Refused(SocketWait wait)
+		{
+			guard.Lock();
+			SocketWait? first = waits.TryGet(wait.Key);
+			bool there = false;
+			if (first is SocketWait)
+			{
+				waits.Remove(wait.Key);
+				SocketWait? at = first;
+				loop (at is SocketWait one)
+				{
+					at = one.Next;
+					if (one.Number == wait.Number)
+						there = true;
+					else
+						Add(one);
+				}
+			}
+			guard.Unlock();
+			if (!there)
+				return;
+			if (wait.Then is func then)
+			{
+				then(); // it finds out by reading
+				return;
+			}
+			wait.Fail(new IOException("the connection is closed, or the system cannot wait for one more"));
+			Scheduler.Finished();
+		}
+
 		public:
 			/// A task done when `handle` can go on (failed after `milliseconds`; 0: it waits as long as it takes).
 			Wait(i64 handle, i64 what, i32 milliseconds) : Task
@@ -166,6 +202,7 @@ into namespace System.Net
 					}
 					if (wait.Then is null)
 						Scheduler.Started();
+					wait.Number = ++numbers;
 					Add(wait);
 					if (wait.Until < soonest)
 					{
@@ -177,9 +214,9 @@ into namespace System.Net
 				{
 					guard.Unlock();
 				}
-				// In the table before the system is asked: it may tell at once. One closed just before is found out by trying.
+				// In the table before the system is asked: it may tell at once.
 				if (Watch(handle, what) != 0)
-					Forget(handle);
+					Refused(wait);
 				if (sooner)
 					Wake();
 			}
@@ -220,8 +257,13 @@ into namespace System.Net
 			return (i32)done;
 		}
 
-		Ready(i64 what, i32 milliseconds) : Task
+		/// When a wait of `milliseconds` that starts now is over (0: never).
+		static Limit(i32 milliseconds) : i64 => milliseconds <= 0 ? 0 : Environment.TickCount64 + milliseconds;
+
+		Ready(i64 what, i64 until) : Task
 		{
+			i64 left = until == 0 ? 0 : until - Environment.TickCount64;
+			i32 milliseconds = until == 0 ? 0 : left < 1 ? 1 : (i32)left;
 			i64 handle = Handle;
 			forget = (i64 closed) => SocketPoller.Forget(closed);
 			Task wait = SocketPoller.Wait(handle, what, milliseconds);
@@ -252,12 +294,13 @@ into namespace System.Net
 			/// Stream.ReadAsync of a connection.
 			async Receive(u8[] buffer, i32 offset, i32 count) : Task<i32>
 			{
+				i64 until = Limit(ReadTimeout);
 				loop (true)
 				{
 					i32 read = Now(0, buffer, offset, count);
 					if (read >= 0)
 						return read;
-					await Ready(1, ReadTimeout);
+					await Ready(1, until);
 				}
 			}
 
@@ -266,6 +309,7 @@ into namespace System.Net
 			{
 				i32 at = offset;
 				i32 left = count;
+				i64 until = Limit(WriteTimeout);
 				loop (true)
 				{
 					i32 written = Now(1, buffer, at, left);
@@ -275,9 +319,11 @@ into namespace System.Net
 						left -= written;
 						if (left == 0)
 							return;
+						if (written > 0)
+							until = Limit(WriteTimeout);
 						continue;
 					}
-					await Ready(2, WriteTimeout);
+					await Ready(2, until);
 				}
 			}
 

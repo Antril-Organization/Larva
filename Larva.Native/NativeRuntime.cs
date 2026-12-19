@@ -637,7 +637,7 @@ namespace Larva.Native
 
         [UnmanagedCallersOnly]
         private static long NetTry(long handle, long what, long* bytes, long offset, long count) =>
-            offset < 0 || count < 0 || offset + count > bytes[0] ? -1
+            offset < 0 || count < 0 || offset > bytes[0] || count > Math.Min(bytes[0] - offset, int.MaxValue) ? -1
                 : streams.Try(handle, what, new Span<byte>((byte*)(bytes + 1) + offset, (int)count));
 
         [UnmanagedCallersOnly]
