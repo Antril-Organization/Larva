@@ -30,14 +30,16 @@ into namespace System
 		str[] texts;
 		T[] values;
 		bool flags;
+		bool signed;
 
 		public:
-			internal new(str[] names, str[] texts, T[] values, bool flags)
+			internal new(str[] names, str[] texts, T[] values, bool flags, bool signed)
 			{
 				this.names = names;
 				this.texts = texts;
 				this.values = values;
 				this.flags = flags;
+				this.signed = signed;
 			}
 
 			/// How many members the enum has.
@@ -136,8 +138,42 @@ into namespace System
 			/// The digits of the value's number.
 			NumberOf(T value) : str
 			{
-				any number = value;
-				return number.ToString();
+				// From its bytes, whatever size its integer has: as an `any` it would be its member's name.
+				i32 size = (i32)sizeof(T);
+				u8[] left = new u8[size];
+				unsafe
+				{
+					u8* bytes = (u8*)&value;
+					loop (i32 i = 0..size)
+						left[i] = bytes[i];
+				}
+				bool negative = signed && left[size - 1] >= 128;
+				if (negative)
+				{
+					i32 carry = 1;
+					loop (i32 i = 0..size)
+					{
+						i32 turned = 255 - (i32)left[i] + carry;
+						left[i] = (u8)(turned & 255);
+						carry = turned >> 8;
+					}
+				}
+				str digits = "";
+				bool more = true;
+				loop (more)
+				{
+					more = false;
+					i32 rest = 0;
+					loop (i32 i = 0..size)
+					{
+						i32 part = rest * 256 + (i32)left[size - 1 - i];
+						left[size - 1 - i] = (u8)(part / 10);
+						rest = part % 10;
+						more = more || part >= 10;
+					}
+					digits = rest + digits;
+				}
+				return negative ? "-" + digits : digits;
 			}
 
 			// The bits of both.
