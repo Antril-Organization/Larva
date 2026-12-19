@@ -6081,6 +6081,26 @@ LARVA_API int64_t larva_file_more(int64_t what, const int64_t *path, const int64
                 result = environment_value.length;
             }
             free(text);
+        } else if (what == 11) {
+            HANDLE file = CreateFileW(from, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (file != INVALID_HANDLE_VALUE) {
+                int64_t time = 0;
+                for (const wchar_t *digit = to + (*to == L'-'); *digit; digit++)
+                    time = time * 10 + (*digit - L'0');
+                uint64_t ticks = (uint64_t)((*to == L'-' ? -time : time) * 10000 + 116444736000000000LL);
+                FILETIME when = { (DWORD)ticks, (DWORD)(ticks >> 32) };
+                result = SetFileTime(file, NULL, NULL, &when) ? 0 : -1;
+                CloseHandle(file);
+            }
+        } else if (what == 12) {
+            /* The temporary folder is the user's own. */
+            HANDLE file = CreateFileW(from, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+                result = 0;
+            }
+        } else if (what == 13) {
+            result = CreateDirectoryW(from, NULL) ? 0 : -1;
         }
     }
 #else
@@ -6101,6 +6121,22 @@ LARVA_API int64_t larva_file_more(int64_t what, const int64_t *path, const int64
             result = stat(from, &info) != 0 || !S_ISREG(info.st_mode) ? -1 : (int64_t)info.st_size;
         } else if (what == 7) {
             result = chdir(from) == 0 ? 0 : -1;
+        } else if (what == 11) {
+            int64_t when = strtoll(to, NULL, 10);
+            struct timespec times[2];
+            times[0].tv_sec = 0;
+            times[0].tv_nsec = UTIME_OMIT;  /* the last access stays */
+            times[1].tv_sec = (time_t)(when / 1000 - (when % 1000 < 0));
+            times[1].tv_nsec = (long)((when % 1000 + 1000) % 1000) * 1000000;
+            result = utimensat(AT_FDCWD, from, times, 0) == 0 ? 0 : -1;
+        } else if (what == 12) {
+            int file = open(from, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            if (file >= 0) {
+                close(file);
+                result = 0;
+            }
+        } else if (what == 13) {
+            result = mkdir(from, 0700) == 0 ? 0 : -1;
         } else if (what >= 8 && what <= 10) {
             char text[16384];
             text[0] = 0;

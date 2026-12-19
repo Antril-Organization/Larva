@@ -1,6 +1,7 @@
 // What the system's cryptography gives: random bytes for secrets, AES-GCM, ECDSA over P-256 (keys in PEM and DER, the
 // signatures DER as RFC 3279 writes them). On Windows through CNG (bcrypt.dll); elsewhere random bytes come from
-// /dev/urandom, and AES-GCM and ECDSA are a PlatformNotSupportedException.
+// /dev/urandom, and AES-GCM and ECDSA from OpenSSL's libcrypto (3 or 1.1), loaded the first time one is used: a
+// PlatformNotSupportedException where it is not installed.
 
 import System.Text;
 import System.IO;
@@ -80,6 +81,235 @@ into namespace System.Security.Cryptography
 				u16[] name = Wide(id);
 				unsafe { Check(BCryptOpenAlgorithmProvider(&handle, &name[0], null, 0), "BCryptOpenAlgorithmProvider(" + id + ")"); }
 				return handle;
+			}
+	}
+
+	/// OpenSSL's libcrypto, where there is no CNG: the functions used, which 1.1 and 3 both have.
+	internal final class OpenSsl
+	{
+		static OpenSsl? loaded;
+
+		new(NativeLibrary library)
+		{
+			unsafe
+			{
+				NewCipher = (func*<> : void*)library.Get("EVP_CIPHER_CTX_new");
+				FreeCipher = (func*<void*> : void)library.Get("EVP_CIPHER_CTX_free");
+				ControlCipher = (func*<void*, i32, i32, u8*> : i32)library.Get("EVP_CIPHER_CTX_ctrl");
+				Aes128 = (func*<> : void*)library.Get("EVP_aes_128_gcm");
+				Aes192 = (func*<> : void*)library.Get("EVP_aes_192_gcm");
+				Aes256 = (func*<> : void*)library.Get("EVP_aes_256_gcm");
+				StartEncrypt = (func*<void*, void*, void*, u8*, u8*> : i32)library.Get("EVP_EncryptInit_ex");
+				Encrypt = (func*<void*, u8*, i32*, u8*, i32> : i32)library.Get("EVP_EncryptUpdate");
+				EndEncrypt = (func*<void*, u8*, i32*> : i32)library.Get("EVP_EncryptFinal_ex");
+				StartDecrypt = (func*<void*, void*, void*, u8*, u8*> : i32)library.Get("EVP_DecryptInit_ex");
+				Decrypt = (func*<void*, u8*, i32*, u8*, i32> : i32)library.Get("EVP_DecryptUpdate");
+				EndDecrypt = (func*<void*, u8*, i32*> : i32)library.Get("EVP_DecryptFinal_ex");
+				ReadPublicKey = (func*<void*, u8**, i64> : void*)library.Get("d2i_PUBKEY");
+				ReadPrivateKey = (func*<void*, u8**, i64> : void*)library.Get("d2i_AutoPrivateKey");
+				WritePrivateKey = (func*<void*, u8**> : i32)library.Get("i2d_PrivateKey");
+				FreeKey = (func*<void*> : void)library.Get("EVP_PKEY_free");
+				UseKey = (func*<void*, void*> : void*)library.Get("EVP_PKEY_CTX_new");
+				MakeKeys = (func*<i32, void*> : void*)library.Get("EVP_PKEY_CTX_new_id");
+				EndUse = (func*<void*> : void)library.Get("EVP_PKEY_CTX_free");
+				SetText = (func*<void*, u8*, u8*> : i32)library.Get("EVP_PKEY_CTX_ctrl_str");
+				StartMaking = (func*<void*> : i32)library.Get("EVP_PKEY_keygen_init");
+				Make = (func*<void*, void**> : i32)library.Get("EVP_PKEY_keygen");
+				StartSign = (func*<void*> : i32)library.Get("EVP_PKEY_sign_init");
+				Sign = (func*<void*, u8*, u64*, u8*, u64> : i32)library.Get("EVP_PKEY_sign");
+				StartVerify = (func*<void*> : i32)library.Get("EVP_PKEY_verify_init");
+				Verify = (func*<void*, u8*, u64, u8*, u64> : i32)library.Get("EVP_PKEY_verify");
+				ClearErrors = (func*<> : void)library.Get("ERR_clear_error");
+			}
+		}
+
+		public:
+			const i32 GetTag = 16; // EVP_CTRL_AEAD_GET_TAG
+			const i32 SetTag = 17; // EVP_CTRL_AEAD_SET_TAG
+			const i32 EllipticCurve = 408; // EVP_PKEY_EC
+
+			func*<> : void* NewCipher;
+			func*<void*> : void FreeCipher;
+			func*<void*, i32, i32, u8*> : i32 ControlCipher;
+			func*<> : void* Aes128;
+			func*<> : void* Aes192;
+			func*<> : void* Aes256;
+			func*<void*, void*, void*, u8*, u8*> : i32 StartEncrypt;
+			func*<void*, u8*, i32*, u8*, i32> : i32 Encrypt;
+			func*<void*, u8*, i32*> : i32 EndEncrypt;
+			func*<void*, void*, void*, u8*, u8*> : i32 StartDecrypt;
+			func*<void*, u8*, i32*, u8*, i32> : i32 Decrypt;
+			func*<void*, u8*, i32*> : i32 EndDecrypt;
+			func*<void*, u8**, i64> : void* ReadPublicKey;
+			func*<void*, u8**, i64> : void* ReadPrivateKey;
+			func*<void*, u8**> : i32 WritePrivateKey;
+			func*<void*> : void FreeKey;
+			func*<void*, void*> : void* UseKey;
+			func*<i32, void*> : void* MakeKeys;
+			func*<void*> : void EndUse;
+			func*<void*, u8*, u8*> : i32 SetText;
+			func*<void*> : i32 StartMaking;
+			func*<void*, void**> : i32 Make;
+			func*<void*> : i32 StartSign;
+			func*<void*, u8*, u64*, u8*, u64> : i32 Sign;
+			func*<void*> : i32 StartVerify;
+			func*<void*, u8*, u64, u8*, u64> : i32 Verify;
+			func*<> : void ClearErrors;
+
+			/// The library, for `what`. By names with their version: macOS ends a program that loads its own unversioned one.
+			/// There the folders are said too, as its loader would look in the current one.
+			static For(str what) : OpenSsl
+			{
+				if (loaded is OpenSsl known)
+					return known;
+				str[] names = File.Exists("/System/Library/CoreServices/SystemVersion.plist")
+					? ["/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib", "/opt/local/libexec/openssl3/lib/libcrypto.3.dylib", "/usr/local/lib/libcrypto.3.dylib"]
+					: ["libcrypto.so.3", "libcrypto.so.1.1"];
+				loop (str name in names)
+				{
+					if (NativeLibrary.TryLoad(name) is NativeLibrary library)
+					{
+						OpenSsl made = new OpenSsl(library);
+						loaded = made;
+						return made;
+					}
+				}
+				throw new PlatformNotSupportedException(what + " needs OpenSSL's libcrypto (3 or 1.1), which is not installed");
+			}
+
+			/// Throws when a function did not give 1, with the errors it left taken away.
+			Check(i32 result, str what)
+			{
+				if (result != 1)
+					Fail(what);
+			}
+
+			Fail(str what)
+			{
+				unsafe { ClearErrors(); }
+				throw new CryptographicException(what + " failed (OpenSSL)");
+			}
+
+			/// A key read from DER; `what` says which when it is none.
+			Read(u8[] der, bool secret, str what) : i64
+			{
+				void* key = null;
+				unsafe
+				{
+					i32 length = der.Length;
+					u8* at = &der[0];
+					key = secret ? ReadPrivateKey(null, &at, (i64)length) : ReadPublicKey(null, &at, (i64)length);
+					if (key == null)
+						Fail(what);
+					return (i64)key;
+				}
+			}
+
+			/// The private key as a SEC1 ECPrivateKey.
+			Write(i64 key) : u8[]
+			{
+				unsafe
+				{
+					i32 length = WritePrivateKey((void*)key, null);
+					if (length <= 0)
+						Fail("i2d_PrivateKey");
+					u8[] der = new u8[length];
+					u8* at = &der[0];
+					if (WritePrivateKey((void*)key, &at) != length)
+						Fail("i2d_PrivateKey");
+					return der;
+				}
+			}
+
+			/// A new key on P-256.
+			MakeP256() : i64
+			{
+				u8[] option = "ec_paramgen_curve\0".Units();
+				u8[] curve = "P-256\0".Units();
+				unsafe
+				{
+					void* key = null;
+					void* maker = MakeKeys(EllipticCurve, null);
+					bool made = maker != null && StartMaking(maker) == 1 && SetText(maker, &option[0], &curve[0]) == 1 && Make(maker, &key) == 1;
+					EndUse(maker);
+					if (!made)
+						Fail("EVP_PKEY_keygen");
+					return (i64)key;
+				}
+			}
+
+			/// The DER signature of a hash.
+			SignHash(i64 key, u8[] hash) : u8[]
+			{
+				u8[] signature = new u8[80]; // P-256's are 72 at most
+				u64 length = 80;
+				unsafe
+				{
+					i32 hashLength = hash.Length;
+					void* use = UseKey((void*)key, null);
+					bool signed = use != null && StartSign(use) == 1 && Sign(use, &signature[0], &length, &hash[0], (u64)hashLength) == 1;
+					EndUse(use);
+					if (!signed)
+						Fail("EVP_PKEY_sign");
+				}
+				u8[] exact = new u8[(i32)length];
+				Array.Copy(signature, 0, exact, 0, exact.Length);
+				return exact;
+			}
+
+			VerifyHash(i64 key, u8[] hash, u8[] signature) : bool
+			{
+				unsafe
+				{
+					i32 hashLength = hash.Length;
+					i32 signatureLength = signature.Length;
+					void* use = UseKey((void*)key, null);
+					bool ready = use != null && StartVerify(use) == 1;
+					bool right = ready && Verify(use, &signature[0], (u64)signatureLength, &hash[0], (u64)hashLength) == 1;
+					EndUse(use);
+					if (!ready)
+						Fail("EVP_PKEY_verify_init");
+					ClearErrors();
+					return right;
+				}
+			}
+
+			/// AES-GCM of `input` into `output` with the tag written (encrypting) or compared (decrypting): whether it matched.
+			Gcm(bool encrypting, u8[] secret, u8[] nonce, u8[] associated, u8[] input, u8[] output, u8[] tag) : bool
+			{
+				u8[] from = input.Length > 0 ? input : new u8[1];
+				u8[] to = output.Length > 0 ? output : new u8[1];
+				unsafe
+				{
+					void* cipher = secret.Length == 16 ? Aes128() : secret.Length == 24 ? Aes192() : Aes256();
+					void* context = NewCipher();
+					if (context == null)
+						Fail("EVP_CIPHER_CTX_new");
+					i32 written = 0;
+					i32 inputLength = input.Length;
+					i32 associatedLength = associated.Length;
+					bool done = (encrypting ? StartEncrypt(context, cipher, null, &secret[0], &nonce[0]) : StartDecrypt(context, cipher, null, &secret[0], &nonce[0])) == 1;
+					// Before anything is written: the tag's array may be the output's.
+					if (done && !encrypting)
+						done = ControlCipher(context, SetTag, 16, &tag[0]) == 1;
+					if (done && associatedLength > 0)
+						done = (encrypting ? Encrypt(context, null, &written, &associated[0], associatedLength) : Decrypt(context, null, &written, &associated[0], associatedLength)) == 1;
+					if (done && inputLength > 0)
+						done = (encrypting ? Encrypt(context, &to[0], &written, &from[0], inputLength) : Decrypt(context, &to[0], &written, &from[0], inputLength)) == 1;
+					u8[] rest = new u8[16]; // GCM leaves nothing for the end
+					if (!done)
+					{
+						FreeCipher(context);
+						Fail(encrypting ? "EVP_EncryptUpdate" : "EVP_DecryptUpdate");
+					}
+					if (encrypting)
+						done = EndEncrypt(context, &rest[0], &written) == 1 && ControlCipher(context, GetTag, 16, &tag[0]) == 1;
+					else
+						done = EndDecrypt(context, &rest[0], &written) == 1;
+					FreeCipher(context);
+					ClearErrors();
+					return done;
+				}
 			}
 	}
 
@@ -205,6 +435,8 @@ into namespace System.Security.Cryptography
 	{
 		i64 algorithm;
 		i64 key;
+		/// Where there is no CNG: the key itself.
+		u8[] secret = [];
 
 		unsafe extern("larva.v1.mem.alloc") static Allocate(i64 bytes) : u8*;
 		unsafe extern("larva.v1.mem.free") static Release(u8* block);
@@ -233,15 +465,28 @@ into namespace System.Security.Cryptography
 			return info;
 		}
 
+		Secret() : u8[]
+		{
+			if (secret.Length == 0)
+				throw new InvalidOperationException("the AesGcm was disposed");
+			return secret;
+		}
+
 		public:
 			const i32 NonceSize = 12;
 			const i32 TagSize = 16;
 
 			new(u8[] secret)
 			{
-				Cng.Require("AesGcm");
 				if (secret.Length != 16 && secret.Length != 24 && secret.Length != 32)
 					throw new ArgumentException("AesGcm: a key is 16, 24 or 32 bytes");
+				if (!OperatingSystem.IsWindows())
+				{
+					OpenSsl.For("AesGcm");
+					this.secret = new u8[secret.Length];
+					Array.Copy(secret, 0, this.secret, 0, secret.Length);
+					return;
+				}
 				algorithm = Cng.Open("AES");
 				u16[] property = Cng.Wide("ChainingMode");
 				u16[] mode = Cng.Wide("ChainingModeGCM");
@@ -262,6 +507,13 @@ into namespace System.Security.Cryptography
 			{
 				if (nonce.Length != 12 || tag.Length != 16 || ciphertext.Length != plaintext.Length)
 					throw new ArgumentException("AesGcm.Encrypt: a 12-byte nonce, a 16-byte tag, and the ciphertext as long as the plaintext");
+				if (!OperatingSystem.IsWindows())
+				{
+					OpenSsl library = OpenSsl.For("AesGcm");
+					if (!library.Gcm(true, Secret(), nonce, associated, plaintext, ciphertext, tag))
+						library.Fail("EVP_EncryptFinal_ex");
+					return;
+				}
 				u8[] input = plaintext.Length > 0 ? plaintext : new u8[1];
 				u8[] output = ciphertext.Length > 0 ? ciphertext : new u8[1];
 				unsafe
@@ -285,7 +537,9 @@ into namespace System.Security.Cryptography
 				u8[] input = ciphertext.Length > 0 ? ciphertext : new u8[1];
 				u8[] output = plaintext.Length > 0 ? plaintext : new u8[1];
 				i32 status = 0;
-				unsafe
+				if (!OperatingSystem.IsWindows())
+					status = OpenSsl.For("AesGcm").Gcm(false, Secret(), nonce, associated, ciphertext, plaintext, tag) ? 0 : 1;
+				else unsafe
 				{
 					u8* info = Info(nonce, tag, associated);
 					u32 written = 0;
@@ -303,6 +557,9 @@ into namespace System.Security.Cryptography
 			/// Releases the key.
 			Dispose()
 			{
+				loop (i32 i = 0..secret.Length)
+					secret[i] = 0;
+				secret = [];
 				if (key != 0)
 				{
 					Cng.BCryptDestroyKey(key);
@@ -440,6 +697,7 @@ into namespace System.Security.Cryptography
 		static u8[]? curveOid;
 
 		i64 algorithm;
+		/// CNG's key handle, or OpenSSL's EVP_PKEY.
 		i64 key;
 		bool hasPrivate;
 		u8[] x;
@@ -493,8 +751,10 @@ into namespace System.Security.Cryptography
 
 		new()
 		{
-			Cng.Require("ECDsa");
-			algorithm = Cng.Open("ECDSA_P256");
+			if (OperatingSystem.IsWindows())
+				algorithm = Cng.Open("ECDSA_P256");
+			else
+				OpenSsl.For("ECDsa");
 			x = new u8[32];
 			y = new u8[32];
 		}
@@ -507,6 +767,15 @@ into namespace System.Security.Cryptography
 			Array.Copy(point, at + 1, x, 0, 32);
 			Array.Copy(point, at + 33, y, 0, 32);
 			hasPrivate = d != null;
+			if (!OperatingSystem.IsWindows())
+			{
+				OpenSsl library = OpenSsl.For("ECDsa");
+				u8[] der = d is u8[] own ? Sec1(own) : ExportSubjectPublicKeyInfo();
+				key = library.Read(der, d != null, "ECDSA: reading the key");
+				loop (i32 i = 0..der.Length)
+					der[i] = 0;
+				return;
+			}
 			u8[] blob = new u8[d != null ? 104 : 72];
 			u32 magic = d != null ? Cng.EccPrivateP256 : Cng.EccPublicP256;
 			blob[0] = (u8)magic;
@@ -528,6 +797,21 @@ into namespace System.Security.Cryptography
 			}
 			loop (i32 i = 0..blob.Length)
 				blob[i] = 0;
+		}
+
+		/// The key as a SEC1 ECPrivateKey with the curve and the public point.
+		Sec1(u8[] d) : u8[]
+		{
+			u8[] point = new u8[66];
+			point[1] = 4;
+			Array.Copy(x, 0, point, 2, 32);
+			Array.Copy(y, 0, point, 34, 32);
+			List<u8[]> parts = new List<u8[]>();
+			parts.Add([(u8)0x02, 0x01, 0x01]);
+			parts.Add(Der.Write(0x04, d));
+			parts.Add(Der.Write(0xA0, CurveOid()));
+			parts.Add(Der.Write(0xA1, Der.Write(0x03, point)));
+			return Der.Sequence(parts);
 		}
 
 		/// SEC1 ECPrivateKey: `SEQUENCE { 1, OCTET STRING d, [0] curve?, [1] BIT STRING point? }`.
@@ -570,11 +854,29 @@ into namespace System.Security.Cryptography
 				throw new CryptographicException("ECDSA: the key is not an EC key on P-256");
 		}
 
+		Key() : i64
+		{
+			if (key == 0)
+				throw new InvalidOperationException("the ECDsa was disposed");
+			return key;
+		}
+
 		public:
 			/// A new key pair.
 			static Create() : ECDsa
 			{
 				ECDsa made = new ECDsa();
+				if (!OperatingSystem.IsWindows())
+				{
+					OpenSsl library = OpenSsl.For("ECDsa");
+					i64 pair = library.MakeP256();
+					u8[] der = library.Write(pair);
+					unsafe { library.FreeKey((void*)pair); }
+					made.LoadEcPrivateKey(der);
+					loop (i32 i = 0..der.Length)
+						der[i] = 0;
+					return made;
+				}
 				u16[] type = Cng.Wide("ECCPRIVATEBLOB");
 				u8[] blob = new u8[104];
 				unsafe
@@ -663,6 +965,8 @@ into namespace System.Security.Cryptography
 			{
 				if (!hasPrivate)
 					throw new CryptographicException("ECDSA: a public key has no private key to export");
+				if (!OperatingSystem.IsWindows())
+					return Der.ToPem(OpenSsl.For("ECDsa").Write(Key()), "EC PRIVATE KEY");
 				u16[] type = Cng.Wide("ECCPRIVATEBLOB");
 				u8[] blob = new u8[104];
 				unsafe
@@ -672,16 +976,7 @@ into namespace System.Security.Cryptography
 				}
 				u8[] d = new u8[32];
 				Array.Copy(blob, 72, d, 0, 32);
-				u8[] point = new u8[66];
-				point[1] = 4;
-				Array.Copy(x, 0, point, 2, 32);
-				Array.Copy(y, 0, point, 34, 32);
-				List<u8[]> parts = new List<u8[]>();
-				parts.Add([(u8)0x02, 0x01, 0x01]);
-				parts.Add(Der.Write(0x04, d));
-				parts.Add(Der.Write(0xA0, CurveOid()));
-				parts.Add(Der.Write(0xA1, Der.Write(0x03, point)));
-				str pem = Der.ToPem(Der.Sequence(parts), "EC PRIVATE KEY");
+				str pem = Der.ToPem(Sec1(d), "EC PRIVATE KEY");
 				loop (i32 i = 0..32)
 					d[i] = 0;
 				loop (i32 i = 0..blob.Length)
@@ -697,6 +992,8 @@ into namespace System.Security.Cryptography
 			{
 				if (!hasPrivate)
 					throw new CryptographicException("ECDSA: a public key cannot sign");
+				if (!OperatingSystem.IsWindows())
+					return OpenSsl.For("ECDsa").SignHash(Key(), hash);
 				u8[] raw = new u8[64];
 				unsafe
 				{
@@ -735,6 +1032,8 @@ into namespace System.Security.Cryptography
 				{
 					return false;
 				}
+				if (!OperatingSystem.IsWindows())
+					return OpenSsl.For("ECDsa").VerifyHash(Key(), hash, signature);
 				i32 status = 0;
 				i32 hashLength = hash.Length;
 				unsafe { status = Cng.BCryptVerifySignature(key, null, &hash[0], (u32)hashLength, &raw[0], 64, 0); }
@@ -749,7 +1048,12 @@ into namespace System.Security.Cryptography
 			/// Releases the key.
 			Dispose()
 			{
-				if (key != 0)
+				if (key != 0 && !OperatingSystem.IsWindows())
+				{
+					unsafe { OpenSsl.For("ECDsa").FreeKey((void*)key); }
+					key = 0;
+				}
+				else if (key != 0)
 				{
 					Cng.BCryptDestroyKey(key);
 					Cng.BCryptCloseAlgorithmProvider(algorithm, 0);

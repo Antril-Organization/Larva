@@ -802,7 +802,8 @@ export async function run(options = {}) {
             larva_mem_free: at => { at = N(at); if (cells.delete(at)) release(at); },
             larva_mem_copy: (target, source, count) => { target = N(target); source = N(source); count = Number(count); if (count > 0) bytes.copyWithin(target, source, source + count); },
             larva_mem_cmp: (left, right, count) => { left = N(left); right = N(right); count = Number(count); for (let i = 0; i < count; i++) { const d = bytes[left + i] - bytes[right + i]; if (d !== 0) return BigInt(d); } return 0n; },
-            larva_native_symbol: () => { throw new LarvaPanic("larva panic: C functions cannot be called from WebAssembly"); },
+            // The program itself ("") has no C function: whoever looks one up is told so.
+            larva_native_symbol: library => { if (text(N(library)) === "") return 0n; throw new LarvaPanic("larva panic: C functions cannot be called from WebAssembly"); },
             larva_file_read: at => {
                 try { fileBuffer = files.readFileSync(text(N(at))); return BigInt(fileBuffer.length); }
                 catch { fileBuffer = new Uint8Array(0); return -1n; }
@@ -840,6 +841,9 @@ export async function run(options = {}) {
                         case 8: return said(paths.resolve(path));
                         case 9: return said(process.cwd());
                         case 10: return said(process.argv[1] ?? "");
+                        case 11: { const s = files.statSync(path); files.utimesSync(path, s.atimeMs / 1000, Number(to) / 1000); return 0n; }
+                        case 12: files.writeFileSync(path, "", { flag: "wx", mode: 0o600 }); return 0n;
+                        case 13: files.mkdirSync(path, { mode: 0o700 }); return 0n;
                     }
                 } catch { }
                 return -1n;
