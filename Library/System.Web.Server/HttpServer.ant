@@ -44,6 +44,12 @@ into namespace System.Web.Server
 			}
 	}
 
+	/// One of the threads that answer.
+	final class WebWorker
+	{
+		public Thread? Own;
+	}
+
 	/// The threads that answer: as many as requests at once; one without work waits a little for more, and ends.
 	final class WebThreads
 	{
@@ -54,7 +60,7 @@ into namespace System.Web.Server
 		i32 alive;
 		List<Thread> ended;
 
-		Work(func first)
+		Work(WebWorker worker, func first)
 		{
 			func item = first;
 			loop (true)
@@ -72,7 +78,8 @@ into namespace System.Web.Server
 				else
 				{
 					alive--;
-					ended.Add(Thread.CurrentThread);
+					if (worker.Own is Thread own)
+						ended.Add(own);
 				}
 				guard.Unlock();
 				if (!more)
@@ -115,7 +122,10 @@ into namespace System.Web.Server
 					return true;
 				try
 				{
-					new Thread(() => Work(item)).Start();
+					WebWorker worker = new WebWorker();
+					Thread made = new Thread(() => Work(worker, item));
+					worker.Own = made;
+					made.Start();
 					return true;
 				}
 				catch (Exception e)
@@ -142,7 +152,8 @@ into namespace System.Web.Server
 		List<func<str> : TlsCertificate?> choosers;
 		List<bool> secure;
 		List<Thread> accepting;
-		WebThreads threads;
+		/// Runs what it is given on one of the threads that answer (WebThreads.Run).
+		func<func> : bool run;
 		Mutex guard;
 		List<WebConnection> connections;
 		AtomicBool stopping;
@@ -214,7 +225,7 @@ into namespace System.Web.Server
 		/// Lets the connection wait for what it says next, without a thread; then one goes on with it.
 		Park(WebConnection connection) => connection.Client.OnReadable(() =>
 		{
-			if (threads.Run(() => Serve(connection)))
+			if (run(() => Serve(connection)))
 				return;
 			Leave(connection);
 			connection.Client.Close();
@@ -504,7 +515,8 @@ into namespace System.Web.Server
 				secure = new List<bool>();
 				accepting = new List<Thread>();
 				connections = new List<WebConnection>();
-				threads = new WebThreads();
+				WebThreads threads = new WebThreads();
+				run = item => threads.Run(item);
 				guard = new Mutex();
 				stopping = new AtomicBool();
 				numbers = new AtomicI64();
