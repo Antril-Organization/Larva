@@ -450,6 +450,7 @@ into namespace System.Net
 			{
 				Headers.Set("Content-Type", type);
 				Body = bytes;
+				Source = null;
 				return this;
 			}
 
@@ -459,6 +460,7 @@ into namespace System.Net
 			{
 				Headers.Set("Content-Type", type);
 				Source = source;
+				Body = null;
 				return this;
 			}
 
@@ -859,7 +861,14 @@ into namespace System.Net
 					opened = true;
 					HttpExchange exchange = new HttpExchange(status, reason, headers, answer, connection, reader, made.Client);
 					if (made.Origin.Length > 0 && status != 101 && length != -2 && line.StartsWith("HTTP/1.1") && !headers.HasToken("Connection", "close"))
-						exchange.Keep = () => HttpConnections.Give(made);
+						exchange.Keep = () =>
+						{
+							// What TLS already received is not part of this answer (the server's goodbye, as a rule).
+							if (connection is TlsStream secure && (secure.Finished || secure.HasBuffered))
+								connection.Close();
+							else
+								HttpConnections.Give(made);
+						};
 					return exchange;
 				}
 			}
@@ -908,17 +917,18 @@ into namespace System.Net
 								}
 								else if (withBody && request.Source is Stream again)
 									again.Position = start;
-								// A short body is read, so the connection serves again.
+								// A short body that comes at once is read, so the connection serves again.
 								if (exchange.Keep is not null && HttpReader.BodyLength(exchange.Headers) <= 16384)
 								{
 									try
 									{
+										exchange.Client.ReceiveTimeout = request.Timeout > 0 && request.Timeout < 250 ? request.Timeout : 250;
 										exchange.Body.Limit = 65536;
 										exchange.Body.ReadAll();
 									}
 									catch (IOException e)
 									{
-										// Cut or too long: the redirect is good, and the next request goes on another connection.
+										// Cut, slow or too long: the redirect is good, and the next request goes on another connection.
 									}
 								}
 								continue;

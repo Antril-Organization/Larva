@@ -241,8 +241,8 @@ into namespace System.Net
 	{
 		extern("larva.v1.net.try") TryNow(i64 handle, i64 what, u8[] bytes, i64 offset, i64 count) : i64;
 
-		/// Set once something waits for it: closing it wakes that (a program that never waits does not carry the poller).
-		func<i64>? forget;
+		/// Once something waits for it, closing it wakes that (a program that never waits does not carry the poller).
+		Forgets() => Closing((i64 closed) => SocketPoller.Forget(closed));
 
 		/// Reads (0) or writes (1) what can be at once: how many bytes, or -2 when it has to wait.
 		Now(i64 what, u8[] buffer, i32 offset, i32 count) : i32
@@ -265,7 +265,7 @@ into namespace System.Net
 			i64 left = until == 0 ? 0 : until - Environment.TickCount64;
 			i32 milliseconds = until == 0 ? 0 : left < 1 ? 1 : (i32)left;
 			i64 handle = Handle;
-			forget = (i64 closed) => SocketPoller.Forget(closed);
+			Forgets();
 			Task wait = SocketPoller.Wait(handle, what, milliseconds);
 			if (Handle != handle)
 				SocketPoller.Forget(handle); // closed on another thread just before
@@ -282,7 +282,7 @@ into namespace System.Net
 				i64 handle = Handle;
 				if (handle < 0)
 					throw new IOException("the stream is closed: socket");
-				forget = (i64 closed) => SocketPoller.Forget(closed);
+				Forgets();
 				SocketPoller.Call(handle, then);
 				if (Handle != handle)
 					SocketPoller.Forget(handle);
@@ -329,14 +329,6 @@ into namespace System.Net
 
 		public:
 			new(i64 handle) : base(handle, "socket", true, true) { }
-
-			override Close()
-			{
-				i64 handle = Handle;
-				base.Close();
-				if (forget is func<i64> closed)
-					closed(handle);
-			}
 	}
 
 	/// One TCP connection.
@@ -460,7 +452,8 @@ into namespace System.Net
 			}
 
 			/// Calls `then` once, when there is something to read or the connection ended, without a thread meanwhile. It runs on
-			/// the thread that waits for every connection: it hands the work to another one and returns, and throws nothing.
+			/// the thread that waits for every connection (or on the one that closes this one, or here when the system cannot
+			/// wait for one more): it hands the work to another one and returns, and throws nothing.
 			OnReadable(func then) => stream.Call(then);
 
 			Close() => stream.Close();
@@ -538,9 +531,9 @@ into namespace System.Net
 				handle = -1;
 				if (listener < 0)
 					return;
-				CloseHandle(listener);
 				if (forget is func<i64> closed)
-					closed(listener);
+					closed(listener); // while the number is still this listener's
+				CloseHandle(listener);
 			}
 	}
 }

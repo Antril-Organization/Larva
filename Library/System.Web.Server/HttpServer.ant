@@ -63,14 +63,21 @@ into namespace System.Web.Server
 		Work(WebWorker worker, func first)
 		{
 			func item = first;
+			guard.Lock();
+			alive++; // only now: one that could not start takes no work
+			guard.Unlock();
 			loop (true)
 			{
 				item();
 				guard.Lock();
 				idle++;
 				i64 until = Environment.TickCount64 + 10000;
-				loop (work.Count == 0 && Environment.TickCount64 < until)
-					changed.Wait(guard, TimeSpan.FromMilliseconds(until - Environment.TickCount64 + 1));
+				i64 left = 10000;
+				loop (work.Count == 0 && left > 0)
+				{
+					changed.Wait(guard, TimeSpan.FromMilliseconds(left));
+					left = until - Environment.TickCount64;
+				}
 				idle--;
 				bool more = work.Count > 0;
 				if (more)
@@ -107,8 +114,6 @@ into namespace System.Web.Server
 					work.Enqueue(item);
 					waits = true;
 				}
-				else
-					alive++;
 				// The threads that finished, let go: the system keeps each one until somebody waits for it.
 				loop (Thread thread in ended)
 					over.Add(thread);
@@ -132,7 +137,6 @@ into namespace System.Web.Server
 				{
 					// No more threads: one of those there takes it when it can.
 					guard.Lock();
-					alive--;
 					bool some = alive > 0;
 					if (some)
 						work.Enqueue(item);
