@@ -442,6 +442,7 @@ public sealed class NativeImagesTests
             new StructDef("*@2::Node", I32) { Linkage = Linkage.LinkOnce },
         ], []);
         var other = module with { Structs = [module.Structs[2], module.Structs[0], module.Structs[1]] };
+        IrType color = new PrimitiveType(Primitive.U8) { Enum = "Game.Color" };
         IrType point = IrType.Struct(0), pair = IrType.Struct(1, I32, IrType.Struct(1, point, IrType.Gc(point))), node = IrType.Struct(2);
         var cases = new (IrType Type, string Name)[]
         {
@@ -455,6 +456,7 @@ public sealed class NativeImagesTests
             (IrType.Ptr(IrType.Struct(1, I32, I32)), "**::Pair<i32, i32>"),
             (IrType.PtrMut(node), "*mut *@2::Node"),
             (node, "*@2::Node"),
+            (color, "u8@Game.Color"), (IrType.ArrayOf(color), "[u8@Game.Color]"), (IrType.Struct(1, color, I32), "*::Pair<u8@Game.Color, i32>"),
         };
         var renumber = new IdMap(s => (s + 1) % 3, f => f, g => g, d => d);
         foreach (var (type, name) in cases)

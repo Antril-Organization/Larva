@@ -99,7 +99,11 @@ namespace Larva.IR
         /// How <paramref name="requirement"/> is met: a built-in operation, or the one implementation whose signature
         /// matches (binding its own type parameters). <paramref name="problem"/> explains a failure.
         /// </summary>
-        public static Resolution? Resolve(Requirement requirement, TypeContext context, out string? problem, int depth = 0)
+        public static Resolution? Resolve(Requirement requirement, TypeContext context, out string? problem, int depth = 0) =>
+            Resolve(requirement, context, out problem, depth, fallbacks: true);
+
+        /// <param name="fallbacks">Whether the last resorts count (<see cref="FallbackSuffix"/>).</param>
+        private static Resolution? Resolve(Requirement requirement, TypeContext context, out string? problem, int depth, bool fallbacks)
         {
             problem = null;
             if (Builtin(requirement) is { } builtin)
@@ -140,9 +144,13 @@ namespace Larva.IR
                 if (specific.Count == 1)
                     return specific[0];
             }
+            // An enum is its integer where nothing is said of the enum itself: its operators, its Equals and Hash, its casts.
+            if (matches.Count == 0 && requirement.Map(IrTypeExtensions.WithoutEnums) is var plain && !plain.SameAs(requirement)
+                && Resolve(plain, context, out _, depth, fallbacks: false) is { } asInteger)
+                return asInteger;
             // A requirement may have a last resort, listed as `name!fallback` (the run-time type of a type nobody describes),
             // and that one its own (`name!fallback!fallback`), tried in turn.
-            if (matches.Count == 0 && module.Implementations.Any(i => i.Name == requirement.Name + FallbackSuffix))
+            if (matches.Count == 0 && fallbacks && module.Implementations.Any(i => i.Name == requirement.Name + FallbackSuffix))
                 return Resolve(requirement with { Name = requirement.Name + FallbackSuffix }, context, out problem, depth);
             problem = matches.Count == 0
                 ? null

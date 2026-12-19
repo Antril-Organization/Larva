@@ -133,7 +133,7 @@ namespace Larva.IR
             {
                 AnyConstraint => true,
                 GroupConstraint g => InGroup(type, g.Group, context, []),
-                ExactConstraint e => type == e.Type,
+                ExactConstraint e => type == e.Type || type.WithoutEnums() == e.Type, // an enum counts as its integer
                 AndConstraint a => a.Parts.All(x => Satisfies(type, x, context)),
                 OrConstraint o => o.Parts.Any(x => Satisfies(type, x, context)),
                 NotConstraint n => !type.IsGeneric() && !Satisfies(type, n.Inner, context),

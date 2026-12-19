@@ -595,7 +595,11 @@ namespace Larva.IR.Encoding
                     return new FixedArrayType(element, count, sizeOf);
                 }
                 case IrFormat.ExtendedOptional:
-                    return new OptionalType(ReadType(ref reader));
+                {
+                    // An optional of a number is an enum (see IrEncoder.WriteType): its name follows.
+                    var inner = ReadType(ref reader);
+                    return inner is PrimitiveType { Enum: null } number ? number with { Enum = ReadName(ref reader) } : new OptionalType(inner);
+                }
                 case IrFormat.ExtendedFunction:
                 {
                     var parameters = new IrType[ReadCount(ref reader)];

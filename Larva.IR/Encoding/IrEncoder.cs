@@ -484,6 +484,12 @@ namespace Larva.IR.Encoding
         {
             switch (type)
             {
+                case PrimitiveType { Enum: { } name } e:
+                    // `?i32` is no type (only a handle can be null): an optional of a number is the mark of an enum.
+                    WriteExtended(writer, IrFormat.ExtendedOptional);
+                    WriteType(writer, new PrimitiveType(e.Kind));
+                    WriteName(writer, name);
+                    break;
                 case PrimitiveType { Kind: <= Primitive.F64 } primitive:
                     writer.WriteNibble((int)primitive.Kind);
                     break;

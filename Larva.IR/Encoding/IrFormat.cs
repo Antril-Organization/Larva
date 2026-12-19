@@ -40,6 +40,7 @@ namespace Larva.IR.Encoding
         /// <summary><c>[T; N]</c>: element type, count, then 0 or 1 + the type whose size multiplies the count.</summary>
         public const int ExtendedFixedArray = 13;
         public const int ExtendedFunction = 14;
+        /// <summary><c>?T</c>; of a number, which cannot be null, the mark of an enum over it: the number, then the enum's name.</summary>
         public const int ExtendedOptional = 15;
 
         public const int ConstraintAny = 0;

@@ -2444,13 +2444,13 @@ namespace Larva.Hir.Lowering
         }
 
         /// <summary>
-        /// Whether a type's IR type tells it apart as its Type does (so comparing ids is comparing Types): not enums and
-        /// interfaces (an integer, an <c>any</c> once lowered), nor a nullable handle (its Type is the class's).
+        /// Whether a type's IR type tells it apart as its Type does (so comparing ids is comparing Types): not
+        /// interfaces (an <c>any</c> once lowered), nor a nullable handle (its Type is the class's).
         /// </summary>
         private bool TypeIdentifies(H.HirType type) => type switch
         {
             H.PrimitiveType or H.GenericParamType => true,
-            H.NamedType { Type.IsDefinition: true } n => !lowerer.Types[n.Type.Index].IsEnum && !lowerer.Types[n.Type.Index].IsInterface && n.Arguments.All(TypeIdentifies),
+            H.NamedType { Type.IsDefinition: true } n => !lowerer.Types[n.Type.Index].IsInterface && !(lowerer.Types[n.Type.Index] is { IsEnum: true, GenericCount: > 0 }) && n.Arguments.All(TypeIdentifies),
             H.ArrayType a => TypeIdentifies(a.Element),
             H.PointerType p => TypeIdentifies(p.Target),
             H.NullableType { Inner: var inner } => inner is H.PrimitiveType || IsBoxable(inner) && TypeIdentifies(inner),
