@@ -513,6 +513,13 @@ internal static class SourceBuild
         }
         // What the last build of this project left (see BuildCache): everything the program is made from goes in the keys.
         bool caching = !noCache && !rebuild && !BuildCache.Off;
+        // What a pack compiled before is used only while the pack itself could be: changed since it was signed, or no longer
+        // trusted, it is refused here as it is when it has something to compile.
+        if (caching && language?.Refusal() is { } refusal)
+        {
+            Console.Error.WriteLine($"larva: {refusal}");
+            return 1;
+        }
         var kept = BuildCache.For(built?.File ?? output, tests);
         using var key = new BuildCache.Key();
         key.Add($"{language?.Id}|{language?.Identity}|{LvaFormat.Version}.{LvaFormat.Minor}").Add(name).Add(frontendOptions.ToJsonString()).Add(views?.ToJsonString());
