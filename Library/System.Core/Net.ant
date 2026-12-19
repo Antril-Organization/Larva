@@ -22,6 +22,8 @@ into namespace System.Net
 			i64 Until;
 			/// Another one that waits for the same.
 			SocketWait? Next;
+			/// What to call instead of finishing a task (TcpClient.OnReadable).
+			func? Then;
 
 			new(i64 key, i64 until)
 			{
@@ -124,6 +126,11 @@ into namespace System.Net
 			{
 				wait = one.Next;
 				one.Next = null;
+				if (one.Then is func then)
+				{
+					then();
+					continue;
+				}
 				one.Complete();
 				Scheduler.Finished();
 			}
@@ -134,6 +141,20 @@ into namespace System.Net
 			Wait(i64 handle, i64 what, i32 milliseconds) : Task
 			{
 				SocketWait wait = new SocketWait(handle * 4 + what, milliseconds <= 0 ? Never : Environment.TickCount64 + milliseconds);
+				Start(wait, handle, what);
+				return wait;
+			}
+
+			/// Calls `then` on the poller's thread when `handle` can be read.
+			Call(i64 handle, func then)
+			{
+				SocketWait wait = new SocketWait(handle * 4 + 1, Never);
+				wait.Then = then;
+				Start(wait, handle, 1);
+			}
+
+			Start(SocketWait wait, i64 handle, i64 what)
+			{
 				bool sooner = false;
 				guard.Lock();
 				try
@@ -143,7 +164,8 @@ into namespace System.Net
 						new Thread(() => Work()).Start();
 						started = true;
 					}
-					Scheduler.Started();
+					if (wait.Then is null)
+						Scheduler.Started();
 					Add(wait);
 					if (wait.Until < soonest)
 					{
@@ -160,7 +182,6 @@ into namespace System.Net
 					Forget(handle);
 				if (sooner)
 					Wake();
-				return wait;
 			}
 
 			/// The handle was closed: what waits for it goes on, and finds out.
@@ -212,6 +233,21 @@ into namespace System.Net
 		internal:
 			i32 ReadTimeout;
 			i32 WriteTimeout;
+
+			/// TcpClient.OnReadable.
+			Call(func then)
+			{
+				i64 handle = Handle;
+				if (handle < 0)
+					throw new IOException("the stream is closed: socket");
+				forget = (i64 closed) => SocketPoller.Forget(closed);
+				SocketPoller.Call(handle, then);
+				if (Handle != handle)
+					SocketPoller.Forget(handle);
+			}
+
+			/// Whether the connection is open and nothing came: what one waiting for its next request looks like.
+			bool Quiet { get => Handle >= 0 && TryNow(Handle, 0, new u8[1], 0, 1) == -2; }
 
 			/// Stream.ReadAsync of a connection.
 			async Receive(u8[] buffer, i32 offset, i32 count) : Task<i32>
@@ -376,6 +412,10 @@ into namespace System.Net
 				Array.Copy(buffer, 0, got, 0, n);
 				return new String<u8>(got);
 			}
+
+			/// Calls `then` once, when there is something to read or the connection ended, without a thread meanwhile. It runs on
+			/// the thread that waits for every connection: it hands the work to another one and returns, and throws nothing.
+			OnReadable(func then) => stream.Call(then);
 
 			Close() => stream.Close();
 	}

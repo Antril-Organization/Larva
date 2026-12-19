@@ -7,6 +7,8 @@ import System.Collections;
 import System.IO;
 import System.Net.Security;
 import System.Text;
+import System.Threading;
+import System.Threading.Tasks;
 
 into namespace System.Net
 {
@@ -417,6 +419,8 @@ into namespace System.Net
 			str Url;
 			HttpHeaders Headers;
 			u8[]? Body;
+			/// The body, read as it is sent (Content with a stream), instead of Body.
+			Stream? Source;
 			/// The longest wait for the server, in milliseconds (each read and write; 0: as long as it takes).
 			i32 Timeout;
 			/// How many redirects Send follows (0: none, the redirect is the response).
@@ -449,6 +453,18 @@ into namespace System.Net
 				return this;
 			}
 
+			/// A body sent as it is read, from the stream's position to its end: one that can seek says its length first,
+			/// another goes in chunks. The stream is the caller's to close.
+			Content(str type, Stream source) : HttpRequest
+			{
+				Headers.Set("Content-Type", type);
+				Source = source;
+				return this;
+			}
+
+			/// A form with files as the body.
+			Form(HttpForm form) : HttpRequest => Content(form.ContentType, form.ToBytes());
+
 			/// A JSON body.
 			Json(str json) : HttpRequest => Content("application/json; charset=utf-8", json.Units());
 
@@ -463,6 +479,63 @@ into namespace System.Net
 					text.Append(WebUtility.UrlEncode(name)).Append("=").Append(WebUtility.UrlEncode(fields.Get(name)));
 				}
 				return Content("application/x-www-form-urlencoded", text.ToString().Units());
+			}
+	}
+
+	/// A form with files (`multipart/form-data`): `new HttpForm().Add("name", "Ana").AddFile("photo", "a.png", "image/png", bytes)`.
+	public final class HttpForm
+	{
+		MemoryStream parts;
+		str boundary;
+
+		/// A name inside quotes, as browsers write it.
+		static Quoted(str text) : str => text.Replace("\"", "%22").Replace("\r", "%0D").Replace("\n", "%0A");
+
+		Part(str head, u8[] content)
+		{
+			parts.Write(("--" + boundary + "\r\nContent-Disposition: form-data; " + head + "\r\n\r\n").Units());
+			parts.Write(content);
+			parts.Write("\r\n".Units());
+		}
+
+		public:
+			new()
+			{
+				parts = new MemoryStream();
+				// Long enough never to be in what is sent.
+				StringBuilder made = new StringBuilder().Append("larva-");
+				loop (i32 i = 0..32)
+					made.Append("0123456789abcdefghijklmnopqrstuv".Substring(Random.Shared.Next(32), 1));
+				boundary = made.ToString();
+			}
+
+			/// Adds a field.
+			Add(str name, str value) : HttpForm
+			{
+				Part("name=\"" + Quoted(name) + "\"", value.Units());
+				return this;
+			}
+
+			/// Adds a file: the field it goes in, its name, its type ("image/png") and its bytes.
+			AddFile(str name, str fileName, str type, u8[] content) : HttpForm
+			{
+				loop (u8 c in type.Units())
+					if (c < 32)
+						throw new ArgumentException("HttpForm: not a type: " + type);
+				Part("name=\"" + Quoted(name) + "\"; filename=\"" + Quoted(fileName) + "\"\r\nContent-Type: " + type, content);
+				return this;
+			}
+
+			/// What the request's Content-Type says.
+			str ContentType { get => "multipart/form-data; boundary=" + boundary; }
+
+			/// The body.
+			ToBytes() : u8[]
+			{
+				MemoryStream all = new MemoryStream();
+				all.Write(parts.ToArray());
+				all.Write(("--" + boundary + "--\r\n").Units());
+				return all.ToArray();
 			}
 	}
 
@@ -490,6 +563,84 @@ into namespace System.Net
 			bool IsSuccess { get => Status >= 200 && Status < 300; }
 	}
 
+	/// A connection of HttpClient to a server.
+	final class HttpConnection
+	{
+		public:
+			/// The scheme, the host and the port it is to ("" for one that is not kept).
+			str Origin;
+			TcpClient Client;
+			Stream Connection;
+			HttpReader Reader;
+			/// Since when it waits for its next request (Environment.TickCount64).
+			i64 Since;
+			/// Whether the request in course has something of its answer.
+			bool Answered;
+
+			new(str origin, TcpClient client, Stream connection)
+			{
+				Origin = origin;
+				Client = client;
+				Connection = connection;
+				Reader = new HttpReader(connection);
+			}
+	}
+
+	/// The connections of HttpClient that wait for another request to the same server.
+	static class HttpConnections
+	{
+		/// How many wait at most, to one server and in all, and how long.
+		const i32 MostOfOne = 16;
+		const i32 Most = 128;
+		const i64 Longest = 60000;
+
+		Mutex guard = new Mutex();
+		List<HttpConnection> idle = new List<HttpConnection>();
+
+		public:
+			/// One to `origin` that waited less than `longest`, or null.
+			Take(str origin, i64 longest) : HttpConnection?
+			{
+				List<HttpConnection> old = new List<HttpConnection>();
+				HttpConnection? found = null;
+				i64 now = Environment.TickCount64;
+				guard.Lock();
+				// The last one used first: the others get old and are closed.
+				loop (i32 i = idle.Count - 1; i >= 0; i--)
+				{
+					HttpConnection one = idle[i];
+					bool mine = found is null && one.Origin == origin && now - one.Since < longest;
+					if (mine && one.Client.Stream.Quiet)
+						found = one;
+					else if (!mine && now - one.Since < Longest)
+						continue;
+					else
+						old.Add(one); // old, or the server closed it
+					idle.RemoveAt(i);
+				}
+				guard.Unlock();
+				loop (HttpConnection one in old)
+					one.Connection.Close();
+				return found;
+			}
+
+			Give(HttpConnection connection)
+			{
+				connection.Since = Environment.TickCount64;
+				i32 same = 0;
+				guard.Lock();
+				loop (HttpConnection one in idle)
+					if (one.Origin == connection.Origin)
+						same++;
+				bool room = same < MostOfOne && idle.Count < Most;
+				if (room)
+					idle.Add(connection);
+				guard.Unlock();
+				if (!room)
+					connection.Connection.Close();
+			}
+	}
+
 	/// A response whose body is read as it comes (HttpClient.Open); Close lets the connection go.
 	public final class HttpExchange
 	{
@@ -502,6 +653,9 @@ into namespace System.Net
 			Stream Connection;
 			HttpReader Reader;
 			TcpClient Client;
+			/// The connection, when another request may use it after this one.
+			internal HttpConnection? Kept;
+			bool closed;
 
 			new(i32 status, str reason, HttpHeaders headers, HttpBodyStream body, Stream connection, HttpReader reader, TcpClient client)
 			{
@@ -514,10 +668,21 @@ into namespace System.Net
 				Client = client;
 			}
 
-			Close() => Connection.Close();
+			/// Lets the connection go: another request to the same server takes it when the body was read whole.
+			Close()
+			{
+				if (closed)
+					return;
+				closed = true;
+				if (Kept is HttpConnection connection && Body.Ended && !Reader.HasBuffered)
+					HttpConnections.Give(connection);
+				else
+					Connection.Close();
+			}
 	}
 
-	/// An HTTP client: http and https, one connection per request.
+	/// An HTTP client: http and https. A connection whose response was read whole waits up to a minute for another request to
+	/// the same server (with `Connection: close` among the request's headers it does not).
 	public static class HttpClient
 	{
 		Address(str url) : Uri
@@ -532,9 +697,16 @@ into namespace System.Net
 		Plain(str lower) : bool => lower == "accept" || lower == "accept-language" || lower == "accept-encoding" || lower == "user-agent"
 			|| lower == "content-type" || lower == "content-language" || lower == "cache-control" || lower == "range" || lower == "connection";
 
-		/// Sends the request to `uri` and reads the head of what it answers.
-		Exchange(HttpRequest request, Uri uri, str method, u8[]? body, bool sameOrigin) : HttpExchange
+		/// Whether a request sent twice does what one does: it is sent again when the connection that waited turns out closed.
+		Repeats(str method) : bool => method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "PUT" || method == "DELETE";
+
+		/// Sends the request (with its body or not) to `uri` and reads the head of what it answers.
+		Exchange(HttpRequest request, Uri uri, str method, bool withBody, bool sameOrigin) : HttpExchange
 		{
+			u8[]? body = withBody ? request.Body : null;
+			Stream? source = withBody ? request.Source : null;
+			i64 length = source is Stream sized ? sized.CanSeek ? sized.Length - sized.Position : -1 : body is u8[] bytes ? bytes.Length : 0;
+			bool some = body != null || source is not null;
 			if (!HttpHeaders.IsName(method))
 				throw new ArgumentException("HttpClient: not a method: " + method);
 			// The certificate asked for is checked by TLS only: without it, nobody would look.
@@ -548,15 +720,13 @@ into namespace System.Net
 				head.Append("User-Agent: Larva\r\n");
 			if (!request.Headers.Contains("Accept"))
 				head.Append("Accept: */*\r\n");
-			if (!request.Headers.Contains("Connection"))
-				head.Append("Connection: close\r\n");
 			loop (i32 i = 0..request.Headers.Count)
 			{
 				str name = request.Headers.NameAt(i);
 				str lower = name.ToLower();
 				if (lower == "content-length" || lower == "transfer-encoding")
 					continue;
-				if (body == null && lower == "content-type")
+				if (!some && lower == "content-type")
 					continue;
 				// What says who you are (Authorization, Cookie, a key in a header of its own) goes only to the server it was
 				// written for: another one a redirect leads to gets what any visitor says.
@@ -566,34 +736,114 @@ into namespace System.Net
 			}
 			if (!sameOrigin && request.Headers.Contains("Host"))
 				head.Append("Host: ").Append(uri.Authority).Append("\r\n");
-			if (body is u8[] sent)
-				head.Append("Content-Length: ").Append((i64)sent.Length).Append("\r\n");
+			if (some && length >= 0)
+				head.Append("Content-Length: ").Append(length).Append("\r\n");
+			else if (some)
+				head.Append("Transfer-Encoding: chunked\r\n");
 			else if (method == "POST" || method == "PUT" || method == "PATCH")
 				head.Append("Content-Length: 0\r\n");
 			head.Append("\r\n");
 
+			u8[] first = head.ToString().Units();
+			// One with its own certificate, or that asks for something of the connection, has it for itself.
+			str origin = request.Trusted != null || request.Headers.Contains("Connection") ? "" : uri.Origin;
+			if (origin.Length > 0)
+			{
+				// A server may close one that waits at any moment: what cannot be sent twice takes one just used.
+				bool again = Repeats(method) && source is null;
+				i64 start = Environment.TickCount64;
+				if (HttpConnections.Take(origin, again ? 60000 : 5000) is HttpConnection waiting)
+				{
+					try
+					{
+						return Talk(request, uri, waiting, method, first, body, source, length);
+					}
+					catch (IOException e)
+					{
+						if (!again || waiting.Answered || request.Timeout > 0 && Environment.TickCount64 - start >= request.Timeout)
+							throw e;
+						// It was closed just then: once more, on one of its own.
+					}
+				}
+			}
 			TcpClient client = TcpClient.Connect(uri.Host, uri.Port);
 			Stream connection = client.Stream;
 			bool opened = false;
 			try
 			{
-				if (request.Timeout > 0)
-				{
-					client.ReceiveTimeout = request.Timeout;
-					client.SendTimeout = request.Timeout;
-				}
+				Limits(client, request);
 				if (uri.Scheme == "https")
 					connection = TlsStream.Client(client.Stream, uri.Host, request.Trusted);
-				u8[] first = head.ToString().Units();
+				opened = true;
+			}
+			finally
+			{
+				if (!opened)
+					connection.Close();
+			}
+			return Talk(request, uri, new HttpConnection(origin, client, connection), method, first, body, source, length);
+		}
+
+		Limits(TcpClient client, HttpRequest request)
+		{
+			if (client.ReceiveTimeout != request.Timeout)
+				client.ReceiveTimeout = request.Timeout;
+			if (client.SendTimeout != request.Timeout)
+				client.SendTimeout = request.Timeout;
+		}
+
+		/// Writes a body read from a stream: `length` bytes, or in chunks (-1).
+		Pour(Stream connection, Stream source, i64 length)
+		{
+			u8[] buffer = new u8[16384];
+			i64 left = length;
+			loop (left != 0)
+			{
+				i32 n = source.Read(buffer, 0, left > 0 && left < buffer.Length ? (i32)left : buffer.Length);
+				if (n <= 0)
+				{
+					if (left > 0)
+						throw new IOException("HttpClient: the body's stream ended before its length");
+					connection.Write("0\r\n\r\n".Units());
+					return;
+				}
+				if (left < 0)
+				{
+					StringBuilder size = new StringBuilder();
+					loop (i32 shift = 12; shift >= 0; shift -= 4)
+						if (n >> shift != 0 || shift == 0)
+							size.Append("0123456789abcdef".Substring(n >> shift & 15, 1));
+					connection.Write(size.Append("\r\n").ToString().Units());
+				}
+				else
+					left -= n;
+				connection.Write(buffer, 0, n);
+				if (length < 0)
+					connection.Write("\r\n".Units());
+			}
+		}
+
+		/// Sends the request on a connection and reads the head of the answer; what goes wrong closes it.
+		Talk(HttpRequest request, Uri uri, HttpConnection made, str method, u8[] first, u8[]? body, Stream? source, i64 size) : HttpExchange
+		{
+			Stream connection = made.Connection;
+			HttpReader reader = made.Reader;
+			made.Answered = false;
+			bool opened = false;
+			try
+			{
+				Limits(made.Client, request);
 				connection.Write(first, 0, first.Length);
-				if (body is u8[] content)
+				if (source is Stream from)
+					Pour(connection, from, size);
+				else if (body is u8[] content)
 					connection.Write(content, 0, content.Length);
 				connection.Flush();
-				HttpReader reader = new HttpReader(connection);
 				loop (true)
 				{
 					if (reader.ReadLine(8192) is not str line)
 						throw new HttpException(502, "the server closed the connection without an answer: " + uri.Authority);
+					made.Answered = true;
 					if (!line.StartsWith("HTTP/1.") || line.Length < 12)
 						throw new HttpException(502, "what the server answered is not HTTP/1.1: " + uri.Authority);
 					if (Int32.TryParse(line.Substring(9, 3)) is not i32 status)
@@ -607,7 +857,10 @@ into namespace System.Net
 					if (length == -2 && connection is TlsStream tls)
 						answer.Secure = tls;
 					opened = true;
-					return new HttpExchange(status, reason, headers, answer, connection, reader, client);
+					HttpExchange exchange = new HttpExchange(status, reason, headers, answer, connection, reader, made.Client);
+					if (made.Origin.Length > 0 && status != 101 && length != -2 && line.StartsWith("HTTP/1.1") && !headers.HasToken("Connection", "close"))
+						exchange.Kept = made;
+					return exchange;
 				}
 			}
 			finally
@@ -619,7 +872,7 @@ into namespace System.Net
 
 		public:
 			/// Sends a request and gives the response with its body still to read; no redirect is followed. Close it.
-			Open(HttpRequest request) : HttpExchange => Exchange(request, Address(request.Url), request.Method, request.Body, true);
+			Open(HttpRequest request) : HttpExchange => Exchange(request, Address(request.Url), request.Method, true, true);
 
 			/// Sends a request, follows its redirects (a POST's as a GET, except 307 and 308; never from https to http) and
 			/// reads the whole response.
@@ -628,11 +881,12 @@ into namespace System.Net
 				Uri uri = Address(request.Url);
 				str origin = uri.Origin;
 				str method = request.Method;
-				u8[]? body = request.Body;
+				bool withBody = true;
+				i64 start = request.Source is Stream rewound && rewound.CanSeek ? rewound.Position : -1;
 				i32 redirects = 0;
 				loop (true)
 				{
-					HttpExchange exchange = Exchange(request, uri, method, body, uri.Origin == origin);
+					HttpExchange exchange = Exchange(request, uri, method, withBody, uri.Origin == origin);
 					try
 					{
 						i32 status = exchange.Status;
@@ -640,14 +894,32 @@ into namespace System.Net
 						if (moved && redirects < request.MaxRedirects && exchange.Headers.TryGet("Location") is str location)
 						{
 							Uri to = uri.Resolve(location);
-							if ((to.Scheme == "http" || to.Scheme == "https") && !(uri.Scheme == "https" && to.Scheme == "http"))
+							bool without = status == 303 && method != "HEAD" || (status == 301 || status == 302) && method == "POST";
+							// A body that was read as it was sent is there again only when its stream goes back.
+							bool sendable = without || !withBody || request.Source is null || start >= 0;
+							if (sendable && (to.Scheme == "http" || to.Scheme == "https") && !(uri.Scheme == "https" && to.Scheme == "http"))
 							{
 								redirects++;
 								uri = to;
-								if (status == 303 && method != "HEAD" || (status == 301 || status == 302) && method == "POST")
+								if (without)
 								{
 									method = "GET";
-									body = null;
+									withBody = false;
+								}
+								else if (withBody && request.Source is Stream again)
+									again.Position = start;
+								// A short body is read, so the connection serves again.
+								if (exchange.Kept is not null && HttpReader.BodyLength(exchange.Headers) <= 16384)
+								{
+									try
+									{
+										exchange.Body.Limit = 65536;
+										exchange.Body.ReadAll();
+									}
+									catch (IOException e)
+									{
+										// Cut or too long: the redirect is good, and the next request goes on another connection.
+									}
 								}
 								continue;
 							}
@@ -661,6 +933,12 @@ into namespace System.Net
 					}
 				}
 			}
+
+			/// Send on the thread pool: a task with the response.
+			SendAsync(HttpRequest request) : Task<HttpResponse> => Task.Run<HttpResponse>(() => Send(request));
+
+			/// Get on the thread pool: a task with the response.
+			GetAsync(str url) : Task<HttpResponse> => Task.Run<HttpResponse>(() => Get(url));
 
 			/// GET of an address. One that is not http or https, or without a host, is an ArgumentException.
 			Get(str url) : HttpResponse => Send(new HttpRequest("GET", url));
