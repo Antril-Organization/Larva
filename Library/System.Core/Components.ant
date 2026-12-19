@@ -814,6 +814,27 @@ into namespace System.Web.Components
 			return t == "script" || t == "style";
 		}
 
+		/// Elements whose text loses a line break right after their start tag.
+		FirstLineLeftOut(str tag) : bool
+		{
+			str t = tag.ToLower();
+			return t == "pre" || t == "textarea" || t == "listing";
+		}
+
+		/// Whether the first thing written in a node is a line break.
+		StartsWithLine(MemoryNode node, bool plain) : bool
+		{
+			loop (i32 i = 0; i < node.Kids.Count; i++)
+			{
+				MemoryNode kid = node.Kids[i];
+				if (kid.Kind == 3 && kid.Text.Length > 0)
+					return kid.Text.StartsWith("\n");
+				if (kid.Kind == 1 || kid.Kind == 8 && !plain)
+					return false;
+			}
+			return false;
+		}
+
 		Element(StringBuilder b, MemoryNode node, bool plain)
 		{
 			// `@html`'s element is there for the browser to change what is in it: a page that stays as it is has no use for it,
@@ -843,7 +864,7 @@ into namespace System.Web.Components
 			if (node.RawHtml is str inside)
 				b.Append(inside);
 			else if (node.Name.ToLower() == "textarea" && node.Value.Length > 0)
-				b.Append(Escape(node.Value, false));
+				b.Append(node.Value.StartsWith("\n") ? "\n" : "").Append(Escape(node.Value, false));
 			else if (Raw(node.Name))
 			{
 				// In a page's script, what a value says cannot end the script (`<\/` is `</` in its strings).
@@ -851,7 +872,12 @@ into namespace System.Web.Components
 					b.Append(plain && node.Name.ToLower() == "script" ? node.Kids[i].Text.Replace("</", "<\\/").Replace("<!--", "<\\u0021--") : node.Kids[i].Text);
 			}
 			else
+			{
+				// HTML leaves out a line break right after these tags: one the text starts with is written after another.
+				if (FirstLineLeftOut(node.Name) && StartsWithLine(node, plain))
+					b.Append("\n");
 				Content(b, node, plain);
+			}
 			b.Append("</").Append(node.Name).Append(">");
 		}
 

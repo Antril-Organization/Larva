@@ -62,7 +62,14 @@ Una `@palabra` al principio de una línea que no es ninguna de ellas es un error
 | `@style { ... }` | CSS del componente. Se limita a él con un atributo generado (`data-v-<hash>`). |
 | `@page "/ruta/{Id}"` | Registra el componente como página del router (§9). |
 
-Lo demás es HTML. Lo que no es sintaxis de Larva pasa tal cual, y las etiquetas vacías (`<br>`, `<input>`) siguen las reglas de HTML.
+Lo demás es HTML, leído como dice el estándar de WHATWG, simplificado:
+
+- **Elementos sin contenido** (`<br>`, `<input>`, `<img>`): no llevan etiqueta de cierre, y `</br>` es un error.
+- **Cierres que se pueden omitir**: `li`, `p`, `dt`, `dd`, `option`, `optgroup`, `tr`, `td`, `th`, `thead`, `tbody`, `tfoot`, `caption`, `colgroup`, `rt`, `rp`, `head`, `body` y `html` terminan cuando se abre algo que no va adentro (`<li>a<li>b`), cuando se cierra lo que los contiene o con la `}` de su bloque. Un componente siempre se cierra. Los demás elementos sin cerrar son un error (`WV0003`).
+- **Un `<p>` con un elemento de bloque adentro** y su `</p>` después (`<p>a <div>b</div> c</p>`) se dibuja como está escrito. En un navegador, el HTML escrito así por un servidor se separa (ver §13).
+- **Solo texto**: `script` y `style` van tal cual. En `textarea` y `title` se leen las referencias a caracteres, y en `title` también `{...}` y los bloques. `</scripts>` no cierra un `script`. El salto de línea que sigue a `<pre>` o `<textarea>` no cuenta.
+- **Referencias a caracteres**: `&nbsp;`, `&copy;`, `&#233;`, `&#xE9;`, con los 2231 nombres del estándar (`Larva.Views/Data/entities.txt`). Un `&` que no empieza una es texto, y `?a=1&copy=2` en un atributo queda como está.
+- **Comentarios**, `<!DOCTYPE>` y `<?...?>` no se dibujan. Sin cerrar son un error (`WV0013`).
 
 ### 3.2 Código embebido
 
@@ -367,6 +374,7 @@ Los valores de los `@each` llegan en `locals`: el ítem en `2d` y el índice en 
 | WV0010 | Un nombre de archivo que no sirve como nombre de clase. |
 | WV0011 | Lo que no va en un componente: `class:`, `bind:`, `ref`, texto con `{...}`. |
 | WV0012 | Una `@palabra` al principio de una línea que no es una directiva de Weave ni del lenguaje, o una directiva dentro de un elemento. |
+| WV0013 | Un comentario, un `<!DOCTYPE>` o un `<?...?>` sin terminar. |
 
 ### 12.3 El template se interpreta; no se genera HIR por vista
 

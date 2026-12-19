@@ -14,6 +14,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Data/entities.txt" LogicalName="Larva.Views.entities.txt" />
     <InternalsVisibleTo Include="Larva.Views.Tests" />
   </ItemGroup>
 

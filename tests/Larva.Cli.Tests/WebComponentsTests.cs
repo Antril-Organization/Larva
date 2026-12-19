@@ -479,6 +479,59 @@ into namespace Tareas
     }
 
     [Fact]
+    public void A_view_is_html_with_its_end_tags_left_out_and_its_character_references()
+    {
+        if (!PackWritesViews())
+            return;
+        const string code = """
+            import System;
+            import System.Collections;
+            import System.Web.Components;
+
+            into namespace Orden
+            {
+            	public class Hoja
+            	{
+            		public: str Nombre = "a & b";
+            	}
+
+            	Main() { Console.Write(App.RenderPart(new Hoja())); }
+            }
+            """;
+        const string view = """
+            @namespace Orden
+            <!DOCTYPE html>
+            <title>{Nombre} &mdash; &lt;1&gt;</title>
+            <ul>
+              <li>uno&nbsp;&copy;
+              @if {Nombre.Length > 0} { <li title="?a=1&copy=2">{Nombre} }
+            </ul>
+            <table><tr><td>1<td>2<tr><td>3</table>
+            <Nota Texto="&quot;x&quot; &amp; y"/>
+            <pre>
+
+            b</pre>
+            <textarea>
+
+            &lt;c></textarea>
+            """;
+        var (folder, larva) = Folder("view-html", ("Hoja.ant", code), ("Hoja.weave", view.ReplaceLineEndings("\n")),
+            ("Nota.weave", "@namespace Orden\n@code { public: str Texto = \"\"; }\n<p>{Texto}<p>fin\n"));
+        if (BuildNative(folder, larva, "Hoja.ant", "Hoja.weave", "Nota.weave") is not { } program)
+            return;
+        var (ran, output) = RunProgram(program);
+        Assert.True(ran == 0, output);
+        output = System.Text.RegularExpressions.Regex.Replace(output.ReplaceLineEndings("\n"), "<!--,?-?-->", "");
+        Assert.Contains("<title>a &amp; b \u2014 &lt;1&gt;</title>", output);
+        Assert.Contains("<li title=\"?a=1&amp;copy=2\">a &amp; b", output);
+        Assert.Matches(@"<ul><li>uno\u00A0\u00A9\s*<li title[^>]*>a &amp; b\s*</li></li></ul>", output);
+        Assert.Contains("<table><tr><td>1</td><td>2</td></tr><tr><td>3</td></tr></table>", output);
+        Assert.Contains("<p>\"x\" &amp; y</p><p>fin\n</p>", output);
+        // One line break is the tag's; the other, written after another, is the text's.
+        Assert.Contains("<pre>\n\nb</pre><textarea>\n\n&lt;c&gt;</textarea>", output);
+    }
+
+    [Fact]
     public void What_is_wrong_in_a_view_is_said_where_it_is_in_the_view()
     {
         if (!PackWritesViews())
