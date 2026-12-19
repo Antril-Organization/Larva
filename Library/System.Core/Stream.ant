@@ -112,13 +112,17 @@ into namespace System.IO
 				}
 			}
 
+			/// What fails goes in the task, as with the other streams.
+			private async ReadHere(u8[] buffer, i32 offset, i32 count) : Task<i32> { return Read(buffer, offset, count); }
+			private async WriteHere(u8[] buffer, i32 offset, i32 count) : Task { Write(buffer, offset, count); }
+
 			/// Read as a task: a connection's takes no thread while it waits, another stream's runs on the thread pool.
 			ReadAsync(u8[] buffer, i32 offset, i32 count) : Task<i32>
 			{
 				if (this is NetworkStream connection)
 					return connection.Receive(buffer, offset, count);
 				if (this is MemoryStream)
-					return Task<i32>.FromResult(Read(buffer, offset, count));
+					return ReadHere(buffer, offset, count);
 				return Task.Run<i32>(() => Read(buffer, offset, count));
 			}
 
@@ -129,10 +133,9 @@ into namespace System.IO
 			{
 				if (this is NetworkStream connection)
 					return connection.Send(buffer, offset, count);
-				if (this is not MemoryStream)
-					return Task.Run(() => Write(buffer, offset, count));
-				Write(buffer, offset, count);
-				return Task.CompletedTask;
+				if (this is MemoryStream)
+					return WriteHere(buffer, offset, count);
+				return Task.Run(() => Write(buffer, offset, count));
 			}
 
 			WriteAsync(u8[] buffer) : Task => WriteAsync(buffer, 0, buffer.Length);

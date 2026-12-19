@@ -6602,7 +6602,7 @@ static int sock_wait_again(rt_socket s, int writes) {
    fails, -2 when it would have to wait. */
 LARVA_API int64_t larva_net_try(int64_t handle, int64_t what, int64_t *bytes, int64_t offset, int64_t count) {
     rt_socket s = sock_of(handle);
-    if (s == RT_BAD_SOCKET || offset < 0 || count < 0 || offset + count > bytes[0])
+    if (s == RT_BAD_SOCKET || offset < 0 || count < 0 || offset > bytes[0] || count > bytes[0] - offset)
         return -1;
     if (what == 2) {
         sock_waits(s, 0);
@@ -6678,7 +6678,7 @@ static int poll_ready(void) {
     }
     int ready = poll_port != NULL;
 #else
-    if (poll_queue < 0 && (wake_pipe[0] >= 0 || pipe(wake_pipe) == 0)) {
+    if (poll_queue < 0 && pipe(wake_pipe) == 0) {
         for (int i = 0; i < 2; i++) {
             fcntl(wake_pipe[i], F_SETFD, FD_CLOEXEC);
             sock_waits(wake_pipe[i], 0);
@@ -6699,8 +6699,13 @@ static int poll_ready(void) {
             poll_queue = queue;
         }
 #endif
-        else if (queue >= 0)
-            close(queue);
+        else {
+            if (queue >= 0)
+                close(queue);
+            close(wake_pipe[0]);
+            close(wake_pipe[1]);
+            wake_pipe[0] = wake_pipe[1] = -1;
+        }
     }
     int ready = poll_queue >= 0;
 #endif

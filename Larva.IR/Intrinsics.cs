@@ -264,7 +264,7 @@ namespace Larva.IR
             // or accepts a connection that is there (2): how many bytes or the connection's handle, -1 when it fails, -2 when
             // it would have to wait. net.watch(handle, what) asks to be told once when a connection or a listener can go on (what
             // 1: read or accept, 2: write): 0, or -1. net.poll(told, ms) waits up to ms (< 0: as long as it takes) and writes
-            // into `told`, 8 bytes each, `handle * 4 + what` of those that can (or failed): how many, 0 on a timeout or after
+            // into `told` (16 bytes or more), 8 bytes each, `handle * 4 + what` of those that can (or failed): how many, 0 on a timeout or after
             // net.wake(), which ends the wait going on or the next one. One thread polls at a time.
             new(148, "net.try", [IrType.I64, IrType.I64, MutableBytes, IrType.I64, IrType.I64], IrType.I64, "larva_net_try"),
             new(149, "net.poll", [MutableBytes, IrType.I64], IrType.I64, "larva_net_poll"),

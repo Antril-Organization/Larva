@@ -328,7 +328,17 @@ namespace Larva.IR
             }
         }
 
-        public long WakePoll() => Waker().Send([1]) == 1 ? 0 : -1;
+        public long WakePoll()
+        {
+            try
+            {
+                return Waker().Send([1]) == 1 ? 0 : -1;
+            }
+            catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException)
+            {
+                return -1;
+            }
+        }
 
         /// <summary>What <see cref="Watch"/> was asked for and <see cref="PollSockets"/> did not tell yet (<c>handle * 4 + what</c>).</summary>
         private readonly HashSet<long> watched = [];
@@ -348,7 +358,15 @@ namespace Larva.IR
         /// <summary>Waits until something watched can go on and writes which into <paramref name="told"/>: how many, 0 on a timeout or a wake.</summary>
         public long PollSockets(Span<byte> told, long timeout)
         {
-            var wake = Waker();
+            System.Net.Sockets.Socket wake;
+            try
+            {
+                wake = Waker();
+            }
+            catch (System.Net.Sockets.SocketException)
+            {
+                return -1;
+            }
             List<System.Net.Sockets.Socket> reads = [wake], writes = [], errors = [];
             List<(long Token, System.Net.Sockets.Socket Socket)> sockets = [];
             lock (sync)
@@ -369,7 +387,7 @@ namespace Larva.IR
             }
             try
             {
-                System.Net.Sockets.Socket.Select(reads, writes, errors, timeout < 0 ? -1 : (int)Math.Min(timeout * 1000, int.MaxValue));
+                System.Net.Sockets.Socket.Select(reads, writes, errors, timeout < 0 ? -1 : (int)(Math.Min(timeout, int.MaxValue / 1000) * 1000));
             }
             catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException)
             {

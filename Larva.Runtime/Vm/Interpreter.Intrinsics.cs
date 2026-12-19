@@ -448,7 +448,7 @@ namespace Larva.Runtime.Vm
                     long what = PopLong(stack), handle = PopLong(stack);
                     var (header, _) = Heap.ArrayLayout(IrType.U8);
                     long length = (long)Heap.AsInteger(Heap.Read(IrType.U64, array));
-                    stack.Add(Value.FromInt(offset < 0 || count < 0 || offset + count > length ? -1
+                    stack.Add(Value.FromInt(offset < 0 || count < 0 || offset > length || count > length - offset ? -1
                         : Streams.Try(handle, what, Heap.WritableBytes(array.Plus(header + (int)offset), (int)count)), IrType.I64));
                     return true;
                 }
