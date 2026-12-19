@@ -47,6 +47,9 @@ namespace Larva.Llvm
         /// can: with false, handles live in registers and are not reloaded after every call.
         /// </summary>
         public bool PreciseStackRoots { get; init; } = true;
+
+        /// <summary>Whether the object says which source line each instruction comes from, and where the named locals are (without optimization).</summary>
+        public bool Debug { get; init; }
     }
 
     /// <summary>
@@ -173,6 +176,8 @@ namespace Larva.Llvm
                     return (ParallelCodegen.Emit(concrete, partitions, (context, defines, copies) => Codegen(context, defines, copies), triple, options.OptimizationLevel, directory, name, options.Cpu), null);
                 }
                 var codegen = Codegen();
+                if (options.Debug)
+                    codegen.Debug = new DebugInfo(codegen.Module, concrete, codeView: UsesSeh(options.Triple));
                 using (PhaseTimer.Start($"llvm: build IR ({concrete.Functions.Length} functions)"))
                     codegen.Generate();
                 using var program = new LlvmProgram(codegen.Module, triple, options.OptimizationLevel, options.Polly, options.Cpu);
@@ -200,6 +205,8 @@ namespace Larva.Llvm
                 var codegen = new LlvmCodegen(concrete, options.Compilation.Gc, options.Compilation.BorrowCheck == BorrowCheckMode.Enforce, name,
                     options.BoundsCheckElimination, options.SymbolPrefix, flagExceptions: !UsesSeh(options.Triple), inlinePolls: !IsWasm(options.Triple), stackRoots: options.PreciseStackRoots,
                     threadLocalExceptions: !IsWasm(options.Triple));
+                if (options.Debug)
+                    codegen.Debug = new DebugInfo(codegen.Module, concrete, codeView: UsesSeh(options.Triple));
                 using (PhaseTimer.Start($"llvm: build IR ({concrete.Functions.Length} functions)"))
                     codegen.Generate();
                 var program = new LlvmProgram(codegen.Module, options.Triple ?? LLVMTargetRef.DefaultTriple, options.OptimizationLevel, options.Polly, options.Cpu)

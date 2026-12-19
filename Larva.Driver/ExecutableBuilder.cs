@@ -19,6 +19,8 @@ namespace Larva.Driver
         public PollyOptions? Polly { get; init; }
         /// <summary>LLVM only: the processor (<see cref="LlvmOptions.Cpu"/>): generic, native, or an LLVM name.</summary>
         public string? Cpu { get; init; }
+        /// <summary>What a debugger needs (source lines, locals): NAME.pdb next to the program on Windows, in the program on Linux, NAME.dSYM on macOS.</summary>
+        public bool Debug { get; init; }
     }
 
     /// <summary>
@@ -71,6 +73,7 @@ namespace Larva.Driver
                         Compilation = options.Compilation,
                         BoundsCheckElimination = options.BoundsCheckElimination,
                         SymbolPrefix = SymbolPrefix,
+                        Debug = options.Debug,
                     });
                     if (!direct.Success)
                         return (false, direct.ToString());
@@ -87,6 +90,7 @@ namespace Larva.Driver
                             OptimizationLevel = options.OptimizationLevel,
                             BoundsCheckElimination = options.BoundsCheckElimination,
                             Cpu = options.Cpu,
+                            Debug = options.Debug,
                             SymbolPrefix = SymbolPrefix,
                             PreciseStackRoots = false,
                         });
@@ -107,6 +111,7 @@ namespace Larva.Driver
                         BoundsCheckElimination = options.BoundsCheckElimination,
                         Polly = options.Polly,
                         Cpu = options.Cpu,
+                        Debug = options.Debug,
                         SymbolPrefix = SymbolPrefix,
                         // The C runtime finds handles on the stack and in the registers itself.
                         PreciseStackRoots = false,
@@ -118,7 +123,7 @@ namespace Larva.Driver
 
                 using var linking = PhaseTimer.Start("link (runtime and linker)");
                 var exports = program.Merged!.Functions.Select(NativeSymbols.ExportName).OfType<string>().ToList();
-                var (success, log) = library ? toolchain.LinkDll(objects, output, exports) : toolchain.Link(objects, output);
+                var (success, log) = library ? toolchain.LinkDll(objects, output, exports) : toolchain.Link(objects, output, options.Debug);
                 if (!success)
                     return (false, $"linking failed\n{log}");
                 string backend = options.Backend == Backend.X64 ? "x64 back end" : $"llvm back end, O{options.OptimizationLevel}";

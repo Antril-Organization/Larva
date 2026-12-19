@@ -183,7 +183,7 @@ namespace Larva.IR.Lowering
                 int index = locals.Count;
                 locals.Add(new LocalDecl(IrType.U64, "$instance", Mutable: true));
                 var shape = new IrModule([.. structs], []);
-                var blocks = function.Blocks.Select(block => block with
+                var blocks = function.Marked().Select(block => block with
                 {
                     Statements = [.. block.Statements.SelectMany(statement =>
                     {
@@ -200,10 +200,10 @@ namespace Larva.IR.Lowering
                             expanded.Add(new AssignStatement(new Place(index), Rvalue.Use(Operand.Int(i, IrType.U64))));
                             expanded.Add(new AssignStatement(assign.Target.Deref().Index(index), new FunctionRefRvalue(found[i], [])));
                         }
-                        return expanded;
+                        return expanded.Select(made => made with { Source = assign.Source });
                     })],
                 }).ToArray();
-                return function with { Locals = [.. locals], Blocks = blocks };
+                return function with { Locals = [.. locals], Blocks = blocks, Positions = function.Positions is null ? null : IrFunction.PositionsOf(blocks) };
             }
 
             /// <summary>Index of the instance that serves <c>function::&lt;arguments&gt;</c>, creating it on first use.</summary>
@@ -231,7 +231,7 @@ namespace Larva.IR.Lowering
             {
                 IrType Map(IrType type) => MapType(arguments is null ? type : type.Substitute(arguments));
 
-                var blocks = function.Blocks.Select(block => block.Terminator is CallTerminator { Required: not null } required
+                var blocks = function.Marked().Select(block => block.Terminator is CallTerminator { Required: not null } required
                     ? Resolve(function, block, required, arguments!, Map)
                     : new BasicBlock(
                     [.. block.Statements.Select(s => MapStatement(s, Map))],
@@ -275,6 +275,7 @@ namespace Larva.IR.Lowering
                     Mangled = function.Mangled,
                     CallerRegion = function.CallerRegion,
                     Symbol = function.IsDeclaration ? function.Symbol : null,
+                    Positions = function.Positions is null ? null : IrFunction.PositionsOf(blocks),
                 };
             }
 
@@ -292,30 +293,31 @@ namespace Larva.IR.Lowering
                 switch (resolution)
                 {
                     case BuiltinBinary binary:
-                        statements.Add(new AssignStatement(call.Destination, Rvalue.Binary(binary.Op, call.Arguments[0], call.Arguments[1])));
-                        return new BasicBlock([.. statements], new GotoTerminator(call.Target));
+                        statements.Add(new AssignStatement(call.Destination, Rvalue.Binary(binary.Op, call.Arguments[0], call.Arguments[1])) { Source = call.Source });
+                        return new BasicBlock([.. statements], new GotoTerminator(call.Target) { Source = call.Source });
                     case BuiltinUnary unary:
-                        statements.Add(new AssignStatement(call.Destination, Rvalue.Unary(unary.Op, call.Arguments[0])));
-                        return new BasicBlock([.. statements], new GotoTerminator(call.Target));
+                        statements.Add(new AssignStatement(call.Destination, Rvalue.Unary(unary.Op, call.Arguments[0])) { Source = call.Source });
+                        return new BasicBlock([.. statements], new GotoTerminator(call.Target) { Source = call.Source });
                     case BuiltinCast cast:
-                        statements.Add(new AssignStatement(call.Destination, Rvalue.Cast(call.Arguments[0], map(cast.Target))));
-                        return new BasicBlock([.. statements], new GotoTerminator(call.Target));
+                        statements.Add(new AssignStatement(call.Destination, Rvalue.Cast(call.Arguments[0], map(cast.Target))) { Source = call.Source });
+                        return new BasicBlock([.. statements], new GotoTerminator(call.Target) { Source = call.Source });
                     case FunctionResolution { TypeArguments.Length: 0 } constantGetter when ConstantOf(module, constantGetter.Function) is { } constant:
                         // `T.Zero` on a number whose Zero is `get => 0`: the constant itself, no call (every back end).
-                        statements.Add(new AssignStatement(call.Destination, new UseRvalue(constant)));
-                        return new BasicBlock([.. statements], new GotoTerminator(call.Target));
+                        statements.Add(new AssignStatement(call.Destination, new UseRvalue(constant)) { Source = call.Source });
+                        return new BasicBlock([.. statements], new GotoTerminator(call.Target) { Source = call.Source });
                     case FunctionResolution { TypeArguments.Length: 0 } converter when call.Arguments.Length == 1 && ConversionOf(module, converter.Function) is { } conversion:
                         // `T.ToF64(x)` on a number whose ToF64 is `=> (f64)value` (or `=> value`): the cast itself, no call.
                         statements.Add(new AssignStatement(call.Destination, conversion.Type is { } target
                             ? Rvalue.Cast(call.Arguments[0], map(target))
-                            : new UseRvalue(call.Arguments[0])));
-                        return new BasicBlock([.. statements], new GotoTerminator(call.Target));
+                            : new UseRvalue(call.Arguments[0])) { Source = call.Source });
+                        return new BasicBlock([.. statements], new GotoTerminator(call.Target) { Source = call.Source });
                     default:
                         var implementation = (FunctionResolution)resolution;
                         var direct = new CallTerminator(implementation.Function, call.Arguments, call.Destination, call.Target)
                         {
                             TypeArguments = implementation.TypeArguments,
                             Handlers = call.Handlers,
+                            Source = call.Source,
                         };
                         return new BasicBlock([.. statements], MapCall(direct, map) with { Handlers = MapHandlers(call.Handlers, map) });
                 }

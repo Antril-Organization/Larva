@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const { larvaBuild, buildSteps, bindOptions, bindStep, bindProfileStep } = require('../commands');
+const { debugStep, debugConfiguration, larvaBuild, buildSteps, bindOptions, bindStep, bindProfileStep } = require('../commands');
 
 const exe = { command: 'C:\\Programs\\Larva\\larva.exe', args: [] };
 const dll = { command: 'dotnet', args: ['C:\\repo\\Larva.Cli\\bin\\Debug\\net10.0\\larva.dll'] };
@@ -50,6 +50,17 @@ test('run of a lone file builds into the temporary folder, then runs the executa
 
 test('run of a project is larva run with the .queen file', () => {
   assert.deepEqual(buildSteps('run', exe, project, windows), [{ command: exe.command, args: ['run', project.files[0]] }]);
+});
+
+test('the debugger is larva dap, and debugs what is open unless the configuration says what', () => {
+  assert.deepEqual(debugStep(exe), { command: exe.command, args: ['dap'] });
+  assert.deepEqual(debugStep(dll).args, [dll.args[0], 'dap']);
+  assert.deepEqual(debugConfiguration(undefined, project), { type: 'larva', request: 'launch', name: 'Debug App', program: project.files[0] });
+  assert.deepEqual(debugConfiguration(undefined, lone).program, file);
+  const given = { type: 'larva', request: 'launch', name: 'Mine', args: ['a'] };
+  assert.deepEqual(debugConfiguration(given, project), { ...given, program: project.files[0] });
+  assert.deepEqual(debugConfiguration({ ...given, program: 'x.queen' }, undefined), { ...given, program: 'x.queen' });
+  assert.equal(debugConfiguration(given, undefined), undefined);
 });
 
 test('exe and wasm name the output next to the source; a project builds where its .queen says', () => {

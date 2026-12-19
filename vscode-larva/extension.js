@@ -12,7 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const { execFile } = require('child_process');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
-const { buildSteps, bindOptions, bindStep, bindProfileStep } = require('./commands');
+const { debugStep, debugConfiguration, buildSteps, bindOptions, bindStep, bindProfileStep } = require('./commands');
 const profiles = require('./profiles');
 
 /** The oldest larva this extension works with (`larva --version`). */
@@ -447,6 +447,46 @@ async function build(context, kind) {
   runSteps(where, buildSteps(kind, larva, where, { platform: process.platform, tmpdir: os.tmpdir() }));
 }
 
+/** The debugger (`larva dap`): what it debugs when a configuration does not say, and the program that runs it. */
+function registerDebugger(context) {
+  const provider = {
+    resolveDebugConfiguration(folder, given) {
+      // An empty one is F5 without a launch.json. Nothing to debug: `target` said so.
+      return debugConfiguration(given.type ? given : undefined, given.program ? undefined : target());
+    },
+    provideDebugConfigurations() {
+      return [{ type: 'larva', request: 'launch', name: 'Debug the project or file open' }];
+    },
+  };
+  return [
+    vscode.debug.registerDebugConfigurationProvider('larva', provider),
+    vscode.debug.registerDebugConfigurationProvider('larva', { provideDebugConfigurations: provider.provideDebugConfigurations }, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
+    vscode.debug.registerDebugAdapterDescriptorFactory('larva', {
+      createDebugAdapterDescriptor() {
+        const larva = requireLarva(context);
+        if (!larva) {
+          return undefined;
+        }
+        const step = debugStep(larva);
+        return new vscode.DebugAdapterExecutable(step.command, step.args);
+      },
+    }),
+  ];
+}
+
+async function debug(from) {
+  // F5 runs what the folder's launch.json says, when it says something; otherwise, what is open.
+  const open = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri);
+  if (from === 'key' && (vscode.workspace.getConfiguration('launch', open).get('configurations') || []).length > 0) {
+    await vscode.commands.executeCommand('workbench.action.debug.start');
+    return;
+  }
+  const where = target();
+  if (where) {
+    await vscode.debug.startDebugging(where.folder, debugConfiguration(undefined, where));
+  }
+}
+
 async function bindProfile(context) {
   // The binding profile open in the editor (a class deriving from System.Bindings.BindingProfile): `larva bind
   // --profile` runs it and writes the library (.dll) and the source its settings name.
@@ -500,6 +540,8 @@ function activate(context) {
     // A language extension installed or removed: the server serves the languages there are now.
     vscode.extensions.onDidChange(() => restartClient(context)),
     vscode.commands.registerCommand('larva.run', () => build(context, 'run')),
+    vscode.commands.registerCommand('larva.debug', (from) => debug(from)),
+    ...registerDebugger(context),
     vscode.commands.registerCommand('larva.check', () => build(context, 'check')),
     vscode.commands.registerCommand('larva.buildExe', () => build(context, 'exe')),
     vscode.commands.registerCommand('larva.buildWasm', () => build(context, 'wasm')),

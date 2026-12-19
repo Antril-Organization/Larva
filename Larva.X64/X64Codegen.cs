@@ -9,7 +9,19 @@ namespace Larva.X64
     public sealed class X64BackendException(string message) : Exception(message);
 
     /// <summary>A compiled function inside the module's code: where it is, its frame, and its GC stack roots.</summary>
-    public sealed record X64Function(string Name, int Offset, int Size, int FrameSize, StackRoot[] Roots, byte[] UnwindInfo, UnwindFixup[] UnwindFixups);
+    public sealed record X64Function(string Name, int Offset, int Size, int FrameSize, StackRoot[] Roots, byte[] UnwindInfo, UnwindFixup[] UnwindFixups)
+    {
+        /// <summary>The function as a person calls it.</summary>
+        public string DisplayName { get; init; } = Name;
+
+        /// <summary>The source lines of the code, in its order; empty when nobody asked (<see cref="X64Options.Debug"/>) or none is known.</summary>
+        public IReadOnlyList<X64Line> Lines { get; init; } = [];
+        public IReadOnlyList<X64Variable> Variables { get; init; } = [];
+
+        /// <summary>Where the body starts (its frame is made and its parameters are in their places) and where it ends.</summary>
+        public int BodyStart { get; init; }
+        public int BodyEnd { get; init; }
+    }
 
     /// <summary>
     /// A 32-bit RVA inside a function's unwind info, filled in when the image is laid out: of <see cref="Symbol"/> (the
@@ -156,6 +168,9 @@ namespace Larva.X64
         private readonly string? symbolPrefix;
 
         /// <summary>The object-file symbol of a Larva function.</summary>
+        /// <summary>See <see cref="X64Options.Debug"/>.</summary>
+        public bool Debug { get; init; }
+
         internal string Symbol(IrFunction function) => Larva.IR.Linking.NativeSymbols.Of(function, symbolPrefix);
 
         public X64Codegen(IrModule module, GcConfig gc, bool eliminateBoundsChecks, string? symbolPrefix = null)
@@ -357,18 +372,11 @@ namespace Larva.X64
         /// UNWIND_INFO for the fixed prologue, with RBP as frame register; with scopes, followed by the exception handler
         /// (<c>__C_specific_handler</c>) and its scope table, whose RVAs are left as fixups.
         /// </summary>
-        internal static (byte[] Info, UnwindFixup[] Fixups) UnwindInfo(int frameSize, IReadOnlyList<Scope> scopes)
+        internal static (byte[] Info, UnwindFixup[] Fixups) UnwindInfo(IReadOnlyList<Scope> scopes)
         {
+            // The frame's size is left out: once rbp is the frame's, what was taken from rsp after it says nothing (the unwinder
+            // goes by rbp), and lldb adds it to rbp.
             var codes = new List<byte>();
-            if (frameSize / 8 <= ushort.MaxValue)
-            {
-                codes.AddRange([PrologueSize, 0x01, (byte)(frameSize / 8), (byte)(frameSize / 8 >> 8)]); // UWOP_ALLOC_LARGE, size/8
-            }
-            else
-            {
-                codes.AddRange([PrologueSize, 0x11]); // UWOP_ALLOC_LARGE with a 32-bit size
-                codes.AddRange(BitConverter.GetBytes(frameSize));
-            }
             codes.AddRange([4, 0x03]);         // UWOP_SET_FPREG (rbp = rsp + 0)
             codes.AddRange([1, 0x50]);         // UWOP_PUSH_NONVOL rbp
             int slots = codes.Count / 2;
@@ -540,6 +548,8 @@ namespace Larva.X64
                 a.Store(Frame(pin), Reg.Rax, 8);
             }
             StoreParameters();
+            if (cg.Debug)
+                ClearNamed();
             if (handles)
             {
                 a.MovImm(Reg.Rax, 0);
@@ -551,6 +561,7 @@ namespace Larva.X64
                 a.Store(Frame(regionDepth), Reg.Rax, 8);
             }
 
+            int bodyStart = a.Position - start;
             var loopHeaders = LoopHeaders();
             // Safepoints: every loop header, and the entry of a function that can be re-entered without a loop.
             bool entryPoll = EntryPoll;
@@ -558,6 +569,7 @@ namespace Larva.X64
             {
                 a.Bind(blocks[b]);
                 compared = null; // other blocks may jump here: no flags carry over
+                Line(function.PositionOf(b, 0));
                 if (Has(GcCapabilities.Tracing) && (loopHeaders.Contains(b) || b == 0 && entryPoll))
                     Poll();
                 var block = function.Blocks[b];
@@ -565,13 +577,18 @@ namespace Larva.X64
                 {
                     current = new Location(b, s);
                     tempCursor = 0;
+                    if (s > 0)
+                        Line(function.PositionOf(b, s));
                     Statement(block.Statements[s]);
                 }
+                Line(function.PositionOf(b, block.Statements.Length));
                 current = new Location(b, block.Statements.Length);
                 tempCursor = 0;
                 Terminator(block.Terminator);
             }
 
+            int bodyEnd = a.Position - start;
+            Line(null);
             EmitEpilogue();
             EmitPanics();
             EmitLandings();
@@ -593,8 +610,56 @@ namespace Larva.X64
                         roots.Add(new StackRoot(6, slots[l], Math.Max(8, Layouts.Of(type, module)!.Size)));
                 }
             }
-            var (info, fixups) = X64Codegen.UnwindInfo(frameSize, scopes);
-            return new X64Function(cg.Symbol(function), start, size, frameSize, [.. roots], info, fixups);
+            var (info, fixups) = X64Codegen.UnwindInfo(scopes);
+            return new X64Function(cg.Symbol(function), start, size, frameSize, [.. roots], info, fixups)
+            {
+                DisplayName = function.Name,
+                Lines = lines.Any(l => l.File.Length > 0) ? lines : [],
+                Variables = cg.Debug ? [.. Variables()] : [],
+                BodyStart = bodyStart,
+                BodyEnd = bodyEnd,
+            };
+        }
+
+        /// <summary>The source lines of the code so far (see <see cref="X64Options.Debug"/>): the frame's making is nobody's.</summary>
+        private readonly List<X64Line> lines = [];
+
+        /// <summary>The code from here on comes from <paramref name="position"/> (null: from no source).</summary>
+        private void Line(SourcePosition? position)
+        {
+            if (!cg.Debug)
+                return;
+            if (lines.Count == 0)
+                lines.Add(new X64Line(0, "", 0));
+            var line = position is { } at ? new X64Line(a.Position, at.File, at.Line) : new X64Line(a.Position, "", 0);
+            if (lines[^1].Offset == line.Offset)
+                lines.RemoveAt(lines.Count - 1); // nothing was written for it
+            if (lines.Count == 0 || lines[^1].File != line.File || lines[^1].Line != line.Line)
+                lines.Add(line);
+        }
+
+        /// <summary>A debugger shows a local before it has a value as zero or null, not as what was on the stack.</summary>
+        private void ClearNamed()
+        {
+            a.MovImm(Reg.Rax, 0);
+            for (int l = function.ArgumentCount + 1; l < function.Locals.Length; l++)
+            {
+                if (!function.Locals[l].IsNamed || Layouts.Of(function.Locals[l].Type, module) is not { Size: <= 256 } layout)
+                    continue;
+                for (int at = 0; at < layout.Size; at += 8)
+                    a.Store(Frame(slots[l] + at), Reg.Rax, 8); // a slot takes whole groups of 8 bytes
+            }
+        }
+
+        /// <summary>The locals with a name in the source, and their places.</summary>
+        private IEnumerable<X64Variable> Variables()
+        {
+            for (int l = 1; l < function.Locals.Length; l++)
+            {
+                var local = function.Locals[l];
+                if (local.IsNamed)
+                    yield return new X64Variable(local.Name!, slots[l], local.Type);
+            }
         }
 
         /// <summary>

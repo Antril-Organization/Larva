@@ -584,6 +584,7 @@ namespace Larva.Hir.Lowering
                     Loop(s.Label, after, check, s.Body);
                     Goto(check);
                     At(check);
+                    b.Position = lowerer.Position(s.At);
                     Condition(s.Condition, body, after);
                     At(after);
                     break;
@@ -603,6 +604,7 @@ namespace Larva.Hir.Lowering
                     Loop(s.Label, after, step, s.Body);
                     Goto(step);
                     At(step);
+                    b.Position = lowerer.Position(s.At);
                     foreach (var e in s.Steps)
                         Discard(e);
                     Goto(head);
@@ -769,6 +771,7 @@ namespace Larva.Hir.Lowering
             Loop(s.Label, after, step, s.Body, entered: true);
             Goto(step);
             At(step);
+            b.Position = lowerer.Position(s.At); // the loop's line, not the last one of its body
             if (captured)
                 b.Assign(variable, Operand.Copy(LocalPlace(s.Local)));
             if (range.Inclusive)
@@ -946,6 +949,7 @@ namespace Larva.Hir.Lowering
                 Statement(section.Body);
                 Goto(after);
                 At(next);
+                b.Position = lowerer.Position(s.At);
             }
             Goto(after);
             loops.RemoveAt(loops.Count - 1);
@@ -1026,6 +1030,8 @@ namespace Larva.Hir.Lowering
             else if (handler >= 0)
             {
                 At(handler);
+                // Finding the clause is of no line (not of the last one of the body), nor is throwing again when there is none.
+                b.Position = null;
                 int caught = Temp(root);
                 b.Assign(caught, Rvalue.Caught);
                 handled.Add(caught);
@@ -1037,6 +1043,8 @@ namespace Larva.Hir.Lowering
                     else
                         Goto(body);
                     At(body);
+                    if (clause.Body.Statements is [var first, ..])
+                        b.Position = lowerer.Position(first.At);
                     if (clause.Local >= 0)
                         b.Assign(LocalPlace(clause.Local), Convert(Operand.Copy(caught), root, b.TypeOf(LocalPlace(clause.Local), Module)));
                     if (clause.Filter is { } filter)
@@ -1048,6 +1056,7 @@ namespace Larva.Hir.Lowering
                     Block(clause.Body);
                     Goto(normalExit);
                     At(next);
+                    b.Position = null;
                 }
                 handled.RemoveAt(handled.Count - 1);
                 b.Throw(Operand.Copy(caught), Handlers());
@@ -1068,8 +1077,10 @@ namespace Larva.Hir.Lowering
                 else
                 {
                     int passing = Temp(root);
+                    b.Position = null;
                     b.Assign(passing, Rvalue.Caught);
                     Block(finallyBlock);
+                    b.Position = null;
                     if (open)
                         b.Throw(Operand.Copy(passing), Handlers());
                 }

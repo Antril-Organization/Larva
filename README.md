@@ -99,6 +99,7 @@ flowchart LR
 | `larva languages` | Lists the installed language packs and checks their signatures. |
 | `larva config` | Shows or changes this machine's default build settings. |
 | `larva lsp` | Starts the language server (stdio) for editors. |
+| `larva dap` | Starts the debugger (stdio) for editors: its own on Windows, over `lldb-dap` or `gdb` elsewhere. |
 
 `larva --help` lists every option, including the low-level `link`, `native`, `dis` and module `run` commands.
 
@@ -185,7 +186,7 @@ Optional tools:
 
 ## Editor support
 
-The **Larva** extension for Visual Studio Code is in [`vscode-larva`](vscode-larva). It runs `larva lsp` for every installed language and understands `.queen` files. It also adds commands to create, run, check and build projects, bind native libraries and show decompiled types. If `larva` is not on your `PATH`, set `larva.path` in VS Code's settings.
+The **Larva** extension for Visual Studio Code is in [`vscode-larva`](vscode-larva). It runs `larva lsp` for every installed language and understands `.queen` files. It also adds commands to create, run, debug, check and build projects, bind native libraries and show decompiled types. If `larva` is not on your `PATH`, set `larva.path` in VS Code's settings.
 
 ## Building from source
 

@@ -151,6 +151,9 @@ internal sealed class BuildCache
         var files = new DirectoryInfo(Path.GetDirectoryName(path)!).EnumerateFiles().Where(f =>
             f.FullName == path || f.Name == runtime
             || Path.GetFileNameWithoutExtension(f.Name) == stem && f.LastWriteTimeUtc >= since && f.Extension != RunCommand.StampExtension).Select(f => f.FullName).ToList();
+        // macOS keeps the debug information in a folder.
+        if (Directory.Exists(path + ".dSYM"))
+            files.AddRange(Directory.EnumerateFiles(path + ".dSYM", "*", SearchOption.AllDirectories));
         return files;
     }
 

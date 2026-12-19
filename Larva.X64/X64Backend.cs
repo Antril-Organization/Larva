@@ -21,6 +21,9 @@ namespace Larva.X64
         /// linked into executables cannot clash with C runtime symbols such as <c>main</c>.
         /// </summary>
         public string? SymbolPrefix { get; init; }
+
+        /// <summary>Whether the object says which source line each piece of code comes from, and where the named locals are.</summary>
+        public bool Debug { get; init; }
     }
 
     public sealed record X64Result(X64Program? Program, IReadOnlyList<TypeError> TypeErrors, IReadOnlyList<BorrowError> Diagnostics, string? Error)
@@ -74,11 +77,12 @@ namespace Larva.X64
             concrete = Compilable.Stub(concrete, Supports);
             try
             {
-                var codegen = new X64Codegen(concrete, options.Compilation.Gc, options.BoundsCheckElimination, options.SymbolPrefix);
+                var codegen = new X64Codegen(concrete, options.Compilation.Gc, options.BoundsCheckElimination, options.SymbolPrefix) { Debug = options.Debug };
                 codegen.Generate();
                 return new X64Result(new X64Program(codegen.Asm.ToArray(), codegen.Functions, codegen.Asm.Relocations)
                 {
                     Data = codegen.Data,
+                    Module = options.Debug ? concrete : null,
                     BoundsChecks = codegen.BoundsChecks,
                     BoundsChecksEliminated = codegen.BoundsChecksEliminated,
                 }, [], [], null) { Skipped = codegen.Skipped };
@@ -100,6 +104,9 @@ namespace Larva.X64
         public IReadOnlyList<X64Function> Functions { get; } = functions;
         public IReadOnlyList<Relocation> Relocations { get; } = relocations;
         public int BoundsChecks { get; init; }
+
+        /// <summary>With <see cref="X64Options.Debug"/>: the module, whose types the debug information describes.</summary>
+        internal IrModule? Module { get; init; }
         public int BoundsChecksEliminated { get; init; }
 
         /// <summary>Read-only static arrays (<c>.rdata</c>), referenced rip-relative by name.</summary>

@@ -18,7 +18,7 @@ namespace Larva.X64
     {
         private const ushort Amd64 = 0x8664;
         private const ushort RelAddr64 = 1, RelAddr32NB = 3, RelRel32 = 4;
-        private const uint Text = 0x60500020, ReadOnlyData4 = 0x40300040, ReadOnlyData8 = 0x40400040, ReadOnlyData16 = 0x40500040, WritableData16 = 0xC0500040;
+        private const uint Text = 0x60500020, ReadOnlyData4 = 0x40300040, ReadOnlyData8 = 0x40400040, ReadOnlyData16 = 0x40500040, WritableData16 = 0xC0500040, DebugData = 0x42100040;
         private const byte External = 2, Static = 3;
 
         private sealed class Section(string name, uint characteristics, byte[] data)
@@ -95,6 +95,18 @@ namespace Larva.X64
                 sections.Add(new(writable ? ".data" : ".rdata", writable ? WritableData16 : ReadOnlyData16, [.. bytes]));
             }
 
+            // What a debugger reads (with X64Options.Debug), dropped from the executable: the linker moves it to the PDB.
+            int debug = -1;
+            List<(uint Offset, int Function, ushort Type)> debugFixups = [];
+            if (program.Functions.Any(f => f.Lines.Count > 0))
+            {
+                debug = sections.Count;
+                var types = new CodeView.TypeNumbers(program.Module!, program.Functions);
+                (byte[] written, debugFixups) = CodeView.Write(program.Functions, types);
+                sections.Add(new(CodeView.Section, DebugData, written));
+                sections.Add(new(CodeView.TypesSection, DebugData, types.Section));
+            }
+
             // Symbols: one per section (with its auxiliary record), the functions, then the undefined runtime functions.
             var symbols = new List<byte[]>();
             var strings = new List<byte>();
@@ -138,6 +150,8 @@ namespace Larva.X64
                 sections[1].Relocations.Add(((uint)offset, fixup.Symbol is null ? sections[0].Symbol : symbolIndex[fixup.Symbol], RelAddr32NB));
             for (int r = 0; r < rooted.Count; r++)
                 sections[stackMaps].Relocations.Add(((uint)addressFields[r], symbolIndex[rooted[r].Name], RelAddr64));
+            foreach (var (offset, function, type) in debugFixups)
+                sections[debug].Relocations.Add((offset, symbolIndex[program.Functions[function].Name], type));
             foreach (var section in sections)
                 BitConverter.TryWriteBytes(symbols[section.Symbol + 1].AsSpan(4), (ushort)Math.Min(section.Relocations.Count, ushort.MaxValue));
 
