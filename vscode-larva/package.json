@@ -324,6 +324,12 @@
         "command": "larva.run",
         "key": "ctrl+f5",
         "when": "editorLangId in larva.languages || resourceExtname == .queen"
+      },
+      {
+        "command": "larva.debug",
+        "key": "f5",
+        "args": "key",
+        "when": "!inDebugMode && (editorLangId in larva.languages || resourceExtname == .queen)"
       }
     ],
     "debuggers": [

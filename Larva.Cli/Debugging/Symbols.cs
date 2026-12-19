@@ -115,7 +115,7 @@ internal sealed unsafe class Symbols : IDisposable
 
     private readonly Dictionary<ulong, (string Name, ulong Start, uint Size)> functions = [];
 
-    /// <summary>The function the code at <paramref name="address"/> is of (one of no size: only a name is known).</summary>
+    /// <summary>The function the code at <paramref name="address"/> is of (its size is 0 when only a name near it is known: the runtime's, the system's).</summary>
     public (string Name, ulong Start, uint Size)? FunctionAt(ulong address)
     {
         if (functions.TryGetValue(address, out var known))
@@ -127,7 +127,8 @@ internal sealed unsafe class Symbols : IDisposable
         ulong displacement;
         if (!SymFromAddrW(process, address, &displacement, info))
             return null;
-        var found = (new string((char*)(info + 84)), *(ulong*)(info + 56), *(uint*)(info + 28));
+        const uint Function = 5; // SymTagFunction; others are names a library gives to its addresses
+        var found = (new string((char*)(info + 84)), *(ulong*)(info + 56), *(uint*)(info + 72) == Function ? *(uint*)(info + 28) : 0);
         if (functions.Count > 100000)
             functions.Clear();
         return functions[address] = found;
@@ -154,11 +155,14 @@ internal sealed unsafe class Symbols : IDisposable
         {
             if (address < end || line.Line == 0 || !mine(line.File) || FunctionAt(address) is not { Size: > 0 } function)
                 continue;
-            entries.Add(address);
+            entries.Add(Entered(address));
             end = function.Start + function.Size;
         }
         return entries;
     }
+
+    /// <summary>Where the first line of the function at <paramref name="address"/> begins, its parameters already in place.</summary>
+    public ulong Entry(ulong address) => Entered(LinesOf(address).Select(l => l.Address).DefaultIfEmpty(address).First());
 
     /// <summary>
     /// Where to stop for a line: in each function (each instance of a generic one) with code of it, where it begins. A line
@@ -170,8 +174,12 @@ internal sealed unsafe class Symbols : IDisposable
         if (mine.Count == 0)
             return (line, []);
         int chosen = mine.Min(l => l.Line.Line);
-        return (chosen, [.. mine.Where(l => l.Line.Line == chosen).GroupBy(l => FunctionAt(l.Address)?.Start ?? l.Address).Select(g => g.Min(l => l.Address))]);
+        return (chosen, [.. mine.Where(l => l.Line.Line == chosen).GroupBy(l => FunctionAt(l.Address)?.Start ?? l.Address).Select(g => Entered(g.Min(l => l.Address)))]);
     }
+
+    /// <summary>At the very start of a function its parameters are not in their places yet: the next line's beginning (the same one's, usually) is after that.</summary>
+    private ulong Entered(ulong address) =>
+        FunctionAt(address) is { Size: > 0 } function && function.Start == address ? LinesOf(address).Select(l => l.Address).Where(a => a > address).DefaultIfEmpty(address).First() : address;
 
     private readonly Dictionary<string, string> full = [];
 

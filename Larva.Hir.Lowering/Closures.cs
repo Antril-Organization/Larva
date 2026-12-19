@@ -729,7 +729,7 @@ namespace Larva.Hir.Lowering
             result = Lower(type.Result);
             b = new FunctionBuilder($"{plan.Name}$lambda{index}", result) { Linkage = Linkage.Internal };
             HirLowerer.DeclareGenerics(b, plan.Generics);
-            int environment = b.Argument(lowerer.RootHandle, "$object", mutable: false);
+            int environment = b.Argument(lowerer.RootHandle, LocalDecl.Argument, mutable: false);
             parameters = [];
             hirLocals = outer.hirLocals;
             locals = new int[hirLocals.Length];

@@ -47,8 +47,15 @@ internal sealed partial class Values(WindowsDebugger debugger)
         var found = new List<Place>();
         var captured = new List<Place>();
         var seen = new HashSet<ulong>();
-        foreach (var (name, address, type) in debugger.Locals(frame))
-            Add(new Place(name, address, type));
+        var locals = debugger.Locals(frame).Select(l => new Place(l.Name, l.Address, l.Type)).ToList();
+        foreach (var local in locals)
+        {
+            // Where a lambda begins, what it captures is still only in the argument it came in.
+            if (local.Name == LocalDecl.Environment && Target(local) is null && locals.Where(l => l.Name == LocalDecl.Argument).Select(l => (Place?)l).FirstOrDefault() is { } argument)
+                Add(local with { Address = argument.Address });
+            else if (local.Name != LocalDecl.Argument)
+                Add(local);
+        }
         // A parameter that is captured is copied there: that copy is the one used.
         found.RemoveAll(f => captured.Any(c => c.Name == f.Name));
         return [.. found, .. captured];
@@ -88,7 +95,7 @@ internal sealed partial class Values(WindowsDebugger debugger)
         if (locals is not null)
             return [.. locals.Select(Show)];
         if (Elements(holder) is not { } elements)
-            return [.. Members(holder).Where(m => !m.Name.StartsWith('$')).Select(Show)];
+            return [.. Fields(holder).Select(Show)];
         int end = count > 0 ? Math.Min(elements.Count, start + count) : Math.Min(elements.Count, start + 1000);
         return [.. Enumerable.Range(start, Math.Max(0, end - start)).Select(i => Show(elements.At(i)))];
     }
@@ -113,6 +120,13 @@ internal sealed partial class Values(WindowsDebugger debugger)
     }
 
     private IEnumerable<Place> Members(Place holder) => Info(holder.Type).Members.Select(m => new Place(m.Name, holder.Address + (ulong)m.Offset, m.Type));
+
+    /// <summary>The fields a person wrote: the value of a property is kept in one of its name (<c>$Name</c>); the others with <c>$</c> are the compiler's.</summary>
+    private IEnumerable<Place> Fields(Place holder) =>
+        Members(holder).Where(m => !Hidden().IsMatch(m.Name)).Select(m => m with { Name = m.Name.TrimStart('$') });
+
+    [GeneratedRegex(@"^\$(class|vt|interfaces|parent|this|type|state|task|awaited|paused|instance|caught|unit|fixed\d+|p\d+|.*\W.*)?$")]
+    private static partial Regex Hidden();
 
     private Place? Member(Place holder, string name) => Members(holder).Where(m => m.Name == name).Select(m => (Place?)m).FirstOrDefault();
 
@@ -182,7 +196,7 @@ internal sealed partial class Values(WindowsDebugger debugger)
             if (Elements(place) is { } elements)
                 return new Shown(place.Name, typeName.EndsWith("[]", StringComparison.Ordinal) ? $"{typeName[..^1]}{elements.Count}]" : $"{typeName} ({elements.Count})", typeName,
                     elements.Count > 0 ? Holding(place) : 0, elements.Count);
-            bool holds = type.Members.Any(m => !m.Name.StartsWith('$'));
+            bool holds = Fields(place).Any();
             return new Shown(place.Name, debugger.Read(place.Address, 1) is null ? "?" : typeName, typeName, holds ? Holding(place) : 0, 0);
         }
         return new Shown(place.Name, debugger.Read(place.Address, (int)type.Size) is { } bytes ? Simple(type, bytes) : "?", typeName, 0, 0);
@@ -273,7 +287,7 @@ internal sealed partial class Values(WindowsDebugger debugger)
         return Show(at!.Value);
     }
 
-    private Place? Named(Place holder, string name) => Member(holder, name);
+    private Place? Named(Place holder, string name) => Fields(holder).Where(m => m.Name == name).Select(m => (Place?)m).FirstOrDefault();
 
     /// <summary>What a place holds: the object, when it is a pointer to one.</summary>
     private Place Whole(Place place)

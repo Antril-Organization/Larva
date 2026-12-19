@@ -96,6 +96,20 @@ namespace Larva.Llvm
             LLVM.SetCurrentDebugLocation2(b, LLVM.DIBuilderCreateDebugLocation(context, (uint)(position?.Line ?? 0), (uint)(position?.Column ?? 0), scope, null));
         }
 
+        /// <summary>What is built from here on is of no line, until <see cref="Show"/> takes what this gives.</summary>
+        public nint Hide(LLVMBuilderRef b)
+        {
+            nint before = (nint)LLVM.GetCurrentDebugLocation2(b);
+            At(null, b);
+            return before;
+        }
+
+        public void Show(nint before, LLVMBuilderRef b)
+        {
+            if (subprogram is not null)
+                LLVM.SetCurrentDebugLocation2(b, (LLVMOpaqueMetadata*)before);
+        }
+
         /// <summary>Says where the named locals are.</summary>
         public void Locals(IrFunction function, LLVMValueRef[] slots, LLVMBasicBlockRef entry)
         {

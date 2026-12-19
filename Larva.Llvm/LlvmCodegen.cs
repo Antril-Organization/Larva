@@ -1706,9 +1706,15 @@ namespace Larva.Llvm
             {
                 if (clauses.Length == 0)
                     return needsCleanup ? Cleanup() : default;
-                if (cg.flagExceptions)
-                    return FlagDispatch(clauses);
+                // Where exceptions land is of no line: a breakpoint at the call's would stop there, after it threw.
+                nint line = cg.Debug?.Hide(b) ?? 0;
+                var first = cg.flagExceptions ? FlagDispatch(clauses) : Dispatch(clauses);
+                cg.Debug?.Show(line, b);
+                return first;
+            }
 
+            private LLVMBasicBlockRef Dispatch(CatchClause[] clauses)
+            {
                 // SEH (__C_specific_handler) allows one handler per catchswitch: one catchswitch per clause, each
                 // unwinding to the next clause's, the last to the cleanup pad (or the caller).
                 var here = b.InsertBlock;
@@ -1787,6 +1793,7 @@ namespace Larva.Llvm
                 if (propagate.Handle != IntPtr.Zero)
                     return propagate;
                 var here = b.InsertBlock;
+                nint line = cg.Debug?.Hide(b) ?? 0;
                 propagate = fn.AppendBasicBlock("propagate");
                 b.PositionAtEnd(propagate);
                 if (function.ReturnType.IsUnit)
@@ -1794,6 +1801,7 @@ namespace Larva.Llvm
                 else
                     b.BuildRet(LLVMValueRef.CreateConstNull(cg.ValueType(function.ReturnType)));
                 b.PositionAtEnd(here);
+                cg.Debug?.Show(line, b);
                 return propagate;
             }
 

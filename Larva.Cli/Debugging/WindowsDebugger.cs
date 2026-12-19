@@ -8,8 +8,9 @@ internal enum StopReason { Breakpoint, Step, Pause, Exception }
 
 internal enum StepKind { Over, Into, Out }
 
+/// <param name="Described">Whether the program says what its function is (the runtime's and the system's: only a name).</param>
 /// <param name="At">The address that says the line and the locals: for a caller, the one of its call.</param>
-internal readonly record struct StackFrame(string Function, SourceLine? Line, ulong Code, ulong At, ulong Base, ulong Stack);
+internal readonly record struct StackFrame(string Function, bool Described, SourceLine? Line, ulong Code, ulong At, ulong Base, ulong Stack);
 
 /// <summary>
 /// Runs a program under the system's debugging interface: breakpoints at source lines, steps by line, the stack and memory.
@@ -210,7 +211,7 @@ internal sealed unsafe class WindowsDebugger(DebuggedProcess program, Func<strin
             return Continue;
         }
         // Where it is thrown: a cleanup on its way that throws it again is of no line.
-        if (first && !(StopAtThrow && code == LarvaException && Walk(thread, 5).FirstOrDefault(f => f.Function is not ("RaiseException" or "larva_raise" or "larva_throw")).Line is not null))
+        if (first && !(StopAtThrow && code == LarvaException && Walk(thread, 5).FirstOrDefault(f => f.Described).Line is not null))
             return NotHandled;
         EndStep();
         Stop(StopReason.Exception, thread, code switch
@@ -396,6 +397,20 @@ internal sealed unsafe class WindowsDebugger(DebuggedProcess program, Func<strin
     private void Leave(int thread, StepKind kind)
     {
         var stack = Walk(thread);
+        if (stack is [{ Function: "RaiseException" }, ..])
+        {
+            // Nothing returns from a throw: on to the function of the user's that catches it.
+            int from = stack.FindIndex(f => MyLine(f.At) is not null);
+            if (from < 0 || from + 1 >= stack.Count)
+                return;
+            step = new Step(thread, kind, null, stack[from + 1].Stack, 0, 0);
+            foreach (var frame in stack.Skip(from).Where(f => MyLine(f.At) is not null))
+            {
+                foreach (var (address, _) in symbols.LinesOf(frame.At).ToList())
+                    Until(address);
+            }
+            return;
+        }
         for (int f = 1; f < stack.Count; f++)
         {
             if (MyLine(stack[f].At) is null)
@@ -416,7 +431,7 @@ internal sealed unsafe class WindowsDebugger(DebuggedProcess program, Func<strin
             if (current.Kind == StepKind.Into && HasMyLines(code))
             {
                 step = current with { From = null, Frame = 0, Last = code, LastStack = stack };
-                Trap(current.Thread);
+                Until(symbols.Entry(code));
                 return;
             }
             // Over it: to its return or, if it throws, to wherever this function goes on.
@@ -482,7 +497,8 @@ internal sealed unsafe class WindowsDebugger(DebuggedProcess program, Func<strin
             {
                 // A caller goes on at the address after its call.
                 ulong at = found.Count == 0 ? code : code - 1;
-                found.Add(new StackFrame(symbols.FunctionAt(at)?.Name ?? $"0x{code:x}", symbols.LineAt(at), code, at, @base, stack));
+                var function = symbols.FunctionAt(at);
+                found.Add(new StackFrame(function?.Name ?? $"0x{code:x}", function is { Size: > 0 }, symbols.LineAt(at), code, at, @base, stack));
             }
             return false;
         });

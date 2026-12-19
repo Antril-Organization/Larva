@@ -474,7 +474,13 @@ function registerDebugger(context) {
   ];
 }
 
-async function debug() {
+async function debug(from) {
+  // F5 runs what the folder's launch.json says, when it says something; otherwise, what is open.
+  const open = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri);
+  if (from === 'key' && (vscode.workspace.getConfiguration('launch', open).get('configurations') || []).length > 0) {
+    await vscode.commands.executeCommand('workbench.action.debug.start');
+    return;
+  }
   const where = target();
   if (where) {
     await vscode.debug.startDebugging(where.folder, debugConfiguration(undefined, where));
@@ -534,7 +540,7 @@ function activate(context) {
     // A language extension installed or removed: the server serves the languages there are now.
     vscode.extensions.onDidChange(() => restartClient(context)),
     vscode.commands.registerCommand('larva.run', () => build(context, 'run')),
-    vscode.commands.registerCommand('larva.debug', () => debug()),
+    vscode.commands.registerCommand('larva.debug', (from) => debug(from)),
     ...registerDebugger(context),
     vscode.commands.registerCommand('larva.check', () => build(context, 'check')),
     vscode.commands.registerCommand('larva.buildExe', () => build(context, 'exe')),
