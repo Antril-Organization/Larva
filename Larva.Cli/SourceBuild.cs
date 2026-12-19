@@ -532,9 +532,10 @@ internal static class SourceBuild
         foreach (byte[] library in (byte[][])[coreBytes, .. externalBytes, .. assemblyBytes])
             key.Add(library);
         string programKey = key.Done();
+        bool debug = !release && optimization == 0; // a program built to try it can be followed in a debugger
         var borrows = projectCompilation?.BorrowCheck ?? borrowGiven ?? Larva.Build.LarvaDefaults.BorrowCheck();
         key.Add(programKey).Add(BuildCache.Tools()).Add(Path.GetFullPath(output)).Add(target).Add(backend)
-            .Add($"{optimization}|{dll}|{plugin}|{tool}|{tests}|{borrows}").Add(entryChosen).Add(cpu).Add(collector).Add(rootGc.ToString()).Add(projectCompilation?.ToString());
+            .Add($"{optimization}|{dll}|{plugin}|{tool}|{tests}|{borrows}|{debug}").Add(entryChosen).Add(cpu).Add(collector).Add(rootGc.ToString()).Add(projectCompilation?.ToString());
         if (built is not null)
             key.Add(File.ReadAllBytes(built.File)); // its TYPE values are checked against the program
         string outputKey = key.Done();
@@ -763,8 +764,7 @@ internal static class SourceBuild
             OptimizationLevel = optimization,
             Compilation = compilation,
             Cpu = cpu,
-            // A program built to try it can be followed in a debugger.
-            Debug = !release && optimization == 0,
+            Debug = debug,
         };
         string identity = OpenWorldBuilder.Identity(coreBytes, LvaFormat.Version, rootGc);
         var (success, message) = plugin ? OpenWorldBuilder.BuildPlugin(ir, output, identity, executableOptions)

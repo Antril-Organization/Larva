@@ -62,7 +62,8 @@ namespace Larva.Llvm
             if (!files.TryGetValue(path, out nint found))
             {
                 string name = path.Length == 0 ? "larva" : Path.GetFileName(path);
-                string folder = path.Length == 0 ? "" : Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
+                // Apple's linker leaves out the debug information of an object that does not say its folder.
+                string folder = path.Length == 0 ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
                 files[path] = found = (nint)LLVM.DIBuilderCreateFile(builder, Text(name, out nuint n), n, Text(folder, out nuint d), d);
             }
             return (LLVMOpaqueMetadata*)found;

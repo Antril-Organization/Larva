@@ -71,8 +71,8 @@ namespace Larva.Driver
                     return (false, error);
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
                 var (ok, log) = toolchain.LinkExecutable([obj], output, work);
-                if (ok && options.Debug)
-                    toolchain.KeepDebugInfo(output);
+                if (ok)
+                    (ok, log) = toolchain.KeepDebugInfo(output, options.Debug);
                 return ok ? (true, $"{output} (llvm back end, O{options.OptimizationLevel}, {target.Name}, entry {linked.Entry})") : (false, $"linking failed\n{log}");
             }
             finally
