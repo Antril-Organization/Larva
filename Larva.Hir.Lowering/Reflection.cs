@@ -711,7 +711,7 @@ namespace Larva.Hir.Lowering
                 kit.Described[index] = (describerIndex, typeMethod);
 
                 // What generic code finds through `impl`.
-                if (!IsEnum && !IsInterface)
+                if (!IsInterface && !(IsEnum && own.Length > 0))
                 {
                     int typeOf = AddMethod(describer, "$TypeOf", kit.TypeType, [new H.Parameter("p", new H.PointerType(self))], Return(TypeOfSelf()), H.MethodFlags.Static);
                     int box = AddMethod(describer, "$Box", kit.AnyNullable, [new H.Parameter("value", self)], Return(ToAny(new H.ParamExpr(0, self))), H.MethodFlags.Static);
@@ -1029,9 +1029,10 @@ namespace Larva.Hir.Lowering
                 {
                     var members = def.Fields.Where(f => f.Value is H.EnumConstant).ToList();
                     Override("EnumNames", new H.ArrayType(kit.Text), [], Return(Array(kit.Text, members.Select(f => Text(f.Name)))));
+                    // As the i64 of the same bits: a u64 past its range is the negative number a cast of it gives.
                     var i64 = H.HirType.I64;
                     Override("EnumValues", new H.ArrayType(i64), [], Return(Array(i64, members.Select(f =>
-                        (H.Expr)new H.LiteralExpr(new H.IntegerConstant(((H.EnumConstant)f.Value!).Value, H.Primitive.I64), i64)))));
+                        (H.Expr)new H.LiteralExpr(new H.IntegerConstant((long)(ulong)(((H.EnumConstant)f.Value!).Value & ulong.MaxValue), H.Primitive.I64), i64)))));
                     // Its members are also its fields (constants, with their attributes); it has no other members to give.
                 }
 
