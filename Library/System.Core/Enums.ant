@@ -21,4 +21,187 @@ into namespace System
 			/// The flags with the bits of `x` flipped.
 			Toggle(T x) : T => flags ^ x;
 	}
+
+	/// The members of an enum, for a function that works with any: `Show<T : enum>(T value, EnumMembers<T> members)`, called
+	/// `Show(Level.High)`. The compiler gives the argument when it is the last one and the call leaves it out.
+	public class EnumMembers<T : enum>
+	{
+		str[] names;
+		str[] texts;
+		T[] values;
+		bool flags;
+		bool signed;
+
+		public:
+			internal new(str[] names, str[] texts, T[] values, bool flags, bool signed)
+			{
+				this.names = names;
+				this.texts = texts;
+				this.values = values;
+				this.flags = flags;
+				this.signed = signed;
+			}
+
+			/// How many members the enum has.
+			i32 Count { get => values.Length; }
+
+			/// Whether it is a bitflag enum, whose values are members put together.
+			bool IsBitflag { get => flags; }
+
+			/// The name of the member at `index`, in the order they are declared.
+			NameAt(i32 index) : str => names[index];
+
+			/// The text of the member at `index`: its string in an enum of strings, its name in the others.
+			TextAt(i32 index) : str => texts[index];
+
+			/// The value of the member at `index`.
+			ValueAt(i32 index) : T => values[index];
+
+			/// The place of the member that has `value`, or -1.
+			IndexOf(T value) : i32
+			{
+				loop (i32 i = 0..values.Length)
+				{
+					if (values[i] == value)
+						return i;
+				}
+				return -1;
+			}
+
+			/// The text of `value`: its member's or, in a bitflag enum, those of the members it is made of (`Read | Write`).
+			/// Null when no member says it.
+			TextOf(T value) : str?
+			{
+				i32 at = IndexOf(value);
+				if (at >= 0)
+					return texts[at];
+				if (!flags)
+					return null;
+				str text = "";
+				T made = default(T);
+				loop (i32 i = 0..values.Length)
+				{
+					// Only what the value holds whole, and what no member before it said.
+					if (Join(value, values[i]) == value && Join(made, values[i]) != made)
+					{
+						text = text.Length == 0 ? texts[i] : text + " | " + texts[i];
+						made = Join(made, values[i]);
+					}
+				}
+				if (text.Length == 0 || made != value)
+					return null;
+				return text;
+			}
+
+			/// The value `text` says: a member's text (or several, between `|`, in a bitflag enum). Null when it says none.
+			Find(str text) : T?
+			{
+				loop (i32 i = 0..values.Length)
+				{
+					if (texts[i] == text)
+						return values[i];
+				}
+				if (!flags || !text.Contains("|"))
+					return null;
+				T made = default(T);
+				loop (str part in text.Split("|"))
+				{
+					str name = part.Trim();
+					i32 at = -1;
+					loop (i32 i = 0..values.Length)
+					{
+						if (texts[i] == name)
+							at = i;
+					}
+					if (at < 0)
+						return null;
+					made = Join(made, values[at]);
+				}
+				return made;
+			}
+
+			/// The enum's value with that number (no member needs to have it), or null when it does not fit.
+			OfNumber(i64 number) : T?
+			{
+				T made = default(T);
+				unsafe
+				{
+					u8* bytes = (u8*)&made;
+					loop (i32 i = 0..(i32)sizeof(T))
+						bytes[i] = i < 8 ? (u8)(number >> (i * 8)) : number < 0 ? (u8)255 : (u8)0;
+				}
+				if (NumberOf(made) != number.ToString())
+					return null;
+				return made;
+			}
+
+			/// As OfNumber, for a number past an i64's range.
+			OfUnsigned(u64 number) : T?
+			{
+				T made = default(T);
+				unsafe
+				{
+					u8* bytes = (u8*)&made;
+					loop (i32 i = 0..(i32)sizeof(T))
+						bytes[i] = i < 8 ? (u8)(number >> (i * 8) & 255) : (u8)0;
+				}
+				if (NumberOf(made) != number.ToString())
+					return null;
+				return made;
+			}
+
+			/// The digits of the value's number.
+			NumberOf(T value) : str
+			{
+				// From its bytes, whatever size its integer has: as an `any` it would be its member's name.
+				i32 size = (i32)sizeof(T);
+				u8[] left = new u8[size];
+				unsafe
+				{
+					u8* bytes = (u8*)&value;
+					loop (i32 i = 0..size)
+						left[i] = bytes[i];
+				}
+				bool negative = signed && left[size - 1] >= 128;
+				if (negative)
+				{
+					i32 carry = 1;
+					loop (i32 i = 0..size)
+					{
+						i32 turned = 255 - (i32)left[i] + carry;
+						left[i] = (u8)(turned & 255);
+						carry = turned >> 8;
+					}
+				}
+				str digits = "";
+				bool more = true;
+				loop (more)
+				{
+					more = false;
+					i32 rest = 0;
+					loop (i32 i = 0..size)
+					{
+						i32 part = rest * 256 + (i32)left[size - 1 - i];
+						left[size - 1 - i] = (u8)(part / 10);
+						rest = part % 10;
+						more = more || part >= 10;
+					}
+					digits = rest + digits;
+				}
+				return negative ? "-" + digits : digits;
+			}
+
+			// The bits of both.
+			private Join(T a, T b) : T
+			{
+				unsafe
+				{
+					u8* target = (u8*)&a;
+					u8* from = (u8*)&b;
+					loop (i32 i = 0..(i32)sizeof(T))
+						target[i] = target[i] | from[i];
+				}
+				return a;
+			}
+	}
 }
