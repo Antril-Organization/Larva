@@ -1,5 +1,6 @@
 // Types to and from JSON: a type that implements IJson<itself> gets ToJson and FromJson made over its fields when it is
-// compiled. The numbers, bool and str implement it too, so lists, arrays, nullables and dictionaries of any of them work.
+// compiled. The numbers, bool and str implement it too, and enums are written by name, so lists, arrays, nullables and
+// dictionaries of any of them work, also one inside another.
 
 import System;
 import System.Collections;
@@ -18,7 +19,8 @@ into namespace System.Text
 	public attribute JsonIgnoreAttribute { }
 
 	/// A type written as JSON and read from it. `class User : IJson<User>` is enough: both functions are made from its fields
-	/// (each one's type is an IJson, or a list, an array, a nullable or a dictionary by str of one), unless the type has its own.
+	/// (each one's type is an IJson or an enum, or a list, an array, a nullable or a dictionary by str of them, up to two of these one
+	/// inside the other), unless the type has its own.
 	public interface IJson<TSelf : IJson<TSelf>>
 	{
 		/// The object, a member for each field. Two fields with one name are an InvalidOperationException.
@@ -112,6 +114,144 @@ into namespace System.Text
 				return json;
 			}
 
+			/// An enum: its name, its string in an enum of strings, "Read | Write" in a bitflag enum, or the number when no
+			/// member says it.
+			Write<T : enum>(T value, EnumMembers<T> members) : JsonValue
+			{
+				if (members.TextOf(value) is str text)
+					return JsonValue.Of(text);
+				return JsonValue.Parse(members.NumberOf(value));
+			}
+
+			Write<T : enum>(T? value, EnumMembers<T> members) : JsonValue
+			{
+				if (value is T some)
+					return Write(some, members);
+				return JsonValue.Null();
+			}
+
+			Write<T : enum>(List<T> values, EnumMembers<T> members) : JsonValue => Items(values, (T x) => Write(x, members));
+
+			Write<T : enum>(T[] values, EnumMembers<T> members) : JsonValue => Elements(values, (T x) => Write(x, members));
+
+			Write<T : enum>(Dictionary<str, T> values, EnumMembers<T> members) : JsonValue => Members(values, (T x) => Write(x, members));
+
+			// One inside another.
+
+			Write<T : IJson<T>>(List<List<T>> values) : JsonValue => Items(values, (List<T> x) => Write(x));
+
+			Write<T : IJson<T>>(List<T[]> values) : JsonValue => Items(values, (T[] x) => Write(x));
+
+			Write<T : IJson<T>>(List<Dictionary<str, T>> values) : JsonValue => Items(values, (Dictionary<str, T> x) => Write(x));
+
+			Write<T : IJson<T>>(List<T?> values) : JsonValue => Items(values, (T? x) => Write(x));
+
+			Write<T : IJson<T>>(List<T>[] values) : JsonValue => Elements(values, (List<T> x) => Write(x));
+
+			Write<T : IJson<T>>(T[][] values) : JsonValue => Elements(values, (T[] x) => Write(x));
+
+			Write<T : IJson<T>>(Dictionary<str, T>[] values) : JsonValue => Elements(values, (Dictionary<str, T> x) => Write(x));
+
+			Write<T : IJson<T>>(T?[] values) : JsonValue => Elements(values, (T? x) => Write(x));
+
+			Write<T : IJson<T>>(Dictionary<str, List<T>> values) : JsonValue => Members(values, (List<T> x) => Write(x));
+
+			Write<T : IJson<T>>(Dictionary<str, T[]> values) : JsonValue => Members(values, (T[] x) => Write(x));
+
+			Write<T : IJson<T>>(Dictionary<str, Dictionary<str, T>> values) : JsonValue => Members(values, (Dictionary<str, T> x) => Write(x));
+
+			Write<T : IJson<T>>(Dictionary<str, T?> values) : JsonValue => Members(values, (T? x) => Write(x));
+
+			Write<T : IJson<T>>(List<T>? value) : JsonValue
+			{
+				if (value is List<T> some)
+					return Write(some);
+				return JsonValue.Null();
+			}
+
+			Write<T : IJson<T>>(T[]? value) : JsonValue
+			{
+				if (value is T[] some)
+					return Write(some);
+				return JsonValue.Null();
+			}
+
+			Write<T : IJson<T>>(Dictionary<str, T>? value) : JsonValue
+			{
+				if (value is Dictionary<str, T> some)
+					return Write(some);
+				return JsonValue.Null();
+			}
+
+			Write<T : enum>(List<List<T>> values, EnumMembers<T> members) : JsonValue => Items(values, (List<T> x) => Write(x, members));
+
+			Write<T : enum>(List<T[]> values, EnumMembers<T> members) : JsonValue => Items(values, (T[] x) => Write(x, members));
+
+			Write<T : enum>(List<Dictionary<str, T>> values, EnumMembers<T> members) : JsonValue => Items(values, (Dictionary<str, T> x) => Write(x, members));
+
+			Write<T : enum>(List<T?> values, EnumMembers<T> members) : JsonValue => Items(values, (T? x) => Write(x, members));
+
+			Write<T : enum>(List<T>[] values, EnumMembers<T> members) : JsonValue => Elements(values, (List<T> x) => Write(x, members));
+
+			Write<T : enum>(T[][] values, EnumMembers<T> members) : JsonValue => Elements(values, (T[] x) => Write(x, members));
+
+			Write<T : enum>(Dictionary<str, T>[] values, EnumMembers<T> members) : JsonValue => Elements(values, (Dictionary<str, T> x) => Write(x, members));
+
+			Write<T : enum>(T?[] values, EnumMembers<T> members) : JsonValue => Elements(values, (T? x) => Write(x, members));
+
+			Write<T : enum>(Dictionary<str, List<T>> values, EnumMembers<T> members) : JsonValue => Members(values, (List<T> x) => Write(x, members));
+
+			Write<T : enum>(Dictionary<str, T[]> values, EnumMembers<T> members) : JsonValue => Members(values, (T[] x) => Write(x, members));
+
+			Write<T : enum>(Dictionary<str, Dictionary<str, T>> values, EnumMembers<T> members) : JsonValue => Members(values, (Dictionary<str, T> x) => Write(x, members));
+
+			Write<T : enum>(Dictionary<str, T?> values, EnumMembers<T> members) : JsonValue => Members(values, (T? x) => Write(x, members));
+
+			Write<T : enum>(List<T>? value, EnumMembers<T> members) : JsonValue
+			{
+				if (value is List<T> some)
+					return Write(some, members);
+				return JsonValue.Null();
+			}
+
+			Write<T : enum>(T[]? value, EnumMembers<T> members) : JsonValue
+			{
+				if (value is T[] some)
+					return Write(some, members);
+				return JsonValue.Null();
+			}
+
+			Write<T : enum>(Dictionary<str, T>? value, EnumMembers<T> members) : JsonValue
+			{
+				if (value is Dictionary<str, T> some)
+					return Write(some, members);
+				return JsonValue.Null();
+			}
+
+			internal Items<T>(List<T> values, func<T> : JsonValue write) : JsonValue
+			{
+				JsonValue json = JsonValue.NewArray();
+				loop (i32 i = 0..values.Count)
+					json.Add(write(values[i]));
+				return json;
+			}
+
+			internal Elements<T>(T[] values, func<T> : JsonValue write) : JsonValue
+			{
+				JsonValue json = JsonValue.NewArray();
+				loop (i32 i = 0..values.Length)
+					json.Add(write(values[i]));
+				return json;
+			}
+
+			internal Members<T>(Dictionary<str, T> values, func<T> : JsonValue write) : JsonValue
+			{
+				JsonValue json = JsonValue.NewObject();
+				loop (KeyValuePair<str, T> entry in values)
+					json.Set(entry.Key, write(entry.Value));
+				return json;
+			}
+
 			/// What `json` writes, of the type of `like` (a field's value as it is now: only its type counts).
 			Read<T : IJson<T>>(JsonValue json, T like) : T => T.FromJson(json);
 
@@ -126,7 +266,146 @@ into namespace System.Text
 
 			Read<T : IJson<T>>(JsonValue json, T[] like) : T[] => ReadList<T>(json).ToArray();
 
-			Read<T : IJson<T>>(JsonValue json, Dictionary<str, T> like) : Dictionary<str, T>
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, T> like) : Dictionary<str, T> => ReadMembers<T>(json, (JsonValue x) => T.FromJson(x));
+
+			Read<T : enum>(JsonValue json, T like, EnumMembers<T> members) : T => ReadEnum<T>(json, members);
+
+			Read<T : enum>(JsonValue json, T? like, EnumMembers<T> members) : T?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadEnum<T>(json, members);
+			}
+
+			Read<T : enum>(JsonValue json, List<T> like, EnumMembers<T> members) : List<T> => ReadItems<T>(json, (JsonValue x) => ReadEnum<T>(x, members));
+
+			Read<T : enum>(JsonValue json, T[] like, EnumMembers<T> members) : T[] => ReadItems<T>(json, (JsonValue x) => ReadEnum<T>(x, members)).ToArray();
+
+			Read<T : enum>(JsonValue json, Dictionary<str, T> like, EnumMembers<T> members) : Dictionary<str, T> => ReadMembers<T>(json, (JsonValue x) => ReadEnum<T>(x, members));
+
+			Read<T : IJson<T>>(JsonValue json, List<List<T>> like) : List<List<T>> => ReadItems<List<T>>(json, (JsonValue x) => ReadList<T>(x));
+
+			Read<T : IJson<T>>(JsonValue json, List<T[]> like) : List<T[]> => ReadItems<T[]>(json, (JsonValue x) => ReadList<T>(x).ToArray());
+
+			Read<T : IJson<T>>(JsonValue json, List<Dictionary<str, T>> like) : List<Dictionary<str, T>> => ReadItems<Dictionary<str, T>>(json, (JsonValue x) => ReadMembers<T>(x, (JsonValue y) => T.FromJson(y)));
+
+			Read<T : IJson<T>>(JsonValue json, List<T?> like) : List<T?> => ReadItems<T?>(json, (JsonValue x) => OrNull<T>(x));
+
+			Read<T : IJson<T>>(JsonValue json, List<T>[] like) : List<T>[] => ReadItems<List<T>>(json, (JsonValue x) => ReadList<T>(x)).ToArray();
+
+			Read<T : IJson<T>>(JsonValue json, T[][] like) : T[][] => ReadItems<T[]>(json, (JsonValue x) => ReadList<T>(x).ToArray()).ToArray();
+
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, T>[] like) : Dictionary<str, T>[] => ReadItems<Dictionary<str, T>>(json, (JsonValue x) => ReadMembers<T>(x, (JsonValue y) => T.FromJson(y))).ToArray();
+
+			Read<T : IJson<T>>(JsonValue json, T?[] like) : T?[] => ReadItems<T?>(json, (JsonValue x) => OrNull<T>(x)).ToArray();
+
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, List<T>> like) : Dictionary<str, List<T>> => ReadMembers<List<T>>(json, (JsonValue x) => ReadList<T>(x));
+
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, T[]> like) : Dictionary<str, T[]> => ReadMembers<T[]>(json, (JsonValue x) => ReadList<T>(x).ToArray());
+
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, Dictionary<str, T>> like) : Dictionary<str, Dictionary<str, T>> => ReadMembers<Dictionary<str, T>>(json, (JsonValue x) => ReadMembers<T>(x, (JsonValue y) => T.FromJson(y)));
+
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, T?> like) : Dictionary<str, T?> => ReadMembers<T?>(json, (JsonValue x) => OrNull<T>(x));
+
+			Read<T : IJson<T>>(JsonValue json, List<T>? like) : List<T>?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadList<T>(json);
+			}
+
+			Read<T : IJson<T>>(JsonValue json, T[]? like) : T[]?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadList<T>(json).ToArray();
+			}
+
+			Read<T : IJson<T>>(JsonValue json, Dictionary<str, T>? like) : Dictionary<str, T>?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadMembers<T>(json, (JsonValue y) => T.FromJson(y));
+			}
+
+			Read<T : enum>(JsonValue json, List<List<T>> like, EnumMembers<T> members) : List<List<T>> => ReadItems<List<T>>(json, (JsonValue x) => ReadItems<T>(x, (JsonValue y) => ReadEnum<T>(y, members)));
+
+			Read<T : enum>(JsonValue json, List<T[]> like, EnumMembers<T> members) : List<T[]> => ReadItems<T[]>(json, (JsonValue x) => ReadItems<T>(x, (JsonValue y) => ReadEnum<T>(y, members)).ToArray());
+
+			Read<T : enum>(JsonValue json, List<Dictionary<str, T>> like, EnumMembers<T> members) : List<Dictionary<str, T>> => ReadItems<Dictionary<str, T>>(json, (JsonValue x) => ReadMembers<T>(x, (JsonValue y) => ReadEnum<T>(y, members)));
+
+			Read<T : enum>(JsonValue json, List<T?> like, EnumMembers<T> members) : List<T?> => ReadItems<T?>(json, (JsonValue x) => EnumOrNull<T>(x, members));
+
+			Read<T : enum>(JsonValue json, List<T>[] like, EnumMembers<T> members) : List<T>[] => ReadItems<List<T>>(json, (JsonValue x) => ReadItems<T>(x, (JsonValue y) => ReadEnum<T>(y, members))).ToArray();
+
+			Read<T : enum>(JsonValue json, T[][] like, EnumMembers<T> members) : T[][] => ReadItems<T[]>(json, (JsonValue x) => ReadItems<T>(x, (JsonValue y) => ReadEnum<T>(y, members)).ToArray()).ToArray();
+
+			Read<T : enum>(JsonValue json, Dictionary<str, T>[] like, EnumMembers<T> members) : Dictionary<str, T>[] => ReadItems<Dictionary<str, T>>(json, (JsonValue x) => ReadMembers<T>(x, (JsonValue y) => ReadEnum<T>(y, members))).ToArray();
+
+			Read<T : enum>(JsonValue json, T?[] like, EnumMembers<T> members) : T?[] => ReadItems<T?>(json, (JsonValue x) => EnumOrNull<T>(x, members)).ToArray();
+
+			Read<T : enum>(JsonValue json, Dictionary<str, List<T>> like, EnumMembers<T> members) : Dictionary<str, List<T>> => ReadMembers<List<T>>(json, (JsonValue x) => ReadItems<T>(x, (JsonValue y) => ReadEnum<T>(y, members)));
+
+			Read<T : enum>(JsonValue json, Dictionary<str, T[]> like, EnumMembers<T> members) : Dictionary<str, T[]> => ReadMembers<T[]>(json, (JsonValue x) => ReadItems<T>(x, (JsonValue y) => ReadEnum<T>(y, members)).ToArray());
+
+			Read<T : enum>(JsonValue json, Dictionary<str, Dictionary<str, T>> like, EnumMembers<T> members) : Dictionary<str, Dictionary<str, T>> => ReadMembers<Dictionary<str, T>>(json, (JsonValue x) => ReadMembers<T>(x, (JsonValue y) => ReadEnum<T>(y, members)));
+
+			Read<T : enum>(JsonValue json, Dictionary<str, T?> like, EnumMembers<T> members) : Dictionary<str, T?> => ReadMembers<T?>(json, (JsonValue x) => EnumOrNull<T>(x, members));
+
+			Read<T : enum>(JsonValue json, List<T>? like, EnumMembers<T> members) : List<T>?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadItems<T>(json, (JsonValue y) => ReadEnum<T>(y, members));
+			}
+
+			Read<T : enum>(JsonValue json, T[]? like, EnumMembers<T> members) : T[]?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadItems<T>(json, (JsonValue y) => ReadEnum<T>(y, members)).ToArray();
+			}
+
+			Read<T : enum>(JsonValue json, Dictionary<str, T>? like, EnumMembers<T> members) : Dictionary<str, T>?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadMembers<T>(json, (JsonValue y) => ReadEnum<T>(y, members));
+			}
+
+			internal OrNull<T : IJson<T>>(JsonValue json) : T?
+			{
+				if (json.IsNull)
+					return null;
+				return T.FromJson(json);
+			}
+
+			internal EnumOrNull<T : enum>(JsonValue json, EnumMembers<T> members) : T?
+			{
+				if (json.IsNull)
+					return null;
+				return ReadEnum<T>(json, members);
+			}
+
+			/// The value a JSON string (a member's name) or number says.
+			internal ReadEnum<T : enum>(JsonValue json, EnumMembers<T> members) : T
+			{
+				if (json.TryAsInteger is i64 number)
+				{
+					if (members.OfNumber(number) is T numbered)
+						return numbered;
+					throw new FormatException("the number " + number + " does not fit in the enum");
+				}
+				str text = json.AsString;
+				if (members.Find(text) is T value)
+					return value;
+				str known = "";
+				loop (i32 i = 0..members.Count)
+					known = i == 0 ? members.TextAt(i) : known + ", " + members.TextAt(i);
+				throw new FormatException("\"" + text + "\" is none of " + known);
+			}
+
+			internal ReadMembers<T>(JsonValue json, func<JsonValue> : T read) : Dictionary<str, T>
 			{
 				ExpectObject(json);
 				Dictionary<str, T> made = new Dictionary<str, T>();
@@ -134,7 +413,7 @@ into namespace System.Text
 				{
 					try
 					{
-						made.Set(json.KeyAt(i), T.FromJson(json.ValueAt(i)));
+						made.Set(json.KeyAt(i), read(json.ValueAt(i)));
 					}
 					catch (FormatException e)
 					{
@@ -144,7 +423,9 @@ into namespace System.Text
 				return made;
 			}
 
-			ReadList<T : IJson<T>>(JsonValue json) : List<T>
+			ReadList<T : IJson<T>>(JsonValue json) : List<T> => ReadItems<T>(json, (JsonValue x) => T.FromJson(x));
+
+			internal ReadItems<T>(JsonValue json, func<JsonValue> : T read) : List<T>
 			{
 				if (json.Kind != JsonKind.Array)
 					throw new FormatException("the JSON value is not an array");
@@ -153,7 +434,7 @@ into namespace System.Text
 				{
 					try
 					{
-						items.Add(T.FromJson(json.At(i)));
+						items.Add(read(json.At(i)));
 					}
 					catch (FormatException e)
 					{
