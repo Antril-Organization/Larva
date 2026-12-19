@@ -113,7 +113,10 @@ namespace Larva.Hir.Lowering
                 ? new H.NamedType(H.TypeToken.Def(lowerer.BoxedClass), [type]) : null;
 
         /// <summary>Whether a value of the type, read from a handle of <paramref name="subject"/>, is in a box (its own, or a System.Boxed).</summary>
-        private bool InBox(H.HirType type, IrType subject) => IsBoxable(type) && IsHandle(subject) || OpaqueBox(type) is not null && IsObjectHandle(subject);
+        private bool InBox(H.HirType type, IrType subject) => IsBoxable(type) && IsHandle(subject) || OpaqueBox(type) is not null && IsObjectHandle(subject) && !IsItself(type, subject);
+
+        /// <summary>Whether <paramref name="subject"/> is the type's own representation, maybe null: a function value is a handle to an object too.</summary>
+        private bool IsItself(H.HirType type, IrType subject) => Lower(type) is var own && (subject is OptionalType o ? o.Inner : subject).Equals(own);
 
         /// <summary>A handle to an object (an <c>any</c>, a class, an interface), not to an array.</summary>
         private static bool IsObjectHandle(IrType type) => type is GcType { Pointee: StructType } or IR.PointerType { Pointee: StructType }

@@ -1,17 +1,260 @@
 // TCP over the runtime's stream handles: a connection is a NetworkStream (reads block until bytes arrive; 0 when the
 // other end closes; with a receive timeout, a read that waits longer is an IOException), a TcpListener accepts connections on
 // one address or on all of them. HTTP is in Http.ant, TLS in Tls.ant.
+// The `Async` functions take no thread while they wait: one thread of the program's (SocketPoller) waits for every
+// connection at once, and finishes the task of each one that can go on.
 
+import System.Collections;
 import System.IO;
 import System.Text;
+import System.Threading;
+import System.Threading.Tasks;
 
 into namespace System.Net
 {
+	/// A connection or a listener somebody waits for.
+	final class SocketWait : Task
+	{
+		public:
+			/// What it waits for: the handle * 4 + 1 to read or accept, 2 to write.
+			i64 Key;
+			/// When it has waited too long (Environment.TickCount64).
+			i64 Until;
+			/// Another one that waits for the same.
+			SocketWait? Next;
+
+			new(i64 key, i64 until)
+			{
+				Key = key;
+				Until = until;
+			}
+	}
+
+	/// Waits for every connection with an `Async` function waiting on it, on one thread that starts with the first. The
+	/// system tells which can go on: the ones that wait cost nothing meanwhile.
+	static class SocketPoller
+	{
+		extern("larva.v1.net.watch") Watch(i64 handle, i64 what) : i64;
+		extern("larva.v1.net.poll") Poll(u8[] told, i64 timeout) : i64;
+		extern("larva.v1.net.wake") Wake() : i64;
+
+		const i64 Never = 9223372036854775807;
+
+		Mutex guard = new Mutex();
+		Dictionary<i64, SocketWait> waits = new Dictionary<i64, SocketWait>();
+		bool started;
+		/// No wait ends before this (under the lock), and until when the thread sleeps.
+		i64 soonest = Never;
+
+		Work()
+		{
+			u8[] told = new u8[512];
+			List<SocketWait> over = new List<SocketWait>();
+			loop (true)
+			{
+				guard.Lock();
+				i64 first = soonest;
+				guard.Unlock();
+				i64 left = first == Never ? -1 : first - Environment.TickCount64;
+				i64 count = Poll(told, first != Never && left < 0 ? 0 : left);
+				guard.Lock();
+				loop (i32 i = 0..(i32)count)
+				{
+					i64 key;
+					unsafe { key = *(i64*)&told[i * 8]; }
+					// Not there when its connection was closed meanwhile: whoever closed it finished it.
+					if (waits.TryGet(key) is SocketWait wait)
+					{
+						waits.Remove(key);
+						over.Add(wait);
+					}
+				}
+				guard.Unlock();
+				loop (SocketWait wait in over)
+					Finish(wait);
+				over.Clear();
+				if (soonest != Never && Environment.TickCount64 >= soonest)
+					Expire();
+			}
+		}
+
+		/// Ends the waits whose time is over, and finds when the next one's is.
+		Expire()
+		{
+			List<SocketWait> over = new List<SocketWait>();
+			List<SocketWait> kept = new List<SocketWait>();
+			i64 now = Environment.TickCount64;
+			guard.Lock();
+			i64 next = Never;
+			loop (SocketWait first in waits.Values())
+			{
+				SocketWait? wait = first;
+				loop (wait is SocketWait one)
+				{
+					wait = one.Next;
+					(one.Until <= now ? over : kept).Add(one);
+				}
+			}
+			waits.Clear();
+			loop (SocketWait wait in kept)
+			{
+				Add(wait);
+				if (wait.Until < next)
+					next = wait.Until;
+			}
+			soonest = next;
+			guard.Unlock();
+			loop (SocketWait wait in over)
+			{
+				wait.Fail(new IOException("the connection took too long"));
+				Scheduler.Finished();
+			}
+		}
+
+		Add(SocketWait wait)
+		{
+			wait.Next = waits.TryGet(wait.Key);
+			waits[wait.Key] = wait;
+		}
+
+		Finish(SocketWait first)
+		{
+			SocketWait? wait = first;
+			loop (wait is SocketWait one)
+			{
+				wait = one.Next;
+				one.Next = null;
+				one.Complete();
+				Scheduler.Finished();
+			}
+		}
+
+		public:
+			/// A task done when `handle` can go on (failed after `milliseconds`; 0: it waits as long as it takes).
+			Wait(i64 handle, i64 what, i32 milliseconds) : Task
+			{
+				SocketWait wait = new SocketWait(handle * 4 + what, milliseconds <= 0 ? Never : Environment.TickCount64 + milliseconds);
+				bool sooner = false;
+				guard.Lock();
+				try
+				{
+					if (!started)
+					{
+						new Thread(() => Work()).Start();
+						started = true;
+					}
+					Scheduler.Started();
+					Add(wait);
+					if (wait.Until < soonest)
+					{
+						soonest = wait.Until;
+						sooner = true;
+					}
+				}
+				finally
+				{
+					guard.Unlock();
+				}
+				// In the table before the system is asked: it may tell at once. One closed just before is found out by trying.
+				if (Watch(handle, what) != 0)
+					Forget(handle);
+				if (sooner)
+					Wake();
+				return wait;
+			}
+
+			/// The handle was closed: what waits for it goes on, and finds out.
+			Forget(i64 handle)
+			{
+				loop (i64 what = 1; what <= 2; what++)
+				{
+					guard.Lock();
+					SocketWait? waited = waits.TryGet(handle * 4 + what);
+					waits.Remove(handle * 4 + what);
+					guard.Unlock();
+					if (waited is SocketWait first)
+						Finish(first);
+				}
+			}
+	}
+
 	/// The bytes of a connection, by the runtime's handle.
 	public final class NetworkStream : HandleStream
 	{
+		extern("larva.v1.net.try") TryNow(i64 handle, i64 what, u8[] bytes, i64 offset, i64 count) : i64;
+
+		/// Set once something waits for it: closing it wakes that (a program that never waits does not carry the poller).
+		func<i64>? forget;
+
+		/// Reads (0) or writes (1) what can be at once: how many bytes, or -2 when it has to wait.
+		Now(i64 what, u8[] buffer, i32 offset, i32 count) : i32
+		{
+			if (Handle < 0)
+				throw new IOException("the stream is closed: socket");
+			if (offset < 0 || count < 0 || offset > buffer.Length || count > buffer.Length - offset)
+				throw new ArgumentException("Stream: the range is outside the buffer");
+			i64 done = TryNow(Handle, what, buffer, offset, count);
+			if (done == -1)
+				throw new IOException(what == 0 ? "cannot read socket" : "cannot write socket");
+			return (i32)done;
+		}
+
+		Ready(i64 what, i32 milliseconds) : Task
+		{
+			i64 handle = Handle;
+			forget = (i64 closed) => SocketPoller.Forget(closed);
+			Task wait = SocketPoller.Wait(handle, what, milliseconds);
+			if (Handle != handle)
+				SocketPoller.Forget(handle); // closed on another thread just before
+			return wait;
+		}
+
+		internal:
+			i32 ReadTimeout;
+			i32 WriteTimeout;
+
+			/// Stream.ReadAsync of a connection.
+			async Receive(u8[] buffer, i32 offset, i32 count) : Task<i32>
+			{
+				loop (true)
+				{
+					i32 read = Now(0, buffer, offset, count);
+					if (read >= 0)
+						return read;
+					await Ready(1, ReadTimeout);
+				}
+			}
+
+			/// Stream.WriteAsync of a connection.
+			async Send(u8[] buffer, i32 offset, i32 count) : Task
+			{
+				i32 at = offset;
+				i32 left = count;
+				loop (true)
+				{
+					i32 written = Now(1, buffer, at, left);
+					if (written >= 0)
+					{
+						at += written;
+						left -= written;
+						if (left == 0)
+							return;
+						continue;
+					}
+					await Ready(2, WriteTimeout);
+				}
+			}
+
 		public:
 			new(i64 handle) : base(handle, "socket", true, true) { }
+
+			override Close()
+			{
+				i64 handle = Handle;
+				base.Close();
+				if (forget is func<i64> closed)
+					closed(handle);
+			}
 	}
 
 	/// One TCP connection.
@@ -46,6 +289,9 @@ into namespace System.Net
 				return new TcpClient(handle);
 			}
 
+			/// The same, without taking the program's thread while it connects (a thread of the pool looks the name up and waits).
+			static ConnectAsync(str host, i32 port) : Task<TcpClient> => Task.Run<TcpClient>(() => Connect(host, port));
+
 			NetworkStream Stream { get => stream; }
 
 			/// The address of the other end ("203.0.113.7", "2001:db8::1"), or "" when it is not known.
@@ -71,6 +317,7 @@ into namespace System.Net
 				{
 					Option(1, value);
 					receiveTimeout = value;
+					stream.ReadTimeout = value;
 				}
 			}
 
@@ -82,6 +329,7 @@ into namespace System.Net
 				{
 					Option(2, value);
 					sendTimeout = value;
+					stream.WriteTimeout = value;
 				}
 			}
 
@@ -110,6 +358,25 @@ into namespace System.Net
 				return new String<u8>(got);
 			}
 
+			/// Writes the text's UTF-8 bytes; done once the system took them all.
+			WriteAsync(str text) : Task
+			{
+				u8[] bytes = text.Units();
+				return stream.WriteAsync(bytes, 0, bytes.Length);
+			}
+
+			/// Reads what has arrived, up to `max` bytes, as text (empty when the other end closed), once something has.
+			async ReadAsync(i32 max) : Task<str>
+			{
+				u8[] buffer = new u8[max];
+				i32 n = await stream.ReadAsync(buffer, 0, max);
+				if (n <= 0)
+					return "";
+				u8[] got = new u8[n];
+				Array.Copy(buffer, 0, got, 0, n);
+				return new String<u8>(got);
+			}
+
 			Close() => stream.Close();
 	}
 
@@ -119,10 +386,12 @@ into namespace System.Net
 		extern("larva.v1.net.listen") ListenOn(i64 port) : i64;
 		extern("larva.v1.net.listen.at") ListenAt(u16[] host, i64 port) : i64;
 		extern("larva.v1.net.accept") AcceptOn(i64 listener) : i64;
+		extern("larva.v1.net.try") TryNow(i64 handle, i64 what, u8[] bytes, i64 offset, i64 count) : i64;
 		extern("larva.v1.net.port") PortOf(i64 handle) : i64;
 		extern("larva.v1.stream.close") CloseHandle(i64 handle) : i64;
 
 		i64 handle;
+		func<i64>? forget;
 
 		public:
 			/// Listens on every IPv4 address of the machine.
@@ -157,12 +426,35 @@ into namespace System.Net
 				return new TcpClient(connection);
 			}
 
-			/// Stops listening (an Accept waiting on another thread ends with an IOException).
+			/// The next connection, once there is one; an IOException when the listener is closed.
+			async AcceptAsync() : Task<TcpClient>
+			{
+				loop (true)
+				{
+					i64 listener = handle;
+					i64 connection = listener < 0 ? -1 : TryNow(listener, 2, [], 0, 0);
+					if (connection >= 0)
+						return new TcpClient(connection);
+					if (connection == -1)
+						throw new IOException("accept failed");
+					forget = (i64 closed) => SocketPoller.Forget(closed);
+					Task wait = SocketPoller.Wait(listener, 1, 0);
+					if (handle != listener)
+						SocketPoller.Forget(listener); // closed on another thread just before
+					await wait;
+				}
+			}
+
+			/// Stops listening (an Accept waiting on another thread, or an AcceptAsync, ends with an IOException).
 			Close()
 			{
-				if (handle >= 0)
-					CloseHandle(handle);
+				i64 listener = handle;
 				handle = -1;
+				if (listener < 0)
+					return;
+				CloseHandle(listener);
+				if (forget is func<i64> closed)
+					closed(listener);
 			}
 	}
 }

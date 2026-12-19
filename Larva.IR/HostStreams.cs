@@ -285,6 +285,119 @@ namespace Larva.IR
             }
         }
 
+        /// <summary>Reads (0), writes (1) or accepts (2) what can be at once (see <c>net.try</c>): -2 when it would wait.</summary>
+        public long Try(long handle, long what, Span<byte> bytes)
+        {
+            System.Net.Sockets.TcpListener? listener;
+            lock (sync)
+                listeners.TryGetValue(handle, out listener);
+            try
+            {
+                if (what == 2)
+                    return listener is null ? -1 : listener.Pending() ? Accept(handle) : -2;
+                if (!Lookup(handle, out var stream) || stream is not System.Net.Sockets.NetworkStream network)
+                    return -1;
+                if (bytes.Length == 0)
+                    return 0;
+                if (what == 0)
+                    return network.Socket.Poll(0, System.Net.Sockets.SelectMode.SelectRead) ? network.Socket.Receive(bytes) : -2;
+                // A little at a time: what a connection that can be written to takes without a wait.
+                return network.Socket.Poll(0, System.Net.Sockets.SelectMode.SelectWrite) ? network.Socket.Send(bytes[..Math.Min(bytes.Length, 2048)]) : -2;
+            }
+            catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException or InvalidOperationException)
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>A datagram socket connected to itself: what is sent to it ends a <see cref="PollSockets"/>.</summary>
+        private System.Net.Sockets.Socket? waker;
+
+        private System.Net.Sockets.Socket Waker()
+        {
+            lock (sync)
+            {
+                if (waker is null)
+                {
+                    var made = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+                    made.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                    made.Connect(made.LocalEndPoint!);
+                    waker = made;
+                }
+                return waker;
+            }
+        }
+
+        public long WakePoll() => Waker().Send([1]) == 1 ? 0 : -1;
+
+        /// <summary>What <see cref="Watch"/> was asked for and <see cref="PollSockets"/> did not tell yet (<c>handle * 4 + what</c>).</summary>
+        private readonly HashSet<long> watched = [];
+
+        /// <summary>Asks <see cref="PollSockets"/> to tell once when a handle can be read or accept (1), or written (2).</summary>
+        public long Watch(long handle, long what)
+        {
+            lock (sync)
+            {
+                if (!listeners.ContainsKey(handle) && !(files.TryGetValue(handle, out var stream) && stream is System.Net.Sockets.NetworkStream))
+                    return -1;
+                watched.Add(handle * 4 + what);
+            }
+            return WakePoll();
+        }
+
+        /// <summary>Waits until something watched can go on and writes which into <paramref name="told"/>: how many, 0 on a timeout or a wake.</summary>
+        public long PollSockets(Span<byte> told, long timeout)
+        {
+            var wake = Waker();
+            List<System.Net.Sockets.Socket> reads = [wake], writes = [], errors = [];
+            List<(long Token, System.Net.Sockets.Socket Socket)> sockets = [];
+            lock (sync)
+            {
+                foreach (long token in watched.ToArray())
+                {
+                    var socket = listeners.TryGetValue(token >> 2, out var listener) ? listener.Server
+                        : files.TryGetValue(token >> 2, out var stream) && stream is System.Net.Sockets.NetworkStream network ? network.Socket : null;
+                    if (socket is null)
+                    {
+                        watched.Remove(token); // closed meanwhile
+                        continue;
+                    }
+                    sockets.Add((token, socket));
+                    ((token & 2) != 0 ? writes : reads).Add(socket);
+                    errors.Add(socket);
+                }
+            }
+            try
+            {
+                System.Net.Sockets.Socket.Select(reads, writes, errors, timeout < 0 ? -1 : (int)Math.Min(timeout * 1000, int.MaxValue));
+            }
+            catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException)
+            {
+                return 0; // one was closed meanwhile: the next turn goes without it
+            }
+            if (reads.Contains(wake))
+            {
+                Span<byte> dropped = stackalloc byte[16];
+                while (wake.Available > 0)
+                    wake.Receive(dropped);
+            }
+            int count = 0;
+            lock (sync)
+            {
+                foreach (var (token, socket) in sockets)
+                {
+                    if (count * 8 + 8 > told.Length)
+                        break;
+                    if (((token & 2) != 0 ? writes : reads).Contains(socket) || errors.Contains(socket))
+                    {
+                        watched.Remove(token);
+                        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(told[(count++ * 8)..], token);
+                    }
+                }
+            }
+            return count;
+        }
+
         /// <summary>The address of a connection's other end as text (an IPv4 client of a dual-stack listener as IPv4), or null.</summary>
         public string? Peer(long handle)
         {

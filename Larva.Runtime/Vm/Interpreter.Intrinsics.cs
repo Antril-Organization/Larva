@@ -8,7 +8,7 @@ namespace Larva.Runtime.Vm
         /// <summary><c>sys.intrinsic N</c>: the runtime operation N of <see cref="Intrinsics"/>, on the operand stack.</summary>
         private void RunIntrinsic(Frame frame, int id)
         {
-            if ((id >= 19 && id < 43 || id >= 91 && id <= 96 || id >= 137 && id <= 147) && RunIoIntrinsic(frame, id))
+            if ((id >= 19 && id < 43 || id >= 91 && id <= 96 || id >= 137 && id <= 151) && RunIoIntrinsic(frame, id))
                 return;
             if (id >= 63 && id <= 87 && RunThreadIntrinsic(frame, id))
                 return;
@@ -441,6 +441,39 @@ namespace Larva.Runtime.Vm
                     stack.Add(Value.FromInt(Streams.Option(handle, option, value), IrType.I64));
                     return true;
                 }
+                case 148:
+                {
+                    long count = PopLong(stack), offset = PopLong(stack);
+                    var array = Heap.AsAddress(Pop(stack));
+                    long what = PopLong(stack), handle = PopLong(stack);
+                    var (header, _) = Heap.ArrayLayout(IrType.U8);
+                    long length = (long)Heap.AsInteger(Heap.Read(IrType.U64, array));
+                    stack.Add(Value.FromInt(offset < 0 || count < 0 || offset + count > length ? -1
+                        : Streams.Try(handle, what, Heap.WritableBytes(array.Plus(header + (int)offset), (int)count)), IrType.I64));
+                    return true;
+                }
+                case 149:
+                {
+                    long timeout = PopLong(stack);
+                    var array = Heap.AsAddress(Pop(stack));
+                    var (header, _) = Heap.ArrayLayout(IrType.U8);
+                    // A copy: the wait runs without the program's turn.
+                    byte[] told = new byte[(int)Math.Min((long)Heap.AsInteger(Heap.Read(IrType.U64, array)), 1 << 20)];
+                    long count = Blocking(() => Streams.PollSockets(told, timeout));
+                    if (count > 0)
+                        told.AsSpan(0, (int)count * 8).CopyTo(Heap.WritableBytes(array.Plus(header), (int)count * 8));
+                    stack.Add(Value.FromInt(count, IrType.I64));
+                    return true;
+                }
+                case 151:
+                {
+                    long what = PopLong(stack), handle = PopLong(stack);
+                    stack.Add(Value.FromInt(Streams.Watch(handle, what), IrType.I64));
+                    return true;
+                }
+                case 150:
+                    stack.Add(Value.FromInt(Streams.WakePoll(), IrType.I64));
+                    return true;
                 case 139:
                 {
                     var array = Heap.AsAddress(Pop(stack));

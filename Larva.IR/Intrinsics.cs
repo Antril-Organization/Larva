@@ -260,6 +260,16 @@ namespace Larva.IR
             // -1, and env.unit its units; 11 sets when path was last written to the milliseconds since 1970 that `to` says in
             // digits; 12 makes an empty file and 13 a folder that only this user can open, when nothing has that name.
             new(147, "file.more", [IrType.I64, Str, Str], IrType.I64, "larva_file_more"),
+            // TCP without waiting: net.try(handle, what, bytes, offset, count) reads (what 0) or writes (1) what can be at once,
+            // or accepts a connection that is there (2): how many bytes or the connection's handle, -1 when it fails, -2 when
+            // it would have to wait. net.watch(handle, what) asks to be told once when a connection or a listener can go on (what
+            // 1: read or accept, 2: write): 0, or -1. net.poll(told, ms) waits up to ms (< 0: as long as it takes) and writes
+            // into `told`, 8 bytes each, `handle * 4 + what` of those that can (or failed): how many, 0 on a timeout or after
+            // net.wake(), which ends the wait going on or the next one. One thread polls at a time.
+            new(148, "net.try", [IrType.I64, IrType.I64, MutableBytes, IrType.I64, IrType.I64], IrType.I64, "larva_net_try"),
+            new(149, "net.poll", [MutableBytes, IrType.I64], IrType.I64, "larva_net_poll"),
+            new(150, "net.wake", [], IrType.I64, "larva_net_wake"),
+            new(151, "net.watch", [IrType.I64, IrType.I64], IrType.I64, "larva_net_watch"),
         ];
 
         private static readonly Dictionary<string, Info> byName = All.ToDictionary(i => i.Name);
