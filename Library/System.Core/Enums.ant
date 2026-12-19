@@ -135,6 +135,21 @@ into namespace System
 				return made;
 			}
 
+			/// As OfNumber, for a number past an i64's range.
+			OfUnsigned(u64 number) : T?
+			{
+				T made = default(T);
+				unsafe
+				{
+					u8* bytes = (u8*)&made;
+					loop (i32 i = 0..(i32)sizeof(T))
+						bytes[i] = i < 8 ? (u8)(number >> (i * 8) & 255) : (u8)0;
+				}
+				if (NumberOf(made) != number.ToString())
+					return null;
+				return made;
+			}
+
 			/// The digits of the value's number.
 			NumberOf(T value) : str
 			{

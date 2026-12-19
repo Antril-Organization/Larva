@@ -70,16 +70,24 @@ into namespace System.Text
 			Serialize<T : IJson<T>>(T value) : str => Write(value).ToString();
 			Serialize<T : IJson<T>>(List<T> values) : str => Write(values).ToString();
 			Serialize<T : IJson<T>>(T[] values) : str => Write(values).ToString();
+			Serialize<T : enum>(T value, EnumMembers<T> members) : str => Write(value, members).ToString();
+			Serialize<T : enum>(List<T> values, EnumMembers<T> members) : str => Write(values, members).ToString();
+			Serialize<T : enum>(T[] values, EnumMembers<T> members) : str => Write(values, members).ToString();
 
 			/// `value` as JSON text with each item and member on its own line, `indent` spaces deeper at each level.
 			Serialize<T : IJson<T>>(T value, i32 indent) : str => Write(value).ToString(indent);
 			Serialize<T : IJson<T>>(List<T> values, i32 indent) : str => Write(values).ToString(indent);
 			Serialize<T : IJson<T>>(T[] values, i32 indent) : str => Write(values).ToString(indent);
+			Serialize<T : enum>(T value, i32 indent, EnumMembers<T> members) : str => Write(value, members).ToString(indent);
+			Serialize<T : enum>(List<T> values, i32 indent, EnumMembers<T> members) : str => Write(values, members).ToString(indent);
+			Serialize<T : enum>(T[] values, i32 indent, EnumMembers<T> members) : str => Write(values, members).ToString(indent);
 
 			/// The T that `text` writes; a FormatException when it is no JSON or something else.
 			Deserialize<T : IJson<T>>(str text) : T => T.FromJson(JsonValue.Parse(text));
+			Deserialize<T : enum>(str text, EnumMembers<T> members) : T => ReadEnum<T>(JsonValue.Parse(text), members);
 
 			DeserializeList<T : IJson<T>>(str text) : List<T> => ReadList<T>(JsonValue.Parse(text));
+			DeserializeList<T : enum>(str text, EnumMembers<T> members) : List<T> => ReadItems<T>(JsonValue.Parse(text), (JsonValue x) => ReadEnum<T>(x, members));
 
 			Write<T : IJson<T>>(T value) : JsonValue => value.ToJson();
 
@@ -395,6 +403,12 @@ into namespace System.Text
 					if (members.OfNumber(number) is T numbered)
 						return numbered;
 					throw new FormatException("the number " + number + " does not fit in the enum");
+				}
+				if (json.TryAsUnsigned is u64 large)
+				{
+					if (members.OfUnsigned(large) is T numbered)
+						return numbered;
+					throw new FormatException("the number " + large + " does not fit in the enum");
 				}
 				str text = json.AsString;
 				if (members.Find(text) is T value)
