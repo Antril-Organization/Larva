@@ -54,12 +54,15 @@ namespace Larva.Hir.Lowering
             var makerOf = new Dictionary<int, TypeInfo>();
             var typeOfStruct = new Dictionary<int, int>();
             var primitives = new Dictionary<IrType, List<int>>();
+            var enums = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var info in Types)
             {
                 if (info.IsClass)
                     makerOf[info.VtableMaker] = info;
                 if (info.Struct >= 0)
                     typeOfStruct[info.Struct] = info.Index;
+                if (info.IsEnum)
+                    enums[info.Name] = info.Index;
                 if (info.IsPrimitive && info.Definition.Underlying is H.PrimitiveType p)
                 {
                     var type = Primitive(p.Kind);
@@ -145,7 +148,9 @@ namespace Larva.Hir.Lowering
             {
                 foreach (var t in type.Walk())
                 {
-                    if (t is PrimitiveType && primitives.TryGetValue(t, out var types))
+                    if (t is PrimitiveType { Enum: { } name } && enums.TryGetValue(name, out int enumeration))
+                        Use(enumeration);
+                    if (t is PrimitiveType && primitives.TryGetValue(t.WithoutEnums(), out var types))
                     {
                         foreach (int index in types)
                             Use(index);
