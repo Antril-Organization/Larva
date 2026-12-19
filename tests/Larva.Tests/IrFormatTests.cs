@@ -68,6 +68,8 @@ public sealed class IrFormatTests
         int text = L(IrType.Ref(IrType.ArrayOf(IrType.U16))), handlers = L(IrType.Box(IrType.ArrayOf(new FunctionType([], Unit))));
         foreach (var primitive in Enum.GetValues<Primitive>())
             L(new PrimitiveType(primitive));
+        L(new PrimitiveType(Primitive.U8) { Enum = "Game.Color" });
+        L(IrType.ArrayOf(new PrimitiveType(Primitive.U128) { Enum = "Wide ñ" }));
 
         var entry = new List<Statement>
         {
@@ -792,8 +794,8 @@ public sealed class IrFormatTests
         Assert.Equal("not a Larva object (missing LRVO header)", Refuse("LRVO"u8.ToArray()));
         Assert.Equal("not a Larva object (missing LRVO header)", Refuse([.. "LRVA"u8, 3, 0, 0, 0]));
         Assert.Equal("not a Larva object (missing LRVO header)", Refuse(ModuleFile.Write(Compiler.Compile(BasicProgram.Module()).Il!)));
-        Assert.Equal("unsupported object version 0 (expected 3)", Refuse([.. "LRVO"u8, 0, 0]));
-        Assert.Equal("unsupported object version 4 (expected 3)", Refuse([.. "LRVO"u8, 4, .. valid[5..]]));
+        Assert.Equal("unsupported object version 0 (expected 4)", Refuse([.. "LRVO"u8, 0, 0]));
+        Assert.Equal("unsupported object version 5 (expected 4)", Refuse([.. "LRVO"u8, 5, .. valid[5..]]));
         Assert.Equal("corrupt Larva object (bad flags)", Refuse([.. "LRVO"u8, 3]));
         Assert.Equal("corrupt Larva object (bad flags)", Refuse([.. "LRVO"u8, 3, 2, .. valid[6..]]));
         Assert.Equal("corrupt Larva object (its compressed data does not decode)", Refuse([.. "LRVO"u8, 3, 1, .. valid[6..]]));

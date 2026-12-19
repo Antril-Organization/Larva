@@ -981,7 +981,12 @@ namespace Larva.Hir.Lowering
                 {
                     var info = Types[n.Type.Index];
                     if (info.IsEnum)
-                        return info.Definition.Underlying is H.PrimitiveType u ? Lower(u, where, context) : IrType.I32;
+                    {
+                        // Its integer, that still says which enum it is. (One inside a generic type is only its integer: a
+                        // name would not tell Box<i32>.Kind and Box<str>.Kind apart.)
+                        var number = info.Definition.Underlying is H.PrimitiveType u ? Primitive(u.Kind) : IrType.I32;
+                        return info.GenericCount == 0 ? (IR.PrimitiveType)number with { Enum = info.Name } : number;
+                    }
                     if (info.IsPrimitive)
                         return Lower(info.Definition.Underlying!, where, context);
                     var arguments = n.Arguments.Select(a => Lower(a, where, context)).ToArray();
