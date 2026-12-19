@@ -1,6 +1,6 @@
 # Benchmarks
 
-The same programs in Antril, C, C# and Python: how long each one takes and how much memory it holds.
+The same programs in Antril and in other languages: how long each one takes and how much memory it holds.
 
 | Benchmark | What it measures |
 | --- | --- |
@@ -35,5 +35,5 @@ python benchmarks/run.py --out results.json   # the results, as JSON
 ## Numbers to publish
 
 Close what else uses the processor, and run all of them at once on one machine: times of two machines do not compare.
-The results of a release go in antril.org's benchmarks page, with the machine, the versions and the date that
-`--out` writes.
+The results of a release go in antril.org's benchmarks page (`docs/larva/internals/benchmarks.md` in AntrilWeb), with the machine,
+the versions and the date that `--out` writes; `run.py --tables results.json` writes its tables.

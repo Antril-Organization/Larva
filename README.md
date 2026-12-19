@@ -233,7 +233,7 @@ The [`installers`](.github/workflows/installers.yml) workflow builds all three o
 | `Library` | The standard library: `System.Core`, and those a build links when a source names them (`System.Bindings`, `System.Data`, `System.Net.Mail`, `System.Testing`, `System.Text.Highlighting`, `System.Text.Markdown`, `System.Web.Server`). |
 | `Templates` | The templates of `larva new`. |
 | `tests` | xUnit v3 test projects. |
-| `benchmarks` | The public benchmarks: the same programs in Antril, C, C# and Python, and what times them. |
+| `benchmarks` | The public benchmarks: the same programs in Antril and in other languages, and what times them. |
 | `vscode-larva` | The VS Code extension. |
 | `brand`, `tools` | Logo, file icons and build scripts. |
 

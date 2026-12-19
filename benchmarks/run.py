@@ -3,6 +3,7 @@
 
     python benchmarks/run.py                      every benchmark in every language found here
     python benchmarks/run.py n-body json          only those
+    python benchmarks/run.py --tables r.json      the Markdown tables of what --out r.json wrote (antril.org's page)
     python benchmarks/run.py --quick              small inputs, once: whether they build and agree (what CI runs)
     python benchmarks/run.py --out results.json   the results as JSON (what the website shows)
 
@@ -32,7 +33,7 @@ BENCHMARKS = {
     "binary-trees": ("Many small objects made and dropped", 18, 8),
     "fannkuch": ("Loops over small arrays of integers", 10, 7),
     "n-body": ("Floating-point arithmetic on objects' fields", 5_000_000, 1000),
-    "spectral-norm": ("Floating-point loops over arrays", 1000, 100),
+    "spectral-norm": ("Floating-point loops over arrays", 2000, 100),
     "json": ("JSON written and read into objects", 200_000, 100),
     "regex": ("Regular expressions over a log", 200_000, 100),
     "http": ("An HTTP server answering 8 clients over kept connections", 5000, 20),
@@ -118,7 +119,11 @@ def main():
     parser.add_argument("--larva", default="larva", help="the larva command, with its arguments")
     parser.add_argument("--larva-options", default="", help="more options for larva build")
     parser.add_argument("--clang")
+    parser.add_argument("--tables", type=Path, metavar="RESULTS", help="run nothing: the tables, in Markdown, of what --out wrote")
     options = parser.parse_args()
+    if options.tables:
+        tables(json.loads(options.tables.read_text(encoding="utf-8")), options.languages.split(","))
+        return
     names = options.names or list(BENCHMARKS)
     if unknown := [n for n in names if n not in BENCHMARKS]:
         parser.error(f"not a benchmark: {', '.join(unknown)}")
@@ -190,6 +195,17 @@ def main():
         data = {"date": time.strftime("%Y-%m-%d"), "system": f"{platform.system()} {platform.release()}", "processor": processor(),
                 "versions": versions, "benchmarks": results}
         options.out.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def tables(data, languages):
+    """The times and the memory of the results, as two Markdown tables."""
+    shown = [l for l in languages if l in data["versions"]]
+    titles = {"antril": "Antril", "c": "C", "csharp": "C#", "python": "Python"}
+    for of in (lambda r: f"{r['seconds']:.2f} s", lambda r: f"{r['memory'] / 2 ** 20:.1f} MB"):
+        print("\n| | " + " | ".join(titles[l] for l in shown) + " |")
+        print("| --- |" + " ---: |" * len(shown))
+        for name, result in data["benchmarks"].items():
+            print(f"| `{name}` {result['input']:,} | " + " | ".join(of(result["languages"][l]) if l in result["languages"] else "–" for l in shown) + " |")
 
 
 def processor():
