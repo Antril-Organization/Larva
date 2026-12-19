@@ -2,7 +2,9 @@
 // from; MemoryStream keeps its bytes in an array, FileStream in a file, BufferedStream puts a buffer in front of another
 // stream, and the console's input, output and error are streams too (Console.OpenStandardInput and the others).
 
+import System.Net;
 import System.Text;
+import System.Threading.Tasks;
 
 into namespace System.IO
 {
@@ -107,6 +109,62 @@ into namespace System.IO
 				{
 					destination.Write(buffer, 0, read);
 					read = Read(buffer, 0, bufferSize);
+				}
+			}
+
+			/// What fails goes in the task, as with the other streams.
+			private async ReadHere(u8[] buffer, i32 offset, i32 count) : Task<i32> { return Read(buffer, offset, count); }
+			private async WriteHere(u8[] buffer, i32 offset, i32 count) : Task { Write(buffer, offset, count); }
+
+			/// Read as a task: a connection's takes no thread while it waits, another stream's runs on the thread pool.
+			ReadAsync(u8[] buffer, i32 offset, i32 count) : Task<i32>
+			{
+				if (this is NetworkStream connection)
+					return connection.Receive(buffer, offset, count);
+				if (this is MemoryStream)
+					return ReadHere(buffer, offset, count);
+				return Task.Run<i32>(() => Read(buffer, offset, count));
+			}
+
+			ReadAsync(u8[] buffer) : Task<i32> => ReadAsync(buffer, 0, buffer.Length);
+
+			/// Write as a task (see ReadAsync). One write at a time: the next one once this one is done.
+			WriteAsync(u8[] buffer, i32 offset, i32 count) : Task
+			{
+				if (this is NetworkStream connection)
+					return connection.Send(buffer, offset, count);
+				if (this is MemoryStream)
+					return WriteHere(buffer, offset, count);
+				return Task.Run(() => Write(buffer, offset, count));
+			}
+
+			WriteAsync(u8[] buffer) : Task => WriteAsync(buffer, 0, buffer.Length);
+
+			/// Reads exactly `count` bytes into buffer[offset..] (EndOfStreamException if the stream ends first).
+			async ReadExactlyAsync(u8[] buffer, i32 offset, i32 count) : Task
+			{
+				i32 at = offset;
+				i32 left = count;
+				loop (left > 0)
+				{
+					i32 read = await ReadAsync(buffer, at, left);
+					if (read == 0)
+						throw new EndOfStreamException();
+					at += read;
+					left -= read;
+				}
+			}
+
+			/// Copies everything from the position to the end into `destination`.
+			async CopyToAsync(Stream destination) : Task
+			{
+				u8[] buffer = new u8[81920];
+				loop (true)
+				{
+					i32 read = await ReadAsync(buffer, 0, buffer.Length);
+					if (read == 0)
+						return;
+					await destination.WriteAsync(buffer, 0, read);
 				}
 			}
 	}

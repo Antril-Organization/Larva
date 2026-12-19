@@ -217,6 +217,10 @@ namespace Larva.Native
             ["larva_proc_pipe"] = (nint)(delegate* unmanaged<long, long, long>)&ProcPipe,
             ["larva_proc_poll"] = (nint)(delegate* unmanaged<long, long, long>)&ProcPoll,
             ["larva_proc_kill"] = (nint)(delegate* unmanaged<long, long>)&ProcKill,
+            ["larva_net_try"] = (nint)(delegate* unmanaged<long, long, long*, long, long, long>)&NetTry,
+            ["larva_net_poll"] = (nint)(delegate* unmanaged<long*, long, long>)&NetPoll,
+            ["larva_net_watch"] = (nint)(delegate* unmanaged<long, long, long>)&NetWatch,
+            ["larva_net_wake"] = (nint)(delegate* unmanaged<long>)&NetWake,
             ["larva_file_more"] = (nint)(delegate* unmanaged<long, long*, long*, long>)&FileMore,
             ["larva_host_start"] = (nint)(delegate* unmanaged<long*, long>)&HostStart,
             ["larva_host_wait"] = (nint)(delegate* unmanaged<long, long>)&HostWait,
@@ -630,6 +634,25 @@ namespace Larva.Native
 
         [UnmanagedCallersOnly]
         private static long NetOption(long handle, long option, long value) => streams.Option(handle, option, value);
+
+        [UnmanagedCallersOnly]
+        private static long NetTry(long handle, long what, long* bytes, long offset, long count) =>
+            offset < 0 || count < 0 || offset > bytes[0] || count > Math.Min(bytes[0] - offset, int.MaxValue) ? -1
+                : streams.Try(handle, what, new Span<byte>((byte*)(bytes + 1) + offset, (int)count));
+
+        [UnmanagedCallersOnly]
+        private static long NetPoll(long* told, long timeout)
+        {
+            nint at = (nint)(told + 1);
+            int room = (int)Math.Min(told[0], 1 << 20);
+            return Blocking(() => streams.PollSockets(new Span<byte>((void*)at, room), timeout));
+        }
+
+        [UnmanagedCallersOnly]
+        private static long NetWatch(long handle, long what) => streams.Watch(handle, what);
+
+        [UnmanagedCallersOnly]
+        private static long NetWake() => streams.WakePoll();
 
         [UnmanagedCallersOnly]
         private static long NetPeer(long handle, long* bytes)
