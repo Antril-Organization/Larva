@@ -6581,7 +6581,7 @@ LARVA_API int64_t larva_net_accept(int64_t listener) {
     return sock_add(c);
 }
 
-/* After a read or a write that failed: whether it was only a connection used without waiting (net.try, on Windows) that
+/* After a read or a write that failed: whether it was only a connection used without waiting (net.try) that
    can go on now, after a wait as long as its timeout allows. */
 static int sock_wait_again(rt_socket s, int writes) {
 #ifdef _WIN32
@@ -6592,9 +6592,15 @@ static int sock_wait_again(rt_socket s, int writes) {
     getsockopt(s, SOL_SOCKET, writes ? SO_SNDTIMEO : SO_RCVTIMEO, (char *)&ms, &size);
     return sock_wait(s, writes, ms == 0 ? -1 : (int)ms);
 #else
-    (void)s;
-    (void)writes;
-    return errno == EINTR;
+    if (errno == EINTR)
+        return 1;
+    if ((errno != EAGAIN && errno != EWOULDBLOCK) || !(fcntl(s, F_GETFL, 0) & O_NONBLOCK))
+        return 0; /* one that waits: its time limit is over */
+    struct timeval limit = { 0, 0 };
+    socklen_t size = sizeof limit;
+    getsockopt(s, SOL_SOCKET, writes ? SO_SNDTIMEO : SO_RCVTIMEO, &limit, &size);
+    int64_t ms = (int64_t)limit.tv_sec * 1000 + (limit.tv_usec + 999) / 1000;
+    return sock_wait(s, writes, ms == 0 ? -1 : ms > 0x7FFFFFFF ? 0x7FFFFFFF : (int)ms);
 #endif
 }
 
@@ -6622,6 +6628,10 @@ LARVA_API int64_t larva_net_try(int64_t handle, int64_t what, int64_t *bytes, in
     int flags = 0;
 #else
     int flags = MSG_DONTWAIT;
+#ifndef __linux__
+    if (what == 1)
+        sock_waits(s, 0); /* macOS takes no notice of MSG_DONTWAIT in a send */
+#endif
 #endif
     int64_t done = what == 0 ? recv(s, at, size, flags) : send(s, at, size, flags | RT_SEND_FLAGS);
     return done >= 0 ? done : sock_would_wait() ? -2 : -1;
