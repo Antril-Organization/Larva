@@ -152,7 +152,7 @@ namespace Larva.IR.Lowering
                 }
                 if (slots is { Publish: true })
                     Publish(slots);
-                return new IrModule([.. structs], [.. functions.Select(f => f!)]) { Name = module.Name, Domains = module.Domains, Data = module.Data, Globals = [.. globals.Select(g => g with { Type = MapType(g.Type) })] };
+                return EnumErasure.Run(new IrModule([.. structs], [.. functions.Select(f => f!)]) { Name = module.Name, Domains = module.Domains, Data = module.Data, Globals = [.. globals.Select(g => g with { Type = MapType(g.Type) })] });
             }
 
             /// <summary>The ids this program gave (every class's range, every type it asked a typeid of), for its plugins.</summary>

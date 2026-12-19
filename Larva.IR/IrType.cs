@@ -73,10 +73,18 @@ namespace Larva.IR
 
     public sealed record PrimitiveType(Primitive Kind) : IrType
     {
+        /// <summary>
+        /// The full name of the enum this integer is a value of, else null. An enum is its integer in every operation, but a
+        /// type of its own as a type argument: <c>F&lt;Color&gt;</c> and <c>F&lt;u8&gt;</c> are two instances, so generic code
+        /// knows which one it was given. Monomorphization takes it away (<see cref="IrTypeExtensions.WithoutEnums"/>): no
+        /// back end sees it.
+        /// </summary>
+        public string? Enum { get; init; }
+
         public override string ToString() => Kind switch
         {
             Primitive.Unit => "()",
-            _ => Kind.ToString().ToLowerInvariant(),
+            _ => Kind.ToString().ToLowerInvariant() + (Enum is null ? "" : "@" + Enum),
         };
     }
 
@@ -257,6 +265,50 @@ namespace Larva.IR
 
     public static class IrTypeExtensions
     {
+        /// <summary>The type with each enum in it as its plain integer (see <see cref="PrimitiveType.Enum"/>); itself when it names none.</summary>
+        public static IrType WithoutEnums(this IrType type)
+        {
+            switch (type)
+            {
+                case PrimitiveType { Enum: not null } e:
+                    return new PrimitiveType(e.Kind);
+                case StructType { Arguments.Length: > 0 } st:
+                    var arguments = WithoutEnums(st.Arguments);
+                    return ReferenceEquals(arguments, st.Arguments) ? st : new StructType(st.Id, arguments);
+                case ReferenceType r:
+                    return WithoutEnums(r.Pointee) is var to && ReferenceEquals(to, r.Pointee) ? r : r with { Pointee = to };
+                case GcType g:
+                    return WithoutEnums(g.Pointee) is var held && ReferenceEquals(held, g.Pointee) ? g : new GcType(held);
+                case BoxType b:
+                    return WithoutEnums(b.Pointee) is var owned && ReferenceEquals(owned, b.Pointee) ? b : new BoxType(owned);
+                case PointerType p:
+                    return WithoutEnums(p.Pointee) is var target && ReferenceEquals(target, p.Pointee) ? p : p with { Pointee = target };
+                case ArrayType a:
+                    return WithoutEnums(a.Element) is var element && ReferenceEquals(element, a.Element) ? a : new ArrayType(element);
+                case FixedArrayType f:
+                    return f with { Element = WithoutEnums(f.Element), SizeOf = f.SizeOf?.WithoutEnums() };
+                case OptionalType o:
+                    return WithoutEnums(o.Inner) is var inner && ReferenceEquals(inner, o.Inner) ? o : new OptionalType(inner);
+                case FunctionType f:
+                    return new FunctionType(WithoutEnums(f.Parameters), WithoutEnums(f.Result));
+                default:
+                    return type;
+            }
+        }
+
+        /// <summary>Each type without its enums; the same array when none names one.</summary>
+        public static IrType[] WithoutEnums(this IrType[] types)
+        {
+            IrType[]? copy = null;
+            for (int i = 0; i < types.Length; i++)
+            {
+                var plain = WithoutEnums(types[i]);
+                if (!ReferenceEquals(plain, types[i]))
+                    (copy ??= [.. types])[i] = plain;
+            }
+            return copy ?? types;
+        }
+
         /// <summary>Replaces <see cref="GenericParamType"/>s with <paramref name="arguments"/>.</summary>
         public static IrType Substitute(this IrType type, IReadOnlyList<IrType> arguments)
         {
