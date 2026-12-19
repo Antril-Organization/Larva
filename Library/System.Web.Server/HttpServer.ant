@@ -1,5 +1,5 @@
 // The server: it listens on addresses (http, or https with a certificate for each name), reads each connection's requests
-// on a thread of its own and gives them to a handler. What a visitor can make it hold is limited: the head, the body, how
+// on a thread and gives them to a handler. A connection that waits for its next request takes no thread. What a visitor can make it hold is limited: the head, the body, how
 // long each wait and the head take, how many connections.
 
 import System;
@@ -23,12 +23,128 @@ into namespace System.Web.Server
 			/// Whether it waits for its next request.
 			AtomicBool Idle;
 
-			new(TcpClient client, i64 number)
+		internal:
+			/// Over TLS, and the certificate for a name.
+			bool Tls;
+			func<str> : TlsCertificate? Choose;
+			/// Made when it first says something.
+			Stream? Open;
+			HttpReader? Reader;
+			str Address;
+
+			new(TcpClient client, i64 number, bool tls, func<str> : TlsCertificate? choose)
 			{
 				Client = client;
 				Number = number;
+				Tls = tls;
+				Choose = choose;
+				Address = "";
 				Deadline = new AtomicI64();
 				Idle = new AtomicBool(true);
+			}
+	}
+
+	/// One of the threads that answer.
+	final class WebWorker
+	{
+		public Thread? Own;
+	}
+
+	/// The threads that answer: as many as requests at once; one without work waits a little for more, and ends.
+	final class WebThreads
+	{
+		Mutex guard;
+		Condition changed;
+		Queue<func> work;
+		i32 idle;
+		i32 alive;
+		List<Thread> ended;
+
+		Work(WebWorker worker, func first)
+		{
+			func item = first;
+			guard.Lock();
+			alive++; // only now: one that could not start takes no work
+			guard.Unlock();
+			loop (true)
+			{
+				item();
+				guard.Lock();
+				idle++;
+				i64 until = Environment.TickCount64 + 10000;
+				i64 left = 10000;
+				loop (work.Count == 0 && left > 0)
+				{
+					changed.Wait(guard, TimeSpan.FromMilliseconds(left));
+					left = until - Environment.TickCount64;
+				}
+				idle--;
+				bool more = work.Count > 0;
+				if (more)
+					item = work.Dequeue();
+				else
+				{
+					alive--;
+					if (worker.Own is Thread own)
+						ended.Add(own);
+				}
+				guard.Unlock();
+				if (!more)
+					return;
+			}
+		}
+
+		public:
+			new()
+			{
+				guard = new Mutex();
+				changed = new Condition();
+				work = new Queue<func>();
+				ended = new List<Thread>();
+			}
+
+			/// Runs `item` (which throws nothing) on a thread: false when there is none and none can be started.
+			Run(func item) : bool
+			{
+				List<Thread> over = new List<Thread>();
+				bool waits = false;
+				guard.Lock();
+				if (idle > work.Count)
+				{
+					work.Enqueue(item);
+					waits = true;
+				}
+				// The threads that finished, let go: the system keeps each one until somebody waits for it.
+				loop (Thread thread in ended)
+					over.Add(thread);
+				ended.Clear();
+				guard.Unlock();
+				if (waits)
+					changed.Signal();
+				loop (Thread thread in over)
+					thread.Join();
+				if (waits)
+					return true;
+				try
+				{
+					WebWorker worker = new WebWorker();
+					Thread made = new Thread(() => Work(worker, item));
+					worker.Own = made;
+					made.Start();
+					return true;
+				}
+				catch (Exception e)
+				{
+					// No more threads: one of those there takes it when it can.
+					guard.Lock();
+					bool some = alive > 0;
+					if (some)
+						work.Enqueue(item);
+					guard.Unlock();
+					if (some)
+						changed.Signal();
+					return some;
+				}
 			}
 	}
 
@@ -40,6 +156,8 @@ into namespace System.Web.Server
 		List<func<str> : TlsCertificate?> choosers;
 		List<bool> secure;
 		List<Thread> accepting;
+		/// Runs what it is given on one of the threads that answer (WebThreads.Run).
+		func<func> : bool run;
 		Mutex guard;
 		List<WebConnection> connections;
 		AtomicBool stopping;
@@ -68,7 +186,6 @@ into namespace System.Web.Server
 
 		Accept(TcpListener listener, bool tls, func<str> : TlsCertificate? choose)
 		{
-			List<Thread> working = new List<Thread>();
 			loop (!stopping.Load())
 			{
 				TcpClient? client = null;
@@ -85,7 +202,7 @@ into namespace System.Web.Server
 				}
 				if (client is not TcpClient taken)
 					continue;
-				WebConnection connection = new WebConnection(taken, numbers.Increment());
+				WebConnection connection = new WebConnection(taken, numbers.Increment(), tls, choose);
 				connection.Deadline.Store(Environment.TickCount64 + HeadTimeout);
 				guard.Lock();
 				bool room = connections.Count < MaxConnections;
@@ -97,18 +214,9 @@ into namespace System.Web.Server
 					taken.Close();
 					continue;
 				}
-				// The threads that finished, let go: the system keeps each one until somebody waits for it.
-				loop (i32 i = working.Count - 1; i >= 0; i--)
-					if (!working[i].IsAlive)
-					{
-						working[i].Join();
-						working.RemoveAt(i);
-					}
 				try
 				{
-					Thread thread = new Thread(() => Serve(connection, tls, choose));
-					thread.Start();
-					working.Add(thread);
+					Park(connection);
 				}
 				catch (Exception e)
 				{
@@ -117,6 +225,15 @@ into namespace System.Web.Server
 				}
 			}
 		}
+
+		/// Lets the connection wait for what it says next, without a thread; then one goes on with it.
+		Park(WebConnection connection) => connection.Client.OnReadable(() =>
+		{
+			if (run(() => Serve(connection)))
+				return;
+			Leave(connection);
+			connection.Client.Close();
+		});
 
 		/// Takes the connection off the list: the watch no longer touches it (its handle may be another's from now on).
 		Leave(WebConnection connection)
@@ -143,26 +260,42 @@ into namespace System.Web.Server
 			}
 		}
 
-		Serve(WebConnection connection, bool tls, func<str> : TlsCertificate? choose)
+		/// Answers what the connection asks, until it has nothing to say for now or it ends.
+		Serve(WebConnection connection)
 		{
 			TcpClient client = connection.Client;
-			Stream stream = client.Stream;
+			Stream stream = connection.Open ?? client.Stream;
+			bool parked = false;
 			try
 			{
-				client.ReceiveTimeout = BodyTimeout;
-				client.SendTimeout = SendTimeout;
-				str address = client.RemoteAddress;
-				if (tls)
-					stream = TlsStream.Server(client.Stream, choose);
-				HttpReader reader = new HttpReader(stream);
+				if (connection.Open is null)
+				{
+					client.ReceiveTimeout = BodyTimeout;
+					client.SendTimeout = SendTimeout;
+					connection.Address = client.RemoteAddress;
+					if (connection.Tls)
+						stream = TlsStream.Server(client.Stream, connection.Choose);
+					connection.Open = stream;
+				}
+				HttpReader reader = connection.Reader ?? new HttpReader(stream);
+				connection.Reader = reader;
+				// Something came already: it is read without asking first.
+				bool said = true;
 				loop (!stopping.Load())
 				{
 					connection.Idle.Store(true);
+					if (!said && !reader.HasBuffered && !(stream is TlsStream secure && secure.HasBuffered))
+					{
+						Park(connection);
+						parked = true;
+						return;
+					}
+					said = false;
 					if (!reader.Fill())
 						return;
 					connection.Idle.Store(false);
 					connection.Deadline.Store(Environment.TickCount64 + HeadTimeout);
-					if (!One(connection, reader, stream, address, tls))
+					if (!One(connection, reader, stream, connection.Address, connection.Tls))
 						return;
 					connection.Deadline.Store(Environment.TickCount64 + KeepAliveTimeout);
 				}
@@ -177,14 +310,17 @@ into namespace System.Web.Server
 			}
 			finally
 			{
-				Leave(connection);
-				try
+				if (!parked)
 				{
-					stream.Close();
-				}
-				catch (any e)
-				{
-					// It was broken already.
+					Leave(connection);
+					try
+					{
+						stream.Close();
+					}
+					catch (any e)
+					{
+						// It was broken already.
+					}
 				}
 			}
 		}
@@ -383,6 +519,8 @@ into namespace System.Web.Server
 				secure = new List<bool>();
 				accepting = new List<Thread>();
 				connections = new List<WebConnection>();
+				WebThreads threads = new WebThreads();
+				run = item => threads.Run(item);
 				guard = new Mutex();
 				stopping = new AtomicBool();
 				numbers = new AtomicI64();

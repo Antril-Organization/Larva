@@ -241,7 +241,7 @@ internal static class SourceBuild
         string? output = null, core = null;
         string backend = "llvm";
         int optimization = 3;
-        bool showTimings = false, noCache = false, dll = false, check = false, tool = false, plugin = false;
+        bool showTimings = false, noCache = false, rebuild = false, dll = false, check = false, tool = false, plugin = false;
         // `--entry Namespace.Type.Function`: the program starts there instead of at Main (a static function without
         // parameters; what tools build to run a project's code their own way).
         string? entryChosen = null;
@@ -264,6 +264,7 @@ internal static class SourceBuild
                 case "--backend" when i + 1 < args.Length: backend = args[++i]; backendGiven = true; break;
                 case "--timings": showTimings = true; break;
                 case "--no-cache": noCache = true; break;
+                case "--rebuild": rebuild = true; break;
                 case "--release": release = true; break;
                 case "--dll": dll = true; break;
                 case "--check": check = true; break;
@@ -405,7 +406,7 @@ internal static class SourceBuild
         if (output is null || inputs.Count == 0 && !compiledOnly || backend is not ("llvm" or "x64")
             || target is not ("native" or "wasm" or "wasm-llvm") && NativeTarget.Named(target) is null)
         {
-            Console.Error.WriteLine("usage: larva build [--release] [-o <app.exe|lib.dll|app.js>] [--check] [--dll] [--entry Namespace.Type.Function] [--target native|wasm|wasm-llvm|windows-x64|linux-x64|linux-arm64|macos-x64|macos-arm64] [--backend llvm|x64] [-O0..3] [--borrowcheck enforce|warn|off] [--cpu generic|native|<name>] [--core <dir>] [--timings] [--no-cache] [<source file|project.queen|Library.dll>...]");
+            Console.Error.WriteLine("usage: larva build [--release] [-o <app.exe|lib.dll|app.js>] [--check] [--dll] [--entry Namespace.Type.Function] [--target native|wasm|wasm-llvm|windows-x64|linux-x64|linux-arm64|macos-x64|macos-arm64] [--backend llvm|x64] [-O0..3] [--borrowcheck enforce|warn|off] [--cpu generic|native|<name>] [--core <dir>] [--timings] [--rebuild] [--no-cache] [<source file|project.queen|Library.dll>...]");
             return 2;
         }
         // Native code for Linux or macOS (this machine's, or another's from Windows through WSL): LLVM only.
@@ -510,11 +511,79 @@ internal static class SourceBuild
             inputBytes[library] = libraryBytes;
             references.Add(libraryPath is not null ? LanguagePack.Reference(libraryPath) : LanguagePack.Reference(libraryBytes));
         }
+        // What the last build of this project left (see BuildCache): everything the program is made from goes in the keys.
+        bool caching = !noCache && !rebuild && !BuildCache.Off;
+        // What a pack compiled before is used only while the pack itself could be: changed since it was signed, or no longer
+        // trusted, it is refused here as it is when it has something to compile.
+        if (caching && language?.Refusal() is { } refusal)
+        {
+            Console.Error.WriteLine($"larva: {refusal}");
+            return 1;
+        }
+        var kept = BuildCache.For(built?.File ?? output, tests);
+        using var key = new BuildCache.Key();
+        key.Add($"{language?.Id}|{language?.Identity}|{LvaFormat.Version}.{LvaFormat.Minor}").Add(name).Add(frontendOptions.ToJsonString()).Add(views?.ToJsonString());
+        foreach (string input in inputs)
+            key.Add(Path.GetFullPath(input)).Add(File.ReadAllBytes(input));
+        foreach (var resource in resources)
+            key.Add(resource.Name).Add(resource.Data);
+        foreach (var external in externals)
+            key.Add(external.Name).Add(external.Gc.ToString());
+        foreach (byte[] library in (byte[][])[coreBytes, .. externalBytes, .. assemblyBytes])
+            key.Add(library);
+        string programKey = key.Done();
+        var borrows = projectCompilation?.BorrowCheck ?? borrowGiven ?? Larva.Build.LarvaDefaults.BorrowCheck();
+        key.Add(programKey).Add(BuildCache.Tools()).Add(Path.GetFullPath(output)).Add(target).Add(backend)
+            .Add($"{optimization}|{dll}|{plugin}|{tool}|{tests}|{borrows}").Add(entryChosen).Add(cpu).Add(collector).Add(rootGc.ToString()).Add(projectCompilation?.ToString());
+        if (built is not null)
+            key.Add(File.ReadAllBytes(built.File)); // its TYPE values are checked against the program
+        string outputKey = key.Done();
+        if (caching && !check && kept.Output(outputKey) is var (message0, said0))
+        {
+            Console.Error.Write(said0);
+            Console.WriteLine($"{message0}, unchanged");
+            CopyNextTo(output, nextToBuild);
+            try
+            {
+                // Newer than its sources, as if it were just built (`larva run` looks at the dates).
+                File.SetLastWriteTimeUtc(output, DateTime.UtcNow);
+                kept.KeepOutput(outputKey, message0, said0, kept.Files());
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // It is running: it stays as it is.
+            }
+            timings.Mark("unchanged");
+            if (showTimings)
+                Console.WriteLine($"timings: {timings}");
+            return 0;
+        }
+        var started = DateTime.UtcNow;
+        using var said = new BuildCache.Listener();
+        bool openWorldBuild = false;
+        // Keeps the build that just finished.
+        void Keep(string message)
+        {
+            if (!noCache && !BuildCache.Off)
+                kept.KeepOutput(outputKey, message, said.Said, BuildCache.Written(output, started, openWorldBuild ? Larva.Native.Toolchain.RuntimeDll : null));
+        }
         byte[][] programBytes = [];
         if (!compiledOnly)
         {
-            var program = Compile(language!, inputs, name, references, resources, externals.Select(e => e.Name), options: frontendOptions, views: views);
-            timings.Mark("frontend");
+            Compiled? program;
+            if (caching && kept.Program(programKey) is var (compiledBefore, saidBefore))
+            {
+                Console.Error.Write(saidBefore);
+                program = new Compiled(compiledBefore, 0);
+                timings.Mark("frontend (unchanged)");
+            }
+            else
+            {
+                program = Compile(language!, inputs, name, references, resources, externals.Select(e => e.Name), options: frontendOptions, views: views);
+                timings.Mark("frontend");
+                if (program?.Assembly is { } toKeep && !noCache)
+                    kept.KeepProgram(programKey, toKeep, said.Said);
+            }
             if (program?.Assembly is not { } compiledProgram)
                 return 1;
             programBytes = [compiledProgram];
@@ -572,6 +641,7 @@ internal static class SourceBuild
         // runtime (see OpenWorldBuilder): a plugin has no Main, its assembly is what it gives. The call may be in a library
         // the program is built with (an engine that loads its mods), not only in the program's own code.
         bool openWorld = plugin || programBytes.Concat(assemblyBytes).Concat(externalBytes).Any(LoadsPlugins);
+        openWorldBuild = openWorld;
         if (plugin)
             entryToken = null;
         bool programEntry = false;
@@ -605,7 +675,7 @@ internal static class SourceBuild
         }
         // The borrow checker, when on (with --check and when building): over the program's own functions (the libraries
         // were checked when built). `enforce` stops the build at its errors; `warn` shows them and builds.
-        var borrowMode = projectCompilation?.BorrowCheck ?? borrowGiven ?? Larva.Build.LarvaDefaults.BorrowCheck();
+        var borrowMode = borrows;
         if (borrowMode != BorrowCheckMode.Off && lowered.Module is { } checkedModule)
         {
             var files = new HashSet<string>(inputs.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
@@ -679,7 +749,9 @@ internal static class SourceBuild
                 Console.Error.WriteLine($"larva: {wasmMessage}");
                 return 1;
             }
-            Console.WriteLine($"{string.Join(", ", files.Select(Path.GetFileName))} ({wasmMessage}, entry {ir.Entry})");
+            string wasmBuilt = $"{string.Join(", ", files.Select(Path.GetFileName))} ({wasmMessage}, entry {ir.Entry})";
+            Console.WriteLine(wasmBuilt);
+            Keep(wasmBuilt);
             CopyNextTo(output, nextToBuild);
             if (showTimings)
                 Console.WriteLine($"timings: {timings}");
@@ -706,6 +778,7 @@ internal static class SourceBuild
             return 1;
         }
         Console.WriteLine(message);
+        Keep(message);
         CopyNextTo(output, nextToBuild);
         if (showTimings)
             Console.WriteLine($"timings: {timings}");
@@ -854,8 +927,7 @@ internal static class SourceBuild
         var result = Compile(language, files, "System.Core", []);
         if (result?.Assembly is not { } bytes)
             return null;
-        Directory.CreateDirectory(cacheFolder);
-        File.WriteAllBytes(cachePath, bytes);
+        BuildCache.Whole(cachePath, bytes);
         path = noCache ? null : cachePath;
         return bytes;
     }

@@ -88,7 +88,7 @@ internal static class RunCommand
                 Directory.CreateDirectory(Path.GetDirectoryName(output)!);
                 if (File.Exists(stamp))
                     File.Delete(stamp);
-                built = SourceBuild.Build([queen, "-o", output, .. options]);
+                built = SourceBuild.Build([queen, "-o", output, .. rebuild ? ["--rebuild"] : Array.Empty<string>(), .. options]);
             }
             finally
             {
