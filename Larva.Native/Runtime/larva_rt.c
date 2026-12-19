@@ -6310,9 +6310,9 @@ static void free_push(int64_t **list, int64_t *count, int64_t *capacity, int64_t
 }
 
 /* What net.poll was asked to tell about a socket (net.watch), under HANDLE_LOCK: bit 1 to read, 2 to write; on Windows also
-   the request the system has for each. */
+   the request the system has for each, and what this end shut down: the system does not tell about that. */
 typedef struct {
-    int armed;
+    int armed, over;
     void *asked[2];
 } rt_watch;
 static rt_watch *watch_chunks[IO_CHUNKS];
@@ -6767,6 +6767,8 @@ LARVA_API int64_t larva_net_watch(int64_t handle, int64_t what) {
             } else { /* told through the port, also when it can go on already */
                 watch->armed |= (int)what;
                 watch->asked[what - 1] = asked;
+                if (watch->over & what)
+                    CancelIoEx(poll_device, (OVERLAPPED *)&asked->io); /* told now */
             }
         }
     }
@@ -6921,7 +6923,22 @@ LARVA_API int64_t larva_net_option(int64_t handle, int64_t option, int64_t value
 #else
         int how = value == 0 ? SHUT_RD : value == 1 ? SHUT_WR : SHUT_RDWR;
 #endif
-        return shutdown(s, how) == 0 ? 0 : -1;
+        int done = shutdown(s, how) == 0 ? 0 : -1;
+#ifdef _WIN32
+        /* What waits on it goes on and finds out, as elsewhere: Windows tells only of what the other end does, which may
+           be nothing for as long as it likes. A request taken back is told through the port as any other. */
+        HANDLE_LOCK();
+        if (sock_of(handle) == s) {
+            int64_t i = handle & ~SOCKET_TAG;
+            rt_watch *watch = &watch_chunks[i / IO_CHUNK][i % IO_CHUNK];
+            watch->over |= value == 0 ? 1 : value == 1 ? 2 : 3;
+            for (int k = 0; k < 2; k++)
+                if ((watch->over & (1 << k)) && watch->asked[k])
+                    CancelIoEx(poll_device, (OVERLAPPED *)&((rt_asked *)watch->asked[k])->io);
+        }
+        HANDLE_UNLOCK();
+#endif
+        return done;
     }
     return -1;
 }

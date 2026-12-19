@@ -273,7 +273,21 @@ namespace Larva.IR
                         network.Socket.SendTimeout = (int)Math.Clamp(value, 0, int.MaxValue);
                         return 0;
                     case 3:
-                        network.Socket.Shutdown(value == 0 ? System.Net.Sockets.SocketShutdown.Receive : value == 1 ? System.Net.Sockets.SocketShutdown.Send : System.Net.Sockets.SocketShutdown.Both);
+                        try
+                        {
+                            network.Socket.Shutdown(value == 0 ? System.Net.Sockets.SocketShutdown.Receive : value == 1 ? System.Net.Sockets.SocketShutdown.Send : System.Net.Sockets.SocketShutdown.Both);
+                        }
+                        finally
+                        {
+                            lock (sync)
+                            {
+                                if (value != 1)
+                                    over.Add(handle * 4 + 1);
+                                if (value != 0)
+                                    over.Add(handle * 4 + 2);
+                            }
+                            WakePoll();
+                        }
                         return 0;
                     default:
                         return -1;
@@ -300,9 +314,9 @@ namespace Larva.IR
                 if (bytes.Length == 0)
                     return 0;
                 if (what == 0)
-                    return network.Socket.Poll(0, System.Net.Sockets.SelectMode.SelectRead) ? network.Socket.Receive(bytes) : -2;
+                    return Over(handle * 4 + 1) || network.Socket.Poll(0, System.Net.Sockets.SelectMode.SelectRead) ? network.Socket.Receive(bytes) : -2;
                 // A little at a time: what a connection that can be written to takes without a wait.
-                return network.Socket.Poll(0, System.Net.Sockets.SelectMode.SelectWrite) ? network.Socket.Send(bytes[..Math.Min(bytes.Length, 2048)]) : -2;
+                return Over(handle * 4 + 2) || network.Socket.Poll(0, System.Net.Sockets.SelectMode.SelectWrite) ? network.Socket.Send(bytes[..Math.Min(bytes.Length, 2048)]) : -2;
             }
             catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException or InvalidOperationException)
             {
@@ -343,6 +357,15 @@ namespace Larva.IR
         /// <summary>What <see cref="Watch"/> was asked for and <see cref="PollSockets"/> did not tell yet (<c>handle * 4 + what</c>).</summary>
         private readonly HashSet<long> watched = [];
 
+        /// <summary>What this end shut down (<c>handle * 4</c> and 1, 2 or both): what waits on it goes on, though Windows does not tell.</summary>
+        private readonly HashSet<long> over = [];
+
+        private bool Over(long token)
+        {
+            lock (sync)
+                return over.Contains(token);
+        }
+
         /// <summary>Asks <see cref="PollSockets"/> to tell once when a handle can be read or accept (1), or written (2).</summary>
         public long Watch(long handle, long what)
         {
@@ -369,6 +392,7 @@ namespace Larva.IR
             }
             List<System.Net.Sockets.Socket> reads = [wake], writes = [], errors = [];
             List<(long Token, System.Net.Sockets.Socket Socket)> sockets = [];
+            bool some = false;
             lock (sync)
             {
                 foreach (long token in watched.ToArray())
@@ -381,13 +405,14 @@ namespace Larva.IR
                         continue;
                     }
                     sockets.Add((token, socket));
+                    some |= over.Contains(token);
                     ((token & 2) != 0 ? writes : reads).Add(socket);
                     errors.Add(socket);
                 }
             }
             try
             {
-                System.Net.Sockets.Socket.Select(reads, writes, errors, timeout < 0 ? -1 : (int)(Math.Min(timeout, int.MaxValue / 1000) * 1000));
+                System.Net.Sockets.Socket.Select(reads, writes, errors, some ? 0 : timeout < 0 ? -1 : (int)(Math.Min(timeout, int.MaxValue / 1000) * 1000));
             }
             catch (Exception e) when (e is System.Net.Sockets.SocketException or ObjectDisposedException)
             {
@@ -406,7 +431,7 @@ namespace Larva.IR
                 {
                     if (count * 8 + 8 > told.Length)
                         break;
-                    if (((token & 2) != 0 ? writes : reads).Contains(socket) || errors.Contains(socket))
+                    if (((token & 2) != 0 ? writes : reads).Contains(socket) || errors.Contains(socket) || over.Contains(token))
                     {
                         watched.Remove(token);
                         System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(told[(count++ * 8)..], token);
@@ -592,6 +617,8 @@ namespace Larva.IR
                     listener.Stop();
                     return 0;
                 }
+                over.Remove(handle * 4 + 1);
+                over.Remove(handle * 4 + 2);
                 processes.Remove(handle, out process);
                 jobs.Remove(handle, out job);
                 pipes.Remove(handle);
