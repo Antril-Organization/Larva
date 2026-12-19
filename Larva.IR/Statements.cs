@@ -4,6 +4,16 @@ namespace Larva.IR
 
     public abstract record Statement
     {
+        /// <summary>
+        /// Where it came from, while a pass moves code between blocks (see <see cref="IrFunction.Marked"/>); a copy made
+        /// with <c>with</c> keeps it, and it is no part of what makes two equal.
+        /// </summary>
+        internal SourcePosition? Source { get; init; }
+
+        public virtual bool Equals(Statement? other) => other is not null && EqualityContract == other.EqualityContract;
+
+        public override int GetHashCode() => EqualityContract.GetHashCode();
+
         public sealed override string ToString() => Text.IrPrinter.Format(this);
     }
 
@@ -42,6 +52,16 @@ namespace Larva.IR
 
     public abstract record Terminator
     {
+        /// <summary>
+        /// Where it came from, while a pass moves code between blocks (see <see cref="IrFunction.Marked"/>); a copy made
+        /// with <c>with</c> keeps it, and it is no part of what makes two equal.
+        /// </summary>
+        internal SourcePosition? Source { get; init; }
+
+        public virtual bool Equals(Terminator? other) => other is not null && EqualityContract == other.EqualityContract;
+
+        public override int GetHashCode() => EqualityContract.GetHashCode();
+
         /// <summary>Blocks control may continue to.</summary>
         public abstract IEnumerable<int> Successors { get; }
 

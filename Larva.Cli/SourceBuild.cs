@@ -691,6 +691,8 @@ internal static class SourceBuild
             OptimizationLevel = optimization,
             Compilation = compilation,
             Cpu = cpu,
+            // A program built to try it can be followed in a debugger.
+            Debug = !release && optimization == 0,
         };
         string identity = OpenWorldBuilder.Identity(coreBytes, LvaFormat.Version, rootGc);
         var (success, message) = plugin ? OpenWorldBuilder.BuildPlugin(ir, output, identity, executableOptions)

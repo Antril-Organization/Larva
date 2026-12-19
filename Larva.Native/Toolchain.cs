@@ -55,7 +55,7 @@ namespace Larva.Native
         /// version of its source (kept in the toolchain cache), and the compiler's environment is read once (see
         /// <see cref="Developer"/>): a link is then the linker alone.
         /// </summary>
-        public (bool Success, string Log) Link(IReadOnlyList<string> objects, string output)
+        public (bool Success, string Log) Link(IReadOnlyList<string> objects, string output, bool debug = false)
         {
             var (runtime, compileLog) = CachedRuntime();
             if (runtime is null)
@@ -67,6 +67,9 @@ namespace Larva.Native
                 .. objects.Select(Path.GetFullPath), runtime, .. system];
             if (MapOption(output) is { } map)
                 arguments.Add(map);
+            // The program names its PDB without a folder: a debugger looks for it next to the program.
+            if (debug)
+                arguments.AddRange(["/DEBUG:FULL", $"/PDB:{Path.ChangeExtension(Path.GetFullPath(output), ".pdb")}", "/PDBALTPATH:%_PDB%"]);
             return RunCommands(_ => [new Command("link", arguments)], output);
         }
 

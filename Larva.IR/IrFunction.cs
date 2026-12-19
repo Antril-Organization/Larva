@@ -6,7 +6,11 @@ namespace Larva.IR
     /// region the value's handles and borrows may belong to. <c>null</c> means "private to this call": the function may
     /// not let it escape.
     /// </param>
-    public sealed record LocalDecl(IrType Type, string? Name = null, bool Mutable = false, int? Region = null);
+    public sealed record LocalDecl(IrType Type, string? Name = null, bool Mutable = false, int? Region = null)
+    {
+        /// <summary>Whether it has a name a person wrote (the compiler's own start with <c>$</c>) and something to show.</summary>
+        public bool IsNamed => Name is { Length: > 0 } name && (char.IsLetter(name[0]) || name[0] == '_') && !Type.IsUnit;
+    }
 
     public sealed record BasicBlock(Statement[] Statements, Terminator Terminator);
 
@@ -95,6 +99,31 @@ namespace Larva.IR
                     return found;
             }
             return null;
+        }
+
+        /// <summary>The blocks, each statement and terminator saying where it came from: what a pass that moves them starts with.</summary>
+        internal BasicBlock[] Marked() => Positions is null
+            ? Blocks
+            : [.. Blocks.Select((block, b) => new BasicBlock(
+                [.. block.Statements.Select((statement, s) => statement with { Source = PositionOf(b, s) })],
+                block.Terminator with { Source = PositionOf(b, block.Statements.Length) }))];
+
+        /// <summary>The <see cref="Positions"/> of blocks a pass made out of <see cref="Marked"/> ones.</summary>
+        internal static IReadOnlyDictionary<(int Block, int Statement), SourcePosition>? PositionsOf(IReadOnlyList<BasicBlock> blocks)
+        {
+            Dictionary<(int, int), SourcePosition>? positions = null;
+            for (int b = 0; b < blocks.Count; b++)
+            {
+                var statements = blocks[b].Statements;
+                for (int s = 0; s < statements.Length; s++)
+                {
+                    if (statements[s].Source is { } source)
+                        (positions ??= [])[(b, s)] = source;
+                }
+                if (blocks[b].Terminator.Source is { } last)
+                    (positions ??= [])[(b, statements.Length)] = last;
+            }
+            return positions;
         }
 
         public bool IsDeclaration => Blocks.Length == 0;
