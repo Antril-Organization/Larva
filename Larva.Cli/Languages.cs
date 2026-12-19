@@ -243,13 +243,16 @@ internal sealed unsafe class LanguagePack
 
     // ── Loading and requests ───────────────────────
 
+    /// <summary>Why the pack cannot be used (<see cref="Verify"/>), as it is told; null when it can.</summary>
+    public string? Refusal() => Verify() is { } problem ? $"the language pack {Name} ({Folder}) cannot be used: {problem}" : null;
+
     /// <summary>Checked and loaded, once: native code, or (in a working copy of larva, not native) a .NET library.</summary>
     private void Load()
     {
         if (call != null)
             return;
-        if (Verify() is { } problem)
-            throw new LanguagePackException($"the language pack {Name} ({Folder}) cannot be used: {problem}");
+        if (Refusal() is { } problem)
+            throw new LanguagePackException(problem);
         string path = Path.Combine(Folder, Entry!);
         if (IsManaged(path))
             LoadManaged(path);
