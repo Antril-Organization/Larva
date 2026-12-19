@@ -1326,6 +1326,12 @@ namespace Larva.Llvm
                 for (int l = 0; l < function.Locals.Length; l++)
                     locals[l] = b.BuildAlloca(cg.ValueType(function.Locals[l].Type), Name(l));
                 cg.Debug?.Locals(function, locals, entry);
+                // A debugger shows a local before it has a value as zero or null, not as what was on the stack.
+                for (int l = function.ArgumentCount + 1; cg.Debug is not null && l < function.Locals.Length; l++)
+                {
+                    if (function.Locals[l].IsNamed)
+                        b.BuildStore(LLVMValueRef.CreateConstNull(cg.ValueType(function.Locals[l].Type)), locals[l]);
+                }
                 for (int l = 0; l < function.Locals.Length; l++)
                 {
                     foreach (var (path, _, _) in Owned(function.Locals[l].Type, []))

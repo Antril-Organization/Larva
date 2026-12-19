@@ -80,7 +80,7 @@ namespace Larva.IR.Lowering
                     continue;
                 fieldOf[local] = fields.Count;
                 fields.Add(function.Locals[local].Type);
-                names.Add($"${function.Locals[local].Name ?? "l"}{local}");
+                names.Add(function.Locals[local].IsNamed ? $"${function.Locals[local].Name}.{local}" : $"$l{local}"); // a debugger shows the named ones as locals
             }
             frameDef = frameDef with { Fields = [.. fields], FieldNames = [.. names] };
 
@@ -197,8 +197,9 @@ namespace Larva.IR.Lowering
             var start = new BasicBlock(spill, new GotoTerminator(2));
             var unreachable = new BasicBlock([], new UnreachableTerminator());
             // A local that moved to the frame has no place of its own to show.
-            foreach (int moved in fieldOf.Keys.Where(l => l > function.ArgumentCount))
+            foreach (int moved in fieldOf.Keys)
                 locals[moved] = locals[moved] with { Name = null };
+            locals[frame] = locals[frame] with { Name = LocalDecl.Frame };
             BasicBlock[] all = [dispatch, start, .. blocks, .. extra, unreachable];
             return function with
             {

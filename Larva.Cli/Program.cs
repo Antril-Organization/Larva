@@ -41,6 +41,7 @@ const string Usage = """
            larva languages pack <folder> [--key <key.pem>] | key <key.pem>   a pack's manifest completed and signed; a signing key
            larva languages approve <request|pack> --registry-key <registry.pem> --into <folder-registry>   (administrators)
            larva lsp    [--core <dir>]                         a language server (stdio) for editors
+           larva dap                                           a debugger (stdio, Debug Adapter Protocol) for editors
            larva run  <module.lvm> [--gc-stress] [args...]
            larva dis  <module.lvm>
            larva link -o <out.lvm> [--entry name] [--library] <object.lvo>...
@@ -91,6 +92,8 @@ if (args.Length >= 1 && args[0] == "languages")
     return LanguagesCommand.Run(args[1..]);
 if (args.Length >= 1 && args[0] == "lsp")
     return LspServer.Run(args[1..]);
+if (args.Length >= 1 && args[0] == "dap")
+    return Larva.Cli.Debugging.DapCommand.Run();
 if (args.Length >= 1 && args[0] == "tokens")
     return TokensCommand.Run(args[1..]);
 if (args.Length >= 1 && args[0] == "fmt")

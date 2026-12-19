@@ -177,7 +177,7 @@ namespace Larva.Llvm
                 }
                 var codegen = Codegen();
                 if (options.Debug)
-                    codegen.Debug = new DebugInfo(codegen.Module, codeView: UsesSeh(options.Triple));
+                    codegen.Debug = new DebugInfo(codegen.Module, concrete, codeView: UsesSeh(options.Triple));
                 using (PhaseTimer.Start($"llvm: build IR ({concrete.Functions.Length} functions)"))
                     codegen.Generate();
                 using var program = new LlvmProgram(codegen.Module, triple, options.OptimizationLevel, options.Polly, options.Cpu);
@@ -206,7 +206,7 @@ namespace Larva.Llvm
                     options.BoundsCheckElimination, options.SymbolPrefix, flagExceptions: !UsesSeh(options.Triple), inlinePolls: !IsWasm(options.Triple), stackRoots: options.PreciseStackRoots,
                     threadLocalExceptions: !IsWasm(options.Triple));
                 if (options.Debug)
-                    codegen.Debug = new DebugInfo(codegen.Module, codeView: UsesSeh(options.Triple));
+                    codegen.Debug = new DebugInfo(codegen.Module, concrete, codeView: UsesSeh(options.Triple));
                 using (PhaseTimer.Start($"llvm: build IR ({concrete.Functions.Length} functions)"))
                     codegen.Generate();
                 var program = new LlvmProgram(codegen.Module, options.Triple ?? LLVMTargetRef.DefaultTriple, options.OptimizationLevel, options.Polly, options.Cpu)

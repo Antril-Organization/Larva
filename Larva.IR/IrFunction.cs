@@ -8,8 +8,18 @@ namespace Larva.IR
     /// </param>
     public sealed record LocalDecl(IrType Type, string? Name = null, bool Mutable = false, int? Region = null)
     {
-        /// <summary>Whether it has a name a person wrote (the compiler's own start with <c>$</c>) and something to show.</summary>
-        public bool IsNamed => Name is { Length: > 0 } name && (char.IsLetter(name[0]) || name[0] == '_') && !Type.IsUnit;
+        /// <summary>The name of the local that holds a coroutine's frame: a debugger shows the locals kept there as the function's.</summary>
+        public const string Frame = "$frame";
+
+        /// <summary>
+        /// The names of the locals that hold the variables lambdas capture: the objects a function makes for its own (with the
+        /// number of their scope) and, in a lambda, the one it was made with. A debugger shows those variables as the function's.
+        /// </summary>
+        public const string Captured = "$display", Environment = "$env";
+
+        /// <summary>Whether it has a name a person wrote (the compiler's own start with <c>$</c>; those that keep a person's count) and something to show.</summary>
+        public bool IsNamed => Name is { Length: > 0 } name && !Type.IsUnit
+            && (char.IsLetter(name[0]) || name[0] == '_' || name is Frame or Environment || name.StartsWith(Captured, StringComparison.Ordinal));
     }
 
     public sealed record BasicBlock(Statement[] Statements, Terminator Terminator);

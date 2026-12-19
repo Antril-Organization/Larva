@@ -548,6 +548,8 @@ namespace Larva.X64
                 a.Store(Frame(pin), Reg.Rax, 8);
             }
             StoreParameters();
+            if (cg.Debug)
+                ClearNamed();
             if (handles)
             {
                 a.MovImm(Reg.Rax, 0);
@@ -636,6 +638,19 @@ namespace Larva.X64
                 lines.Add(line);
         }
 
+        /// <summary>A debugger shows a local before it has a value as zero or null, not as what was on the stack.</summary>
+        private void ClearNamed()
+        {
+            a.MovImm(Reg.Rax, 0);
+            for (int l = function.ArgumentCount + 1; l < function.Locals.Length; l++)
+            {
+                if (!function.Locals[l].IsNamed || Layouts.Of(function.Locals[l].Type, module) is not { Size: <= 256 } layout)
+                    continue;
+                for (int at = 0; at < layout.Size; at += 8)
+                    a.Store(Frame(slots[l] + at), Reg.Rax, 8); // a slot takes whole groups of 8 bytes
+            }
+        }
+
         /// <summary>The locals with a name in the source, and their places.</summary>
         private IEnumerable<X64Variable> Variables()
         {
@@ -643,34 +658,9 @@ namespace Larva.X64
             {
                 var local = function.Locals[l];
                 if (local.IsNamed)
-                    yield return new X64Variable(local.Name!, slots[l], DebugType(local.Type));
+                    yield return new X64Variable(local.Name!, slots[l], local.Type);
             }
         }
-
-        /// <summary>CodeView's number of a simple type; a reference is a pointer, what has no number is shown as none.</summary>
-        private static uint DebugType(IrType type) => type switch
-        {
-            PrimitiveType p => p.Kind switch
-            {
-                Primitive.Bool => 0x30,
-                Primitive.I8 => 0x68,
-                Primitive.U8 => 0x69,
-                Primitive.I16 => 0x72,
-                Primitive.U16 => 0x73,
-                Primitive.I32 => 0x74,
-                Primitive.U32 => 0x75,
-                Primitive.I64 => 0x76,
-                Primitive.U64 => 0x77,
-                Primitive.I128 => 0x78,
-                Primitive.U128 => 0x79,
-                Primitive.F16 => 0x46,
-                Primitive.F32 => 0x40,
-                Primitive.F64 => 0x41,
-                _ => 0,
-            },
-            ReferenceType or GcType or BoxType or PointerType or FunctionType or OptionalType => 0x603, // void*, of 64 bits
-            _ => 0,
-        };
 
         /// <summary>
         /// The stack probe of a large frame (what MSVC's <c>__chkstk</c> does, inline so neither the in-process image nor the

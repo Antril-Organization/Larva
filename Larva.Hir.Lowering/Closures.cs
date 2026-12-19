@@ -626,7 +626,7 @@ namespace Larva.Hir.Lowering
             for (int s = 0; s < displays.Length; s++)
             {
                 if (c.Scan.Context[s] == context && c.DisplayHandle[s] is { } handle)
-                    displays[s] = b.Local(handle, s == 0 ? "$display" : $"$display{s}", mutable: true);
+                    displays[s] = b.Local(handle, s == 0 ? LocalDecl.Captured : $"{LocalDecl.Captured}{s}", mutable: true);
             }
         }
 
@@ -729,7 +729,7 @@ namespace Larva.Hir.Lowering
             result = Lower(type.Result);
             b = new FunctionBuilder($"{plan.Name}$lambda{index}", result) { Linkage = Linkage.Internal };
             HirLowerer.DeclareGenerics(b, plan.Generics);
-            int environment = b.Argument(lowerer.RootHandle, "$env", mutable: false);
+            int environment = b.Argument(lowerer.RootHandle, "$object", mutable: false);
             parameters = [];
             hirLocals = outer.hirLocals;
             locals = new int[hirLocals.Length];
@@ -752,7 +752,7 @@ namespace Larva.Hir.Lowering
             if (displayScope >= 0)
             {
                 var handle = closures.DisplayHandle[displayScope]!;
-                display = b.Local(handle, "$env", mutable: true);
+                display = b.Local(handle, LocalDecl.Environment, mutable: true);
                 b.Unsafe = true;
                 b.Assign(display, Rvalue.HandleCast(Operand.Copy(environment), handle));
                 displays[displayScope] = display;
