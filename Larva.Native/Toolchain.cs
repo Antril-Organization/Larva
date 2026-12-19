@@ -69,8 +69,22 @@ namespace Larva.Native
                 arguments.Add(map);
             // The program names its PDB without a folder: a debugger looks for it next to the program.
             if (debug)
-                arguments.AddRange(["/DEBUG:FULL", $"/PDB:{Path.ChangeExtension(Path.GetFullPath(output), ".pdb")}", "/PDBALTPATH:%_PDB%"]);
-            return RunCommands(_ => [new Command("link", arguments)], output);
+                arguments.AddRange(DebugOptions(output));
+            return Kept(RunCommands(_ => [new Command("link", arguments)], output), output, debug);
+        }
+
+        private static string Pdb(string output) => Path.ChangeExtension(Path.GetFullPath(output), ".pdb");
+
+        private static string[] DebugOptions(string output) => ["/DEBUG:FULL", $"/PDB:{Pdb(output)}", "/PDBALTPATH:%_PDB%"];
+
+        /// <summary>A program linked without debug information does not keep the PDB of an earlier build, which says nothing true of it.</summary>
+        private static (bool Success, string Log) Kept((bool Success, string Log) linked, string output, bool debug)
+        {
+            if (linked.Success && !debug)
+            {
+                try { File.Delete(Pdb(output)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+            return linked;
         }
 
         /// <summary>
@@ -409,8 +423,8 @@ namespace Larva.Native
         /// libraries), exporting <paramref name="exports"/> (what plugins it loads find in it).
         /// </summary>
         public (bool Success, string Log) LinkProgram(IReadOnlyList<string> objects, string output, string runtimeLibrary, IReadOnlyList<string> libraries,
-            IReadOnlyList<string>? exports = null) =>
-            RunCommands(directory =>
+            IReadOnlyList<string>? exports = null, bool debug = false) =>
+            Kept(RunCommands(directory =>
             {
                 string start = Path.Combine(directory, "larva_start.c");
                 File.WriteAllText(start, StartSource);
@@ -424,10 +438,12 @@ namespace Larva.Native
                 }
                 if (MapOption(output) is { } map)
                     link.Add(map);
+                if (debug)
+                    link.AddRange(DebugOptions(output));
                 link.AddRange(["/OPT:REF", "/OPT:ICF", "/INCREMENTAL:NO", $"/OUT:{Path.GetFullPath(output)}",
                     .. objects.Concat(libraries).Append(runtimeLibrary).Select(Path.GetFullPath), startObject, "kernel32.lib", "ntdll.lib", "libcmt.lib"]);
                 return [new Command("cl", ["/nologo", "/O1", "/GS-", "/c", $"/Fo{startObject}", start]), new Command("link", link)];
-            }, output);
+            }, output), output, debug);
 
         /// <summary>
         /// A C program (with the C library) from <paramref name="source"/>, linked against <paramref name="libraries"/>
@@ -489,7 +505,7 @@ namespace Larva.Native
         /// <summary>An argument on a batch file's command line: quoted when a space or a special character would split or change it.</summary>
         private static string ScriptArgument(string argument) =>
             argument.Length > 0 && argument.All(c => c > ' ' && c < 127 && c is not ('"' or '&' or '|' or '<' or '>' or '^' or '%' or '(' or ')'))
-                ? argument : Quote(argument);
+                ? argument : Quote(argument.Replace("%", "%%")); // in a batch file %NAME% is a variable's value, also between quotes
 
         private static string Quote(string path) => $"\"{path}\"";
 

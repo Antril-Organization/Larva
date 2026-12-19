@@ -200,7 +200,7 @@ namespace Larva.IR.Lowering
                             expanded.Add(new AssignStatement(new Place(index), Rvalue.Use(Operand.Int(i, IrType.U64))));
                             expanded.Add(new AssignStatement(assign.Target.Deref().Index(index), new FunctionRefRvalue(found[i], [])));
                         }
-                        return expanded;
+                        return expanded.Select(made => made with { Source = assign.Source });
                     })],
                 }).ToArray();
                 return function with { Locals = [.. locals], Blocks = blocks, Positions = function.Positions is null ? null : IrFunction.PositionsOf(blocks) };
