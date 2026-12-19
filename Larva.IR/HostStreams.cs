@@ -862,6 +862,8 @@ namespace Larva.IR
                 processes.Clear();
                 processPipes.Clear();
                 pipes.Clear();
+                watched.Clear();
+                over.Clear();
                 next = 3;
             }
         }

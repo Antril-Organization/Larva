@@ -6923,12 +6923,13 @@ LARVA_API int64_t larva_net_option(int64_t handle, int64_t option, int64_t value
 #else
         int how = value == 0 ? SHUT_RD : value == 1 ? SHUT_WR : SHUT_RDWR;
 #endif
-        int done = shutdown(s, how) == 0 ? 0 : -1;
 #ifdef _WIN32
+        int done = -1;
         /* What waits on it goes on and finds out, as elsewhere: Windows tells only of what the other end does, which may
-           be nothing for as long as it likes. A request taken back is told through the port as any other. */
+           be nothing for as long as it likes. A request taken back is told through the port as any other. Under the lock, so the handle is not another connection's by then. */
         HANDLE_LOCK();
         if (sock_of(handle) == s) {
+            done = shutdown(s, how) == 0 ? 0 : -1;
             int64_t i = handle & ~SOCKET_TAG;
             rt_watch *watch = &watch_chunks[i / IO_CHUNK][i % IO_CHUNK];
             watch->over |= value == 0 ? 1 : value == 1 ? 2 : 3;
@@ -6937,8 +6938,10 @@ LARVA_API int64_t larva_net_option(int64_t handle, int64_t option, int64_t value
                     CancelIoEx(poll_device, (OVERLAPPED *)&((rt_asked *)watch->asked[k])->io);
         }
         HANDLE_UNLOCK();
-#endif
         return done;
+#else
+        return shutdown(s, how) == 0 ? 0 : -1;
+#endif
     }
     return -1;
 }
