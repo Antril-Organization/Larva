@@ -1,0 +1,49 @@
+import System;
+import System.Collections;
+import System.Text;
+
+class Item : IJson<Item>
+{
+	public:
+		i32 id;
+		str name = "";
+		bool active;
+		i32[] scores = new i32[0];
+}
+
+Main(str[] args)
+{
+	i32 n = Int32.Parse(args[0]);
+	List<Item> items = new List<Item>();
+	u32 seed = 42;
+	loop (i32 i = 0..n)
+	{
+		Item item = new Item();
+		item.id = i;
+		item.name = "item \"" + i + "\"";
+		item.active = i % 3 == 0;
+		item.scores = new i32[5];
+		loop (i32 k = 0..5)
+		{
+			seed = (seed * 1103515245 + 12345) & 2147483647;
+			item.scores[k] = (i32)(seed % 1000);
+		}
+		items.Add(item);
+	}
+	str text = Json.Serialize(items);
+	i64 total = 0;
+	loop (i32 round = 0..3)
+	{
+		List<Item> read = Json.DeserializeList<Item>(text);
+		loop (Item item in read)
+		{
+			if (item.active)
+				total += item.id;
+			loop (i32 score in item.scores)
+				total += score;
+			total += item.name.Length;
+		}
+		text = Json.Serialize(read);
+	}
+	Console.WriteLine(text.Length + " " + total);
+}

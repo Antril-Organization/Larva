@@ -1,0 +1,36 @@
+import System;
+import System.Collections;
+import System.Text;
+
+Main(str[] args)
+{
+	i32 lines = Int32.Parse(args[0]);
+	str[] words = ["alpha", "beta", "gamma", "delta", "error", "warning", "request", "timeout"];
+	StringBuilder log = new StringBuilder();
+	u32 seed = 42;
+	loop (i32 i = 0..lines)
+	{
+		seed = (seed * 1103515245 + 12345) & 2147483647;
+		u32 r = seed >> 8;
+		log.Append("2026-12-").Append((r % 28 + 1).ToString("D2")).Append(" ").Append(words[(i32)(r % 8)]).Append(" user").Append(r % 1000)
+			.Append("@mail").Append(r % 7).Append(".org took ").Append(r % 5000).Append("ms /api/v").Append(r % 3).Append("/items/").Append(i).Append("\n");
+	}
+	str text = log.ToString();
+	str[] patterns =
+	[
+		"\\d{4}-\\d{2}-\\d{2}",
+		"[a-z0-9]+@[a-z0-9]+\\.org",
+		"error|timeout|warning",
+		"/api/v[12]/items/(\\d+)",
+		"took (\\d{4})ms"
+	];
+	loop (str pattern in patterns)
+	{
+		i64 length = 0;
+		List<Match> found = new Regex(pattern).Matches(text);
+		loop (Match one in found)
+			length += one.Length;
+		Console.WriteLine(pattern + " " + found.Count + " " + length);
+	}
+	Console.WriteLine(new Regex("user(\\d+)@").Replace(text, "<$1>").Length);
+}

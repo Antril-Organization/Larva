@@ -89,6 +89,13 @@ jobs:
         working-directory: Larva
         shell: pwsh
         run: ./tools/bench.ps1 -Larva "Larva.Cli/bin/Debug/net10.0/larva$(if ($IsWindows) { '.exe' })" -Out "${{ runner.temp }}/bench/now.json" -Baseline "${{ runner.temp }}/bench/prod.json"
+      # The programs of benchmarks/ build in every language and write the same (small inputs: no times are kept).
+      - name: The public benchmarks agree
+        env:
+          LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
+        working-directory: Larva
+        shell: pwsh
+        run: python benchmarks/run.py --quick --larva "Larva.Cli/bin/Debug/net10.0/larva$(if ($IsWindows) { '.exe' })"
       # Also when it was slower: prod is what the next ones are compared with, and a measure that came out wrong is replaced.
       - name: Keep the measure as prod's
         if: always() && steps.bench.outcome != 'skipped' && github.event_name == 'push' && github.ref == 'refs/heads/prod'

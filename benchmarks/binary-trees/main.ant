@@ -1,0 +1,42 @@
+import System;
+
+final class Node
+{
+	public:
+		Node? Left;
+		Node? Right;
+}
+
+Make(i32 depth) : Node
+{
+	Node node = new Node();
+	if (depth > 0)
+	{
+		node.Left = Make(depth - 1);
+		node.Right = Make(depth - 1);
+	}
+	return node;
+}
+
+Check(Node node) : i32
+{
+	if (node.Left is Node left && node.Right is Node right)
+		return 1 + Check(left) + Check(right);
+	return 1;
+}
+
+Main(str[] args)
+{
+	i32 max = Int32.Parse(args[0]);
+	Console.WriteLine("stretch tree of depth " + (max + 1) + " check: " + Check(Make(max + 1)));
+	Node kept = Make(max);
+	loop (i32 depth = 4; depth <= max; depth += 4)
+	{
+		i32 trees = 1 << (max - depth + 4);
+		i32 check = 0;
+		loop (i32 i = 0..trees)
+			check += Check(Make(depth));
+		Console.WriteLine(trees + " trees of depth " + depth + " check: " + check);
+	}
+	Console.WriteLine("long lived tree of depth " + max + " check: " + Check(kept));
+}
