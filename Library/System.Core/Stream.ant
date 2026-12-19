@@ -590,6 +590,8 @@ into namespace System.IO
 		bool writes;
 		/// Whether the handle is a file (a position to move): the console, a pipe and a socket are not.
 		bool seeks;
+		/// Told the handle when the stream closes, before the system has it back.
+		func<i64>? closing;
 
 		Check()
 		{
@@ -608,6 +610,12 @@ into namespace System.IO
 				this.reads = reads;
 				this.writes = writes;
 				this.seeks = seeks;
+			}
+
+			/// Calls `before` when the stream closes: it no longer gives the handle, and the handle is not another's yet.
+			internal Closing(func<i64> before)
+			{
+				closing = before;
 			}
 
 			/// The runtime's handle (-1 once closed).
@@ -676,6 +684,14 @@ into namespace System.IO
 
 			override Close()
 			{
+				if (handle >= 3 && closing is func<i64> before)
+				{
+					// From here on the stream is closed, and its number is nobody else's yet.
+					i64 last = handle;
+					handle = -1;
+					before(last);
+					CloseHandle(last);
+				}
 				if (handle >= 3)
 					CloseHandle(handle);
 				else if (handle >= 0)

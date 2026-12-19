@@ -1147,6 +1147,9 @@ into namespace System.Net.Security
 			/// Whether the other end said it will write no more (close_notify): an end without it may be a cut.
 			bool Finished { get => ended; }
 
+			/// Whether bytes already received wait to be read.
+			bool HasBuffered { get => plainAt < plainEnd || incomingCount > 0; }
+
 			override bool CanRead { get => !closed; }
 
 			override bool CanWrite { get => !closed; }
