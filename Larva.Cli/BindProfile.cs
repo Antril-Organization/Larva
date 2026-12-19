@@ -283,8 +283,7 @@ internal static class BindProfile
         var compiled = SourceBuild.Compile(language, files, name, [SourceBuild.CoreReference(coreBytes, null)], library: true, quiet: quiet);
         if (compiled?.Assembly is not { } bytes)
             return null;
-        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
-        File.WriteAllBytes(cache, bytes);
+        BuildCache.Whole(cache, bytes);
         path = cache;
         return bytes;
     }

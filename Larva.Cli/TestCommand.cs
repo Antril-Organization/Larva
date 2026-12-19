@@ -78,7 +78,7 @@ internal static class TestCommand
                 Directory.CreateDirectory(Path.GetDirectoryName(output)!);
                 File.Delete(stamp);
                 // For this machine, whatever the project is built for: that is where they run.
-                built = SourceBuild.Build([queen, "--tests", "--target", "native", "-o", output, .. options]);
+                built = SourceBuild.Build([queen, "--tests", "--target", "native", "-o", output, .. rebuild ? ["--rebuild"] : Array.Empty<string>(), .. options]);
             }
             finally
             {
