@@ -432,6 +432,10 @@ namespace Larva.Llvm
             Runtime("larva_proc_kill", i64, i64);
             Runtime("larva_host_start", i64, ptr);
             Runtime("larva_file_more", i64, i64, ptr, ptr);
+            Runtime("larva_net_try", i64, i64, i64, ptr, i64, i64);
+            Runtime("larva_net_poll", i64, ptr, i64);
+            Runtime("larva_net_watch", i64, i64, i64);
+            Runtime("larva_net_wake", i64);
             Runtime("larva_host_wait", i64, i64);
             Runtime("larva_host_end", i64, i64);
             Runtime("larva_handle_new", i64, ptr);

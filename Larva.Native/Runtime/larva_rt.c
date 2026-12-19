@@ -335,13 +335,13 @@ static void rt_copy_forward(uint8_t *d, const uint8_t *s, size_t n) {
     }
     if (n <= 64) {
         __m128i a = _mm_loadu_si128((const __m128i *)s);
-        __m128i b = _mm_loadu_si128((const __m128i *)(s + 16));
-        __m128i c = _mm_loadu_si128((const __m128i *)(s + n - 32));
         __m128i e = _mm_loadu_si128((const __m128i *)(s + n - 16));
-        if (n <= 32) {
+        if (n <= 32) { /* only what is asked for is read: past it there may be no memory */
             _mm_storeu_si128((__m128i *)d, a);
             _mm_storeu_si128((__m128i *)(d + n - 16), e);
         } else {
+            __m128i b = _mm_loadu_si128((const __m128i *)(s + 16));
+            __m128i c = _mm_loadu_si128((const __m128i *)(s + n - 32));
             _mm_storeu_si128((__m128i *)d, a);
             _mm_storeu_si128((__m128i *)(d + 16), b);
             _mm_storeu_si128((__m128i *)(d + n - 32), c);
@@ -6242,6 +6242,11 @@ typedef SOCKET rt_socket;
 #include <sys/resource.h>
 #include <signal.h>
 #include <poll.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#else
+#include <sys/event.h>
+#endif
 #include <fcntl.h>
 typedef int rt_socket;
 #define RT_BAD_SOCKET (-1)
@@ -6304,6 +6309,14 @@ static void free_push(int64_t **list, int64_t *count, int64_t *capacity, int64_t
     (*list)[(*count)++] = index;
 }
 
+/* What net.poll was asked to tell about a socket (net.watch), under HANDLE_LOCK: bit 1 to read, 2 to write; on Windows also
+   the request the system has for each. */
+typedef struct {
+    int armed;
+    void *asked[2];
+} rt_watch;
+static rt_watch *watch_chunks[IO_CHUNKS];
+
 static int64_t sock_add(rt_socket s) {
     HANDLE_LOCK();
     int64_t index;
@@ -6326,6 +6339,13 @@ static int64_t sock_add(rt_socket s) {
             }
             for (int i = 0; i < IO_CHUNK; i++)
                 made[i] = RT_BAD_SOCKET;
+            watch_chunks[chunk] = (rt_watch *)calloc(IO_CHUNK, sizeof(rt_watch));
+            if (!watch_chunks[chunk]) {
+                free(made);
+                HANDLE_UNLOCK();
+                rt_closesocket(s);
+                return -1;
+            }
             sock_chunks[chunk] = made;
         }
     }
@@ -6353,6 +6373,7 @@ static int64_t sock_close(int64_t handle) {
     }
     int64_t i = handle & ~SOCKET_TAG;
     sock_chunks[i / IO_CHUNK][i % IO_CHUNK] = RT_BAD_SOCKET;
+    memset(&watch_chunks[i / IO_CHUNK][i % IO_CHUNK], 0, sizeof(rt_watch));
     free_push(&sock_free, &sock_free_count, &sock_free_capacity, i);
     HANDLE_UNLOCK();
 #ifndef _WIN32
@@ -6509,17 +6530,355 @@ LARVA_API int64_t larva_net_listen_at(const int64_t *host, int64_t port) {
     return net_listen_at(address, port);
 }
 
+/* Whether the last call on a socket failed only because it would have to wait. */
+static int sock_would_wait(void) {
+#ifdef _WIN32
+    return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+}
+
+static void sock_waits(rt_socket s, int waits) {
+#ifdef _WIN32
+    u_long mode = waits ? 0 : 1;
+    ioctlsocket(s, FIONBIO, &mode);
+#else
+    int flags = fcntl(s, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(s, F_SETFL, waits ? flags & ~O_NONBLOCK : flags | O_NONBLOCK);
+#endif
+}
+
+/* Waits (the thread already marked as blocked) until `s` can be read (or accepts), or written: whether it can in `ms`
+   (< 0: as long as it takes). */
+static int sock_wait(rt_socket s, int writes, int ms) {
+#ifdef _WIN32
+    WSAPOLLFD one = { s, (SHORT)(writes ? POLLWRNORM : POLLRDNORM), 0 };
+    return WSAPoll(&one, 1, ms) > 0;
+#else
+    struct pollfd one = { s, (short)(writes ? POLLOUT : POLLIN), 0 };
+    int got;
+    do got = poll(&one, 1, ms); while (got < 0 && errno == EINTR);
+    return got > 0;
+#endif
+}
+
 LARVA_API int64_t larva_net_accept(int64_t listener) {
     rt_socket s = sock_of(listener);
     if (s == RT_BAD_SOCKET)
         return -1;
+    rt_socket c;
     BLOCKING_ENTER();
-    rt_socket c = accept(s, NULL, NULL);
+    /* A listener used without waiting (net.try) gives "it would wait": then the wait is here. */
+    while ((c = accept(s, NULL, NULL)) == RT_BAD_SOCKET && sock_would_wait() && sock_of(listener) == s)
+        sock_wait(s, 0, 1000);
     blocking_leave();
     if (c == RT_BAD_SOCKET)
         return -1;
+    sock_waits(c, 1); /* it may take the listener's way */
     sock_ready(c);
     return sock_add(c);
+}
+
+/* After a read or a write that failed: whether it was only a connection used without waiting (net.try) that
+   can go on now, after a wait as long as its timeout allows. */
+static int sock_wait_again(rt_socket s, int writes) {
+#ifdef _WIN32
+    if (WSAGetLastError() != WSAEWOULDBLOCK)
+        return 0;
+    DWORD ms = 0;
+    int size = sizeof ms;
+    getsockopt(s, SOL_SOCKET, writes ? SO_SNDTIMEO : SO_RCVTIMEO, (char *)&ms, &size);
+    return sock_wait(s, writes, ms == 0 ? -1 : (int)ms);
+#else
+    if (errno == EINTR)
+        return 1;
+    if ((errno != EAGAIN && errno != EWOULDBLOCK) || !(fcntl(s, F_GETFL, 0) & O_NONBLOCK))
+        return 0; /* one that waits: its time limit is over */
+    struct timeval limit = { 0, 0 };
+    socklen_t size = sizeof limit;
+    getsockopt(s, SOL_SOCKET, writes ? SO_SNDTIMEO : SO_RCVTIMEO, &limit, &size);
+    int64_t ms = (int64_t)limit.tv_sec * 1000 + (limit.tv_usec + 999) / 1000;
+    return sock_wait(s, writes, ms == 0 ? -1 : ms > 0x7FFFFFFF ? 0x7FFFFFFF : (int)ms);
+#endif
+}
+
+/* net.try: reads (0), writes (1) or accepts (2) what can be at once: how many bytes, or the connection's handle; -1 when it
+   fails, -2 when it would have to wait. */
+LARVA_API int64_t larva_net_try(int64_t handle, int64_t what, int64_t *bytes, int64_t offset, int64_t count) {
+    rt_socket s = sock_of(handle);
+    if (s == RT_BAD_SOCKET || offset < 0 || count < 0 || offset > bytes[0] || count > bytes[0] - offset)
+        return -1;
+    if (what == 2) {
+        sock_waits(s, 0);
+        rt_socket c = accept(s, NULL, NULL);
+        if (c == RT_BAD_SOCKET)
+            return sock_would_wait() ? -2 : -1;
+        sock_waits(c, 1);
+        sock_ready(c);
+        return sock_add(c);
+    }
+    if (count == 0)
+        return 0;
+    int size = (int)(count > 0x7FFFFFFF ? 0x7FFFFFFF : count);
+    char *at = (char *)(bytes + 1) + offset;
+#ifdef _WIN32
+    sock_waits(s, 0); /* the calls that wait (stream.read and stream.write) then wait themselves */
+    int flags = 0;
+#else
+    int flags = MSG_DONTWAIT;
+#ifndef __linux__
+    if (what == 1)
+        sock_waits(s, 0); /* macOS takes no notice of MSG_DONTWAIT in a send */
+#endif
+#endif
+    int64_t done = what == 0 ? recv(s, at, size, flags) : send(s, at, size, flags | RT_SEND_FLAGS);
+    return done >= 0 ? done : sock_would_wait() ? -2 : -1;
+}
+
+/* ── Waiting for many connections at once ──────────────────────────
+ * net.watch asks the system to tell once about a socket, net.poll waits for what it tells: the cost is that of the sockets
+ * that can go on, not of the ones that wait. epoll on Linux, kqueue on macOS; on Windows a completion port with the
+ * request WSAPoll itself makes (IOCTL_AFD_POLL), one for each thing watched. Closing a socket takes its watches away. */
+#ifdef _WIN32
+typedef struct {
+    LARGE_INTEGER timeout;
+    ULONG count, exclusive;
+    struct { HANDLE handle; ULONG events; LONG status; } one;
+} rt_afd_poll;
+typedef struct {
+    struct { union { LONG status; void *pointer; } u; ULONG_PTR information; } io; /* IO_STATUS_BLOCK */
+    rt_afd_poll info;
+    int64_t token;
+} rt_asked;
+typedef LONG (NTAPI *rt_device_control)(HANDLE, HANDLE, void *, void *, void *, ULONG, void *, ULONG, void *, ULONG);
+typedef struct { USHORT length, maximum; wchar_t *text; } rt_nt_name;
+typedef struct { ULONG length; HANDLE root; rt_nt_name *name; ULONG attributes; void *security, *quality; } rt_nt_attributes;
+typedef LONG (NTAPI *rt_create_file)(HANDLE *, ULONG, rt_nt_attributes *, void *, LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, void *, ULONG);
+static HANDLE poll_port, poll_device;
+static rt_device_control device_control;
+#else
+static int poll_queue = -1, wake_pipe[2] = { -1, -1 };
+#endif
+
+/* Makes what net.poll waits on, once: whether it is there. */
+static int poll_ready(void) {
+    net_init();
+    HANDLE_LOCK();
+#ifdef _WIN32
+    if (!poll_port) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        rt_create_file create = (rt_create_file)(void *)GetProcAddress(ntdll, "NtCreateFile");
+        device_control = (rt_device_control)(void *)GetProcAddress(ntdll, "NtDeviceIoControlFile");
+        static wchar_t path[] = L"\\Device\\Afd\\Larva";
+        rt_nt_name name = { (USHORT)(sizeof path - sizeof(wchar_t)), (USHORT)sizeof path, path };
+        rt_nt_attributes attributes = { sizeof attributes, NULL, &name, 0, NULL, NULL };
+        struct { void *status; ULONG_PTR information; } io = { 0 };
+        HANDLE device = NULL;
+        if (create && device_control
+            && create(&device, SYNCHRONIZE, &attributes, &io, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, 1 /* FILE_OPEN */, 0, NULL, 0) >= 0) {
+            HANDLE port = CreateIoCompletionPort(device, NULL, 0, 1);
+            if (port) {
+                poll_device = device;
+                poll_port = port;
+            } else
+                CloseHandle(device);
+        }
+    }
+    int ready = poll_port != NULL;
+#else
+    if (poll_queue < 0 && pipe(wake_pipe) == 0) {
+        for (int i = 0; i < 2; i++) {
+            fcntl(wake_pipe[i], F_SETFD, FD_CLOEXEC);
+            sock_waits(wake_pipe[i], 0);
+        }
+#ifdef __linux__
+        int queue = epoll_create1(EPOLL_CLOEXEC);
+        struct epoll_event wake;
+        memset(&wake, 0, sizeof wake);
+        wake.events = EPOLLIN;
+        if (queue >= 0 && epoll_ctl(queue, EPOLL_CTL_ADD, wake_pipe[0], &wake) == 0)
+            poll_queue = queue;
+#else
+        int queue = kqueue();
+        struct kevent wake;
+        EV_SET(&wake, wake_pipe[0], EVFILT_READ, EV_ADD, 0, 0, NULL);
+        if (queue >= 0 && kevent(queue, &wake, 1, NULL, 0, NULL) == 0) {
+            fcntl(queue, F_SETFD, FD_CLOEXEC);
+            poll_queue = queue;
+        }
+#endif
+        else {
+            if (queue >= 0)
+                close(queue);
+            close(wake_pipe[0]);
+            close(wake_pipe[1]);
+            wake_pipe[0] = wake_pipe[1] = -1;
+        }
+    }
+    int ready = poll_queue >= 0;
+#endif
+    HANDLE_UNLOCK();
+    return ready;
+}
+
+#ifdef __linux__
+static int epoll_arm(int s, int64_t handle, int armed) {
+    struct epoll_event event;
+    memset(&event, 0, sizeof event);
+    event.events = EPOLLONESHOT | (armed & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (armed & 2 ? EPOLLOUT : 0);
+    event.data.u64 = (uint64_t)handle;
+    return epoll_ctl(poll_queue, EPOLL_CTL_MOD, s, &event) == 0 || (errno == ENOENT && epoll_ctl(poll_queue, EPOLL_CTL_ADD, s, &event) == 0);
+}
+#endif
+
+LARVA_API int64_t larva_net_watch(int64_t handle, int64_t what) {
+    if ((what != 1 && what != 2) || !poll_ready())
+        return -1;
+    HANDLE_LOCK();
+    rt_socket s = sock_of(handle);
+    if (s == RT_BAD_SOCKET) {
+        HANDLE_UNLOCK();
+        return -1;
+    }
+    int64_t i = handle & ~SOCKET_TAG;
+    rt_watch *watch = &watch_chunks[i / IO_CHUNK][i % IO_CHUNK];
+    int done = 1;
+#ifdef _WIN32
+    if (!(watch->armed & what)) { /* one asked for before and not told yet (its wait ended by its time limit) still holds */
+        rt_asked *asked = (rt_asked *)calloc(1, sizeof(rt_asked));
+        SOCKET base = s;
+        DWORD size = 0;
+        done = asked != NULL;
+        if (done) {
+            WSAIoctl(s, 0x48000022 /* SIO_BASE_HANDLE */, NULL, 0, &base, sizeof base, &size, NULL, NULL);
+            asked->token = handle * 4 + what;
+            asked->info.timeout.QuadPart = 0x7FFFFFFFFFFFFFFF;
+            asked->info.count = 1;
+            asked->info.one.handle = (HANDLE)base;
+            /* To read: data, the other end's close, an abort, this end's close, a connection to accept, a failed one. */
+            asked->info.one.events = what == 1 ? 0x1 | 0x8 | 0x10 | 0x20 | 0x80 | 0x100 : 0x4 | 0x10 | 0x20 | 0x100;
+            LONG status = device_control(poll_device, NULL, NULL, asked, &asked->io, 0x00012024 /* IOCTL_AFD_POLL */,
+                &asked->info, sizeof asked->info, &asked->info, sizeof asked->info);
+            if (status < 0) {
+                free(asked);
+                done = 0;
+            } else { /* told through the port, also when it can go on already */
+                watch->armed |= (int)what;
+                watch->asked[what - 1] = asked;
+            }
+        }
+    }
+#elif defined(__linux__)
+    watch->armed |= (int)what;
+    done = epoll_arm(s, handle, watch->armed);
+#else
+    struct kevent event;
+    EV_SET(&event, s, what == 1 ? EVFILT_READ : EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, (void *)(intptr_t)(handle * 4 + what));
+    done = kevent(poll_queue, &event, 1, NULL, 0, NULL) == 0;
+    (void)watch;
+#endif
+    HANDLE_UNLOCK();
+    return done ? 0 : -1;
+}
+
+LARVA_API int64_t larva_net_wake(void) {
+    if (!poll_ready())
+        return -1;
+#ifdef _WIN32
+    return PostQueuedCompletionStatus(poll_port, 0, 0, NULL) ? 0 : -1;
+#else
+    char one = 1;
+    return write(wake_pipe[1], &one, 1) == 1 || sock_would_wait() ? 0 : -1;
+#endif
+}
+
+/* Waits up to `timeout` ms (< 0: as long as it takes) for what was watched, and writes `handle * 4 + what` of those that can
+   go on into told[0..], 8 bytes each: how many; 0 on a timeout or a wake, -1 when it cannot wait. */
+LARVA_API int64_t larva_net_poll(int64_t *told, int64_t timeout) {
+    if (!poll_ready())
+        return -1;
+    int64_t *out = told + 1;
+    int64_t count = 0;
+    int room = told[0] / 8 > 64 ? 64 : (int)(told[0] / 8);
+    int ms = timeout < 0 ? -1 : timeout > 0x7FFFFFFE ? 0x7FFFFFFE : (int)timeout;
+#ifdef _WIN32
+    OVERLAPPED_ENTRY got[64];
+    ULONG n = 0;
+    if (room < 1)
+        return -1;
+    BLOCKING_ENTER();
+    BOOL some = GetQueuedCompletionStatusEx(poll_port, got, (ULONG)room, &n, ms < 0 ? INFINITE : (DWORD)ms, FALSE);
+    blocking_leave();
+    if (!some)
+        return 0;
+    for (ULONG i = 0; i < n; i++) {
+        rt_asked *asked = (rt_asked *)got[i].lpOverlapped;
+        if (!asked)
+            continue; /* a wake */
+        int64_t handle = asked->token >> 2, what = asked->token & 3, index = handle & ~SOCKET_TAG;
+        HANDLE_LOCK();
+        rt_watch *watch = &watch_chunks[index / IO_CHUNK][index % IO_CHUNK];
+        int mine = watch->asked[what - 1] == asked; /* not when the socket was closed: the handle may be another's */
+        if (mine) {
+            watch->asked[what - 1] = NULL;
+            watch->armed &= ~(int)what;
+        }
+        HANDLE_UNLOCK();
+        if (mine)
+            out[count++] = asked->token;
+        free(asked);
+    }
+#else
+#ifdef __linux__
+    struct epoll_event got[64];
+    room /= 2; /* one may be told twice: it can be read and written */
+#else
+    struct kevent got[64];
+    struct timespec limit = { ms / 1000, (long)(ms % 1000) * 1000000 };
+#endif
+    if (room < 1)
+        return -1;
+    BLOCKING_ENTER();
+#ifdef __linux__
+    int n = epoll_wait(poll_queue, got, room, ms);
+#else
+    int n = kevent(poll_queue, NULL, 0, got, room, ms < 0 ? NULL : &limit);
+#endif
+    blocking_leave();
+    for (int i = 0; i < n; i++) {
+#ifdef __linux__
+        int64_t handle = (int64_t)got[i].data.u64;
+#else
+        int64_t handle = (int64_t)(intptr_t)got[i].udata;
+#endif
+        if (handle == 0) { /* a wake */
+            char dropped[64];
+            while (read(wake_pipe[0], dropped, sizeof dropped) > 0) { }
+            continue;
+        }
+#ifdef __linux__
+        int can = (got[i].events & ~(uint32_t)EPOLLOUT ? 1 : 0) | (got[i].events & ~(uint32_t)(EPOLLIN | EPOLLRDHUP) ? 2 : 0);
+        int64_t index = handle & ~SOCKET_TAG;
+        HANDLE_LOCK();
+        rt_watch *watch = &watch_chunks[index / IO_CHUNK][index % IO_CHUNK];
+        rt_socket s = sock_of(handle);
+        can &= watch->armed;
+        watch->armed &= ~can;
+        if (watch->armed && s != RT_BAD_SOCKET)
+            epoll_arm(s, handle, watch->armed); /* the other one is still waited for */
+        HANDLE_UNLOCK();
+        if (can & 1)
+            out[count++] = handle * 4 + 1;
+        if (can & 2)
+            out[count++] = handle * 4 + 2;
+#else
+        out[count++] = handle;
+#endif
+    }
+#endif
+    return count;
 }
 
 LARVA_API int64_t larva_net_port(int64_t handle) {
@@ -7678,7 +8037,8 @@ LARVA_API int64_t larva_stream_read(int64_t handle, int64_t *bytes, int64_t offs
         if (count == 0)
             return 0;
         BLOCKING_ENTER();
-        int64_t got = recv(s, (char *)(bytes + 1) + offset, (int)(count > 0x7FFFFFFF ? 0x7FFFFFFF : count), 0);
+        int64_t got;
+        while ((got = recv(s, (char *)(bytes + 1) + offset, (int)(count > 0x7FFFFFFF ? 0x7FFFFFFF : count), 0)) < 0 && sock_wait_again(s, 0)) { }
         blocking_leave();
         return got < 0 ? -1 : got;
     }
@@ -7711,6 +8071,8 @@ LARVA_API int64_t larva_stream_write(int64_t handle, const int64_t *bytes, int64
         BLOCKING_ENTER();
         while (done < count) {
             int64_t sent = send(s, (const char *)(bytes + 1) + offset + done, (int)(count - done > 0x7FFFFFFF ? 0x7FFFFFFF : count - done), RT_SEND_FLAGS);
+            if (sent < 0 && sock_wait_again(s, 1))
+                continue;
             if (sent <= 0) {
                 done = -1;
                 break;
