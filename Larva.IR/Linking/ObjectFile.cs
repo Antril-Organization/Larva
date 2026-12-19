@@ -33,12 +33,12 @@ namespace Larva.IR.Linking
     /// payload = gcMode:4 capabilities:uv plugin:name module         (module: IrEncoder format)
     ///           count:uv { path:name text:name }  count:uv { dependency:name }  [native:uv count:uv { id:name }]
     /// </code>
-    /// Version 1 (no flags, declarations or dependencies) is still read.
+    /// Version 1 (no flags, declarations or dependencies), 2 (no attributes) and 3 (no enums in types) are still read.
     /// </summary>
     public static class ObjectFile
     {
         public const string Extension = ".lvo";
-        public const byte Version = 3;
+        public const byte Version = 4;
         private const byte Compressed = 1;
         private static readonly byte[] Magic = "LRVO"u8.ToArray();
 
@@ -95,7 +95,7 @@ namespace Larva.IR.Linking
             if (file.Length < Magic.Length + 1 || !file[..Magic.Length].SequenceEqual(Magic))
                 throw new InvalidDataException("not a Larva object (missing LRVO header)");
             byte version = file[Magic.Length];
-            if (version is not (1 or 2 or Version))
+            if (version is not (1 or 2 or 3 or Version))
                 throw new InvalidDataException($"unsupported object version {version} (expected {Version})");
             var payload = file[(Magic.Length + 1)..];
             byte[]? unpacked = null;

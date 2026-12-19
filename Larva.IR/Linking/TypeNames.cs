@@ -65,6 +65,8 @@ namespace Larva.IR.Linking
             string name = text[start..at];
             if (Primitives.TryGetValue(name, out var primitive))
                 return primitive;
+            if (name.IndexOf('@') is > 0 and var mark && Primitives.TryGetValue(name[..mark], out var number))
+                return (PrimitiveType)number with { Enum = name[(mark + 1)..] }; // an enum: `u8@Game.Color`
             if (!structs.TryGetValue(name, out int id))
                 return null;
             var arguments = new List<IrType>();

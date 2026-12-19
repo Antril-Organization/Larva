@@ -58,6 +58,13 @@ namespace Larva.Hir.Lowering
                 if (Function(valueName, arity) is int valueFunction)
                     Implementations.Add(new Implementation(requirement + fallback + fallback, valueFunction));
             }
+            // An enum has a ToString() of its own (its member's name), and no interface that says so.
+            foreach (var info in Types.Where(t => t.IsEnum && t.GenericCount == 0))
+            {
+                int own = info.Definition.Methods.FindIndex(m => !m.IsStatic && m.Name == "ToString" && m.Parameters.Count == 0);
+                if (own >= 0 && MethodFunctions.TryGetValue(H.MemberToken.Def(info.Index, own), out int named))
+                    Implementations.Add(new Implementation(kinds[2].Requirement, named));
+            }
             if (Method(records, "Same", 2) is var same and >= 0)
                 ValueEquality(kinds[0].Requirement, H.MemberToken.Def(records, same), hashable);
         }
