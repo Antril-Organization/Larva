@@ -273,6 +273,7 @@ namespace Larva.Driver
                         Compilation = options.Compilation,
                         BoundsCheckElimination = options.BoundsCheckElimination,
                         SymbolPrefix = ExecutableBuilder.SymbolPrefix,
+                        Debug = options.Debug && !library,
                     });
                     if (!direct.Success)
                         return (false, direct.ToString());
@@ -289,6 +290,7 @@ namespace Larva.Driver
                         Cpu = options.Cpu,
                         SymbolPrefix = ExecutableBuilder.SymbolPrefix,
                         PreciseStackRoots = false,
+                        Debug = options.Debug && !library,
                     }, library ? "plugin" : "program");
                     if (!compiled.Success)
                         return (false, compiled.ToString());
@@ -304,7 +306,7 @@ namespace Larva.Driver
                 string runtimeLibrary = Path.Combine(work, "larva_rt.lib");
                 var (ok, log) = library
                     ? toolchain.LinkLibrary([obj], output, exports, runtimeLibrary, [])
-                    : toolchain.LinkProgram([obj], output, runtimeLibrary, [], exports);
+                    : toolchain.LinkProgram([obj], output, runtimeLibrary, [], exports, options.Debug);
                 if (!ok)
                     return (false, $"linking failed\n{log}");
                 string folder = Path.GetDirectoryName(Path.GetFullPath(output))!;

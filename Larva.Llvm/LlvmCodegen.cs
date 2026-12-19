@@ -204,6 +204,9 @@ namespace Larva.Llvm
             functionTypes = new LLVMTypeRef[module.Functions.Length];
         }
 
+        /// <summary>What a debugger reads; null when nobody asked (<see cref="LlvmOptions.Debug"/>).</summary>
+        internal DebugInfo? Debug { get; set; }
+
         /// <summary>Functions left out (see <see cref="LlvmResult.Skipped"/>).</summary>
         public Dictionary<string, string> Skipped { get; } = [];
 
@@ -236,6 +239,7 @@ namespace Larva.Llvm
                     functions[f].Linkage = LLVMLinkage.LLVMAvailableExternallyLinkage;
                 }
             }
+            Debug?.Finish();
         }
 
         private string? Unsupported(IrFunction function)
@@ -1318,8 +1322,10 @@ namespace Larva.Llvm
                     bounds = BoundsAnalysis.Run(function, module);
                 entry = fn.AppendBasicBlock("entry");
                 b.PositionAtEnd(entry);
+                cg.Debug?.Begin(function, fn, b);
                 for (int l = 0; l < function.Locals.Length; l++)
                     locals[l] = b.BuildAlloca(cg.ValueType(function.Locals[l].Type), Name(l));
+                cg.Debug?.Locals(function, locals, entry);
                 for (int l = 0; l < function.Locals.Length; l++)
                 {
                     foreach (var (path, _, _) in Owned(function.Locals[l].Type, []))
@@ -1369,17 +1375,22 @@ namespace Larva.Llvm
                 for (int i = 0; i < function.Blocks.Length; i++)
                 {
                     b.PositionAtEnd(blocks[i]);
+                    cg.Debug?.At(function.PositionOf(i, 0), b);
                     if (Has(GcCapabilities.Tracing) && (loopHeaders.Contains(i) || i == 0 && entryPoll))
                         cg.Poll(fn);
                     var block = function.Blocks[i];
                     for (int s = 0; s < block.Statements.Length; s++)
                     {
                         current = new Location(i, s);
+                        if (s > 0)
+                            cg.Debug?.At(function.PositionOf(i, s), b);
                         Statement(block.Statements[s]);
                     }
                     current = new Location(i, block.Statements.Length);
+                    cg.Debug?.At(function.PositionOf(i, block.Statements.Length), b);
                     Terminator(block.Terminator);
                 }
+                cg.Debug?.At(null, b);
 
                 b.PositionAtEnd(entry);
                 if ((cleanup.Handle != IntPtr.Zero || incomingPayload.Handle != IntPtr.Zero) && !cg.flagExceptions)
@@ -1390,6 +1401,7 @@ namespace Larva.Llvm
                     EmitCleanup();
                 if (usesExceptions && !cg.flagExceptions)
                     LLVM.SetPersonalityFn(fn, cg.personality);
+                cg.Debug?.End(b);
             }
 
             private string Name(int local) => function.Locals[local].Name is { } name ? $"{name}" : $"_{local}";
