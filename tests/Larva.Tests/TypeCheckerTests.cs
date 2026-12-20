@@ -61,13 +61,15 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Globals_hold_plain_data_or_copyable_handles()
     {
-        var module = new IrModule([PointDef], [])
+        var module = new IrModule([PointDef, new StructDef("Held", I32, IrType.Gc(Point)), new StructDef("Owner", I32, IrType.Box(I32))], [])
         {
             Globals =
             [
                 new GlobalDef("count", I32, 7),
                 new GlobalDef("origin", Point),
                 new GlobalDef("shared", IrType.Gc(Point)),
+                new GlobalDef("held", IrType.Struct(1)), // a struct of handles, as a handle
+                new GlobalDef("owner", IrType.Struct(2)),
                 new GlobalDef("slot", IrType.Param(0)) { GenericCount = 1 },
                 new GlobalDef("undeclared", IrType.Box(IrType.Param(0))),
                 new GlobalDef("owned", IrType.Box(I32)),
@@ -77,6 +79,7 @@ public sealed class TypeCheckerTests
         };
         Assert.Equal(
         [
+            "TypeMismatch in owner: global `owner` is `Owner`: globals hold plain data, or a copyable handle or reference (no owned values)",
             "TypeMismatch in undeclared: global `undeclared` uses type parameters it does not declare",
             "TypeMismatch in owned: global `owned` is `box i32`: globals hold plain data, or a copyable handle or reference (no owned values)",
             "TypeMismatch in borrowed: global `borrowed` is `&mut i32`: globals hold plain data, or a copyable handle or reference (no owned values)",

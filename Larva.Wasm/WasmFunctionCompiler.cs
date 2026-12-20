@@ -693,19 +693,23 @@ namespace Larva.Wasm
                     int value = Operand(store.Value);
                     // The old value loses its owner once the new one is in place: its destructor sees the global
                     // already changed, not itself still there.
-                    int old = int.MinValue;
-                    if (Has(GcCapabilities.RefCounting) && type.Unoptional() is GcType)
+                    List<int> old = [];
+                    if (Has(GcCapabilities.RefCounting))
                     {
-                        old = Temp();
-                        c.LocalGet(Fp);
-                        c.I32(cg.GlobalAddress[store.Global]);
-                        c.I64Load();
-                        c.I64Store(old);
+                        foreach (int offset in Layouts.Of(type, module)!.GcOffsets)
+                        {
+                            old.Add(Temp());
+                            c.LocalGet(Fp);
+                            c.I32(cg.GlobalAddress[store.Global] + offset);
+                            c.I64Load();
+                            c.I64Store(old[^1]);
+                        }
                     }
                     CopyTemp(() => c.I32(cg.GlobalAddress[store.Global]), value, size);
-                    if (old != int.MinValue)
+                    UpdateFlags(moves.MovedBy([store.Value], current).ToList(), null);
+                    foreach (int handle in old)
                     {
-                        LoadTemp(old);
+                        LoadTemp(handle);
                         c.I32WrapI64();
                         c.Call(cg.Runtime("larva_gc_release"));
                     }
@@ -1386,6 +1390,17 @@ namespace Larva.Wasm
                         LoadTemp(temp);
                         c.I32WrapI64();
                         c.Call(cg.Runtime("larva_gc_retain")); // the copy is a new owner
+                    }
+                    else if (Has(GcCapabilities.RefCounting))
+                    {
+                        // ... of every handle a struct holds.
+                        foreach (int offset in Layouts.Of(type, module)!.GcOffsets)
+                        {
+                            FrameAddress(temp);
+                            c.I64Load(offset);
+                            c.I32WrapI64();
+                            c.Call(cg.Runtime("larva_gc_retain"));
+                        }
                     }
                     return temp;
                 }

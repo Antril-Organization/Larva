@@ -15,11 +15,11 @@ namespace Larva.IR.Analysis
                 case OptionalType { Inner: GcType }:
                     yield return root;
                     break;
-                case StructType { Arguments.Length: 0 } st when depth < 8:
+                case StructType st when depth < 32:
                     var def = module.Structs[st.Id];
                     for (int f = 0; f < def.Fields.Length; f++)
                     {
-                        foreach (var place in Of(root.Field(f), def.Fields[f], module, depth + 1))
+                        foreach (var place in Of(root.Field(f), def.Fields[f].Substitute(st.Arguments), module, depth + 1))
                             yield return place;
                     }
                     break;

@@ -1282,6 +1282,23 @@ namespace Larva.Hir.Lowering
                 Implementations.Add(new Implementation(requirement, MethodFunctions[method]));
             var typeHandle = Lower(kit.TypeType, "reflection", new GenericContext(0));
             var root = Lower(kit.AnyNullable, "reflection", new GenericContext(0));
+            // An interface's value is an object already, and every interface is the same IR type: as an any it is itself, and
+            // back it is the object (null fails). Which interface is asked for is not known here, so an object without it is
+            // only said when one of its methods is called.
+            if (root is OptionalType { Inner: var any } && any != RootHandle)
+            {
+                var b = new FunctionBuilder("$box.interface", root) { Unsafe = true, Linkage = Linkage.Internal };
+                int value = b.Argument(RootHandle, "value");
+                int given = b.Local(any, null, mutable: true);
+                b.Assign(given, Rvalue.HandleCast(Operand.Copy(value), any)).Assign(FunctionBuilder.ReturnPlace, Rvalue.Wrap(Operand.Copy(given))).Return();
+                Implementations.Add(new Implementation("$box", AddFunction(b.Build())));
+
+                b = new FunctionBuilder("$unbox.interface", RootHandle) { Unsafe = true, Linkage = Linkage.Internal };
+                value = b.Argument(root, "value");
+                given = b.Local(any, null, mutable: true);
+                b.Assign(given, Rvalue.Unwrap(Operand.Copy(value))).Assign(FunctionBuilder.ReturnPlace, Rvalue.HandleCast(Operand.Copy(given), RootHandle)).Return();
+                Implementations.Add(new Implementation("$unbox", AddFunction(b.Build())));
+            }
             // A nullable handle (`C?` of a class, `?gc S`): its type is the class's; boxing keeps null.
             {
                 var b = new FunctionBuilder("$typeof.optional", typeHandle) { Unsafe = true, Linkage = Linkage.Internal };

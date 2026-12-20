@@ -87,7 +87,7 @@ public sealed class LoweringConstructTests : CheckedTest
     /// <c>p is Point(1, _)</c> and <c>p is Point { X: 1 }</c> where <c>p</c> is a <c>Point</c> (a struct) and the pattern names
     /// that same type: nothing to test, the members are matched as with no type named.
     /// </summary>
-    [Fact(Skip = "bug: a PositionalPattern or PropertyPattern that names the struct type its value already has lowers without an error to IR that fails the type check (`a handle cast goes between gc handles to structs, not Cx.Point -> gc Larva.Object`): Narrow() tests the type of a value that is not an object")]
+    [Fact]
     public void A_pattern_that_names_the_struct_type_of_its_value_matches_its_members()
     {
         var p = new HirProgram("Cx");

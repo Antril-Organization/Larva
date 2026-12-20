@@ -56,6 +56,35 @@ public sealed class GcTests : CheckedTest
         Check("RC: no root maps", rc.Functions.All(f => f.GcRoots.Length == 0));
     }
 
+    /// <summary>A global of a struct that holds a handle owns it: what is stored moves in, a read counts it, the old one goes.</summary>
+    [Fact]
+    public void RefCount_mode_counts_the_handles_of_a_struct_global()
+    {
+        IrType held = IrType.Struct(0);
+        var f = new FunctionBuilder("main", IrType.I32);
+        int read = f.Local(held, mutable: true), sum = f.Local(IrType.I32, mutable: true);
+        f.Assign(sum, Int(0));
+        for (int i = 1; i <= 3; i++)
+        {
+            int handle = f.Local(IrType.Gc(IrType.I32)), next = f.Local(held, mutable: true), part = f.Local(IrType.I32);
+            f.Assign(handle, new AllocRvalue(AllocKind.Gc, Int(i)))
+             .Assign(next, Rvalue.ZeroFiller(held)).Assign(new Place(next).Field(0), Int(i * 10)).Assign(new Place(next).Field(1), Move(handle))
+             .StoreGlobal(0, Move(next))
+             .Assign(read, Rvalue.ReadGlobal(0))
+             .Assign(part, Copy(new Place(read).Field(1).Deref()))
+             .Assign(sum, Rvalue.Binary(BinaryOp.Add, Copy(sum), Copy(part)));
+        }
+        f.Assign(FunctionBuilder.ReturnPlace, Copy(sum)).Return();
+        var module = new IrModule([new StructDef("Held", IrType.I32, IrType.Gc(IrType.I32))], [f.Build()])
+        {
+            Globals = [new GlobalDef("last", held)],
+        };
+        var vm = new Larva.Runtime.Vm.Interpreter(Compile(module, GcConfig.RefCount));
+        Check("main() = 1 + 2 + 3", Equals(vm.Run("main"), 6L), vm.Stats.ToString());
+        Check("only the object the global keeps is left", vm.Heap.Live.Count(x => x.Kind == Larva.Runtime.Vm.AllocationKind.Gc) == 1,
+            $"{vm.Heap.Live.Count(x => x.Kind == Larva.Runtime.Vm.AllocationKind.Gc)} left");
+    }
+
     // ── Arena ──
 
     [Fact]
