@@ -20,8 +20,7 @@ into namespace System.Text
 			if (capacity < length + more)
 				capacity = length + more;
 			u8[] bigger = new u8[capacity];
-			loop (i32 i = 0..length)
-				bigger[i] = buffer[i];
+			Array.Copy(buffer, 0, bigger, 0, length);
 			buffer = bigger;
 		}
 

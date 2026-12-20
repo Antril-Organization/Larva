@@ -348,8 +348,8 @@ into namespace System.Web.Server
 				if (protocol != "HTTP/1.1" && protocol != "HTTP/1.0")
 					throw new HttpException(505, "not HTTP/1.1");
 				str target = parts[1];
-				loop (u8 c in target.Units())
-					if (c <= 32 || c == 127)
+				loop (i32 i = 0..target.Length)
+					if (target.At(i) <= 32 || target.At(i) == 127)
 						throw new HttpException(400, "the path has a control character");
 				HttpHeaders headers = reader.ReadHeaders(MaxHead);
 				// An address written whole: its host is the request's.

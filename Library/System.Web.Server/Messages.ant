@@ -8,6 +8,7 @@ import System.IO;
 import System.IO.Compression;
 import System.Net;
 import System.Text;
+import System.Threading;
 import System.Web.Components;
 
 into namespace System.Web.Server
@@ -508,6 +509,35 @@ into namespace System.Web.Server
 			}
 	}
 
+	/// The time as the header Date has it, made once a second.
+	static class HttpDate
+	{
+		Mutex guard = new Mutex();
+		i64 second = -1;
+		str text = "";
+
+		public:
+			Now() : str
+			{
+				DateTime now = DateTime.UtcNow;
+				i64 at = now.Ticks / 10000000;
+				guard.Lock();
+				try
+				{
+					if (at != second)
+					{
+						text = now.ToString("R");
+						second = at;
+					}
+					return text;
+				}
+				finally
+				{
+					guard.Unlock();
+				}
+			}
+	}
+
 	/// What the server answers. It is kept until the handler ends (its length is then known, and it can be compressed), or
 	/// sent as it is written after Start.
 	public final class WebResponse
@@ -564,7 +594,10 @@ into namespace System.Web.Server
 		/// What is left to send of the length the head says (-1: it says none).
 		i64 owed = -1;
 
-		WriteHead(i64 length)
+		WriteHead(i64 length) => WriteHead(length, new u8[0]);
+
+		/// The head, and with it the whole body when it is known already: a short one in the same write.
+		WriteHead(i64 length, u8[] body)
 		{
 			started = true;
 			request.Answered = true;
@@ -572,7 +605,7 @@ into namespace System.Web.Server
 				owed = length;
 			StringBuilder head = new StringBuilder();
 			head.Append("HTTP/1.1 ").Append((i64)Status).Append(" ").Append(Reason(Status)).Append("\r\n");
-			head.Append("Date: ").Append(DateTime.UtcNow.ToString("R")).Append("\r\n");
+			head.Append("Date: ").Append(HttpDate.Now()).Append("\r\n");
 			if (!Bodiless(Status))
 			{
 				Headers.Remove("Content-Length");
@@ -591,7 +624,17 @@ into namespace System.Web.Server
 				head.Append(KeepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
 			Headers.WriteTo(head);
 			head.Append("\r\n");
-			connection.Write(head.ToString().Units());
+			if (body.Length == 0 || body.Length > 16384)
+			{
+				connection.Write(head.Bytes(), 0, head.Length);
+				if (body.Length > 0)
+					connection.Write(body, 0, body.Length);
+				return;
+			}
+			u8[] both = new u8[head.Length + body.Length];
+			Array.Copy(head.Bytes(), 0, both, 0, head.Length);
+			Array.Copy(body, 0, both, head.Length, body.Length);
+			connection.Write(both, 0, both.Length);
 		}
 
 		static Compressible(str type) : bool =>
@@ -723,11 +766,7 @@ into namespace System.Web.Server
 					else if (Bodiless(Status))
 						WriteHead(0);
 					else
-					{
-						WriteHead(body.Length);
-						if (body.Length > 0)
-							connection.Write(body, 0, body.Length);
-					}
+						WriteHead(body.Length, body);
 				}
 				else if (chunked && !headOnly)
 					connection.Write("0\r\n\r\n".Units());
