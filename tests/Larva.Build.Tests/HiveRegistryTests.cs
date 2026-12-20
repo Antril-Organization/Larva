@@ -369,6 +369,91 @@ public sealed class HiveRegistryTests : IDisposable
     }
 
     [Fact]
+    public void A_pre_release_is_installed_only_when_one_is_asked_for()
+    {
+        var registry = new Memory("mem");
+        foreach (string version in new[] { "1.0.0", "1.1.0-rc.2", "1.1.0-rc.10", "1.1.0-beta" })
+            Publish(registry, "T/B", version);
+        Publish(registry, "T/New", "0.1.0-alpha");
+        Publish(registry, "T/Any", "1.0.0", [new HiveDependency("T/B", "")]);
+        Assert.Equal(["1.0.0", "1.1.0-beta", "1.1.0-rc.2", "1.1.0-rc.10"], registry.Index(Ref("T/B"))!.Versions.Select(v => v.Version));
+        string Chosen(params string[] wanted) => new HiveInstaller(Cache(), [registry], requireSignatures: false).Install([.. wanted.Select(Ref)], null).Find("T/B")!.Version;
+        Assert.Equal("1.0.0", Chosen("T/B"));
+        Assert.Equal("1.0.0", Chosen("T/B@^1.0"));
+        Assert.Equal("1.1.0-rc.10", Chosen("T/B@^1.1.0-beta"));
+        Assert.Equal("1.1.0-rc.2", Chosen("T/B@1.1.0-rc.2"));
+        // A package that takes any version takes the pre-release the project asks for.
+        Assert.Equal("1.1.0-rc.10", Chosen("T/Any", "T/B@^1.1.0-rc.1"));
+        Assert.Equal("no version of T/New in mem fits every requirement: the project wants any (published: 0.1.0-alpha)",
+            Refused(() => new HiveInstaller(Cache(), [registry], false).Install([Ref("T/New")], null)));
+        // Both are installed now; a build that wants any takes the release, newest first otherwise.
+        Assert.Equal(["1.1.0-rc.10", "1.1.0-rc.2", "1.0.0"], Cache().Versions(Ref("T/B")));
+    }
+
+    [Fact]
+    public void A_folder_registry_is_searched_by_name_and_description_and_withdraws_versions()
+    {
+        var folder = new HiveFolderProvider(At("found"));
+        void Add(string id, string version, string? about) => folder.Publish(Ref(id), new HiveIndexVersion { Version = version, File = $"{version}/x.hive", Sha256 = new string('0', 64), Description = about }, [1], null);
+        Add("Ana/Json", "1.0", "Reads text");
+        Add("Ana/Json", "2.0.0-rc.1", "Reads JSON");
+        Add("Bob/Tables", "0.1", "Tables from json and csv");
+        Add("Bob/Plain", "3.0", null);
+        string Found(string text, int limit = 10) => folder.Search(text, limit) is var found ? string.Join(", ", found.Packages.Select(p => $"{p.Package} {p.Version}")) + $" of {found.Total}" : "";
+        Assert.Equal("Ana/Json 1.0, Bob/Tables 0.1 of 2", Found("json"));
+        Assert.Equal("Bob/Tables 0.1 of 1", Found("bob CSV"));
+        Assert.Equal("Ana/Json 1.0, Bob/Plain 3.0, Bob/Tables 0.1 of 3", Found(""));
+        Assert.Equal("Ana/Json 1.0 of 3", Found(" ", 1));
+        Assert.Equal(" of 0", Found("nothing"));
+
+        folder.SetYanked(Ref("Ana/Json"), "1.0", yanked: true);
+        Assert.Equal([true, false], folder.Index(Ref("Ana/Json"))!.Versions.Select(v => v.Yanked));
+        Assert.Equal("Ana/Json 2.0.0-rc.1 of 1", Found("ana"));
+        folder.SetYanked(Ref("Ana/Json"), "1.0", yanked: false);
+        Assert.Equal("Ana/Json 1.0 of 1", Found("ana"));
+        Assert.Equal($"Ana/Json has no version 9.0 in {At("found")}", Refused(() => folder.SetYanked(Ref("Ana/Json"), "9.0", true)));
+        Assert.Equal($"{At("found")} has no Ana/Gone", Refused(() => folder.SetYanked(Ref("Ana/Gone"), "1.0", true)));
+        Assert.Equal($"{At("nowhere")} is not a folder", Refused(() => new HiveFolderProvider(At("nowhere")).Search("", 1)));
+    }
+
+    [Fact]
+    public void A_web_registry_is_searched_and_withdraws_versions_with_the_token()
+    {
+        using var server = new Server { Answer = _ => (200, "OK", """{ "packages": [{ "package": "T/X", "version": "1.0.0", "description": "An X" }, { "package": "T/Y" }], "total": 7, "later": 1 }"""u8.ToArray()) };
+        var registry = new HiveHttpProvider(server.Root);
+        var found = registry.Search("a b&c", 2);
+        Assert.Equal([new HiveFound("T/X", "1.0.0", "An X"), new HiveFound("T/Y", null, null)], found.Packages);
+        Assert.Equal(7, found.Total);
+        Assert.Equal("GET /hive/search?q=a%20b%26c&take=2", $"{server.Requests[0].Method} {server.Requests[0].Path}");
+        server.Answer = _ => (200, "OK", "{}"u8.ToArray());
+        Assert.Equal($"what {server.Root} found is not valid", Refused(() => registry.Search("", 2)));
+        server.Answer = _ => (200, "OK", """{ "packages": [{ "package": "../x" }], "total": 1 }"""u8.ToArray());
+        Assert.Equal($"what {server.Root} found is not valid", Refused(() => registry.Search("", 2)));
+        server.Answer = _ => (200, "OK", """{ "packages": [{ "package": "T/X", "version": "1.0\u001b[2J" }], "total": 1 }"""u8.ToArray());
+        Assert.Equal($"what {server.Root} found is not valid", Refused(() => registry.Search("", 2)));
+        server.Answer = _ => (404, "Not Found", []);
+        Assert.Equal($"{server.Root} cannot be searched (a registry made of files has no search)", Refused(() => registry.Search("", 2)));
+
+        const string variable = "HIVE_TOKEN_127_0_0_1";
+        string? before = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, "a test token");
+            server.Answer = _ => (200, "OK", "{}"u8.ToArray());
+            registry.SetYanked(Ref("T/X"), "1.0.0", yanked: true);
+            registry.SetYanked(Ref("T/X"), "1.0.0", yanked: false);
+            Assert.Equal(["POST /hive/T/X/1.0.0/yank", "POST /hive/T/X/1.0.0/unyank"], server.Requests.TakeLast(2).Select(r => $"{r.Method} {r.Path}"));
+            Assert.Equal("Bearer a test token", server.Requests[^1].Headers["Authorization"]);
+            server.Answer = _ => (404, "T/X has no version 9.0", []);
+            Assert.Equal("T/X 9.0: 404 T/X has no version 9.0", Refused(() => registry.SetYanked(Ref("T/X"), "9.0", true)));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, before);
+        }
+    }
+
+    [Fact]
     public void Requirements_that_go_round_in_circles_are_refused()
     {
         // X 2.0 needs Y 1.0, which needs X 1.0, which needs nothing: no choice stays put.

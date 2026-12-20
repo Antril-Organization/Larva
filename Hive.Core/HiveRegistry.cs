@@ -19,9 +19,18 @@ namespace Hive
 
         public HiveDependency[] Dependencies { get; init; } = [];
 
+        /// <summary>What the package is, in its own words (a folder registry is searched by it).</summary>
+        public string? Description { get; init; }
+
         /// <summary>Withdrawn by its author: installed only when a lock already names it.</summary>
         public bool Yanked { get; init; }
     }
+
+    /// <summary>A package a search found: its newest version (not withdrawn, not a pre-release, when it has one) and what it is.</summary>
+    public sealed record HiveFound(string Package, string? Version, string? Description);
+
+    /// <summary>What a registry answers to a search: the packages, best first, and how many there are in all.</summary>
+    public sealed record HiveSearch(HiveFound[] Packages, int Total);
 
     /// <summary>
     /// <c>Author/Name/index.json</c> in a registry: every published version, and the public keys (by fingerprint) that sign
@@ -34,6 +43,10 @@ namespace Hive
         public List<HiveIndexVersion> Versions { get; init; } = [];
 
         public byte[] ToBytes() => JsonSerializer.SerializeToUtf8Bytes(this, HiveManifest.Json);
+
+        /// <summary>The version to show for the package: the newest not withdrawn and not a pre-release, else the newest left.</summary>
+        public HiveIndexVersion? Newest() => Versions.Where(v => SemanticVersion.Parse(v.Version) is not null)
+            .OrderBy(v => v.Yanked).ThenBy(v => SemanticVersion.Parse(v.Version)!.IsPreRelease).ThenByDescending(v => SemanticVersion.Parse(v.Version)!).FirstOrDefault();
 
         public static HiveIndex Parse(byte[] bytes, string package)
         {
@@ -73,6 +86,12 @@ namespace Hive
 
         /// <summary>Adds a version to the registry (its index updated).</summary>
         public abstract void Publish(PackageReference package, HiveIndexVersion version, byte[] file, string? publicKey);
+
+        /// <summary>The packages whose name or description has every word of <paramref name="text"/> (all of them when empty), <paramref name="limit"/> at most.</summary>
+        public virtual HiveSearch Search(string text, int limit) => throw new HiveException($"{Address} cannot be searched");
+
+        /// <summary>Withdraws a version (or takes it back): new installs skip it, projects whose lock pins it still get it.</summary>
+        public virtual void SetYanked(PackageReference package, string version, bool yanked) => throw new HiveException($"{Address} cannot withdraw versions");
 
         /// <summary>
         /// A provider from how a project names it: a folder (relative to <paramref name="baseFolder"/>), <c>file:</c> and a
@@ -132,7 +151,7 @@ namespace Hive
                 throw new HiveException($"{package.Id} is signed: an unsigned version cannot be added (set `sign` in HIVE)");
             }
             index.Versions.Add(version);
-            index.Versions.Sort((a, b) => VersionRange.Compare(VersionRange.Parse(a.Version)!.Version, VersionRange.Parse(b.Version)!.Version));
+            index.Versions.Sort((a, b) => SemanticVersion.Parse(a.Version)!.CompareTo(SemanticVersion.Parse(b.Version)));
             return index;
         }
     }
@@ -163,9 +182,46 @@ namespace Hive
             string target = Path.Combine(folder, version.File);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.WriteAllBytes(target, file);
-            string indexPath = Path.Combine(folder, "index.json");
-            File.WriteAllBytes(indexPath + ".partial", index.ToBytes());
-            File.Move(indexPath + ".partial", indexPath, overwrite: true);
+            Save(package, index);
+        }
+
+        private void Save(PackageReference package, HiveIndex index)
+        {
+            string path = Path.Combine(root, FolderOf(package), "index.json");
+            File.WriteAllBytes(path + ".partial", index.ToBytes());
+            File.Move(path + ".partial", path, overwrite: true);
+        }
+
+        public override HiveSearch Search(string text, int limit)
+        {
+            if (!Directory.Exists(root))
+                throw new HiveException($"{root} is not a folder");
+            string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var found = new List<HiveFound>();
+            foreach (string author in Directory.EnumerateDirectories(root))
+            {
+                foreach (string name in Directory.EnumerateDirectories(author))
+                {
+                    if (PackageReference.Parse($"{Path.GetFileName(author)}/{Path.GetFileName(name)}") is not { Version: null } package || Index(package) is not { } index)
+                        continue;
+                    var newest = index.Newest();
+                    if (words.All(w => index.Package.Contains(w, StringComparison.OrdinalIgnoreCase) || newest?.Description?.Contains(w, StringComparison.OrdinalIgnoreCase) == true))
+                        found.Add(new HiveFound(index.Package, newest?.Version, newest?.Description));
+                }
+            }
+            // Those named like it first.
+            var ordered = found.OrderBy(f => words.All(w => f.Package.Contains(w, StringComparison.OrdinalIgnoreCase)) ? 0 : 1).ThenBy(f => f.Package, StringComparer.OrdinalIgnoreCase);
+            return new HiveSearch([.. ordered.Take(limit)], found.Count);
+        }
+
+        public override void SetYanked(PackageReference package, string version, bool yanked)
+        {
+            var index = Index(package) ?? throw new HiveException($"{root} has no {package.Id}");
+            int at = index.Versions.FindIndex(v => v.Version == version);
+            if (at < 0)
+                throw new HiveException($"{package.Id} has no version {version} in {root}");
+            index.Versions[at] = index.Versions[at] with { Yanked = yanked };
+            Save(package, index);
         }
     }
 
@@ -240,9 +296,7 @@ namespace Hive
 
         public override void Publish(PackageReference package, HiveIndexVersion version, byte[] file, string? publicKey)
         {
-            string token = TokenFor(root, HiveSettings.Defaults(), Environment.GetEnvironmentVariable)
-                ?? throw new HiveException($"publishing to {root} needs your token in {TokenVariableFor(root)} " +
-                    $"({TokenVariable} alone is sent only to the registries this machine is configured with: `larva config hive.provider`)");
+            string token = Token();
             using var request = new HttpRequestMessage(HttpMethod.Put, new Uri(root, $"{FolderOf(package)}/{version.Version}"))
             {
                 Content = new ByteArrayContent(file),
@@ -254,6 +308,41 @@ namespace Hive
             using var response = Send(request);
             if (!response.IsSuccessStatusCode)
                 throw new HiveException($"{root} refused the package: {(int)response.StatusCode} {response.ReasonPhrase}");
+        }
+
+        /// <summary>The token publishing (and withdrawing) is done with; what to set when there is none.</summary>
+        private string Token() => TokenFor(root, HiveSettings.Defaults(), Environment.GetEnvironmentVariable)
+            ?? throw new HiveException($"publishing to {root} needs your token in {TokenVariableFor(root)} " +
+                $"({TokenVariable} alone is sent only to the registries this machine is configured with: `larva config hive.provider`)");
+
+        public override HiveSearch Search(string text, int limit)
+        {
+            using var response = Get(new Uri(root, $"search?q={Uri.EscapeDataString(text)}&take={limit}"));
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                throw new HiveException($"{Address} cannot be searched (a registry made of files has no search)");
+            try
+            {
+                var found = JsonSerializer.Deserialize<HiveSearch>(Body(response, 16 * 1024 * 1024), HiveManifest.Json);
+                if (found?.Packages is null || found.Packages.Any(p => p?.Package is null || PackageReference.Parse(p.Package) is not { Version: null }
+                    || p.Version is not null && SemanticVersion.Parse(p.Version) is null))
+                {
+                    throw new HiveException($"what {Address} found is not valid");
+                }
+                return found;
+            }
+            catch (JsonException e)
+            {
+                throw new HiveException($"what {Address} found is not valid: {e.Message}");
+            }
+        }
+
+        public override void SetYanked(PackageReference package, string version, bool yanked)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(root, $"{FolderOf(package)}/{version}/{(yanked ? "yank" : "unyank")}"));
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token());
+            using var response = Send(request);
+            if (!response.IsSuccessStatusCode)
+                throw new HiveException($"{package.Id} {version}: {(int)response.StatusCode} {response.ReasonPhrase}");
         }
 
         private static HttpResponseMessage Get(Uri address) => Send(new HttpRequestMessage(HttpMethod.Get, address));

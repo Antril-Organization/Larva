@@ -64,7 +64,7 @@ namespace Hive
                 return [];
             return [.. Directory.EnumerateDirectories(folder).Select(Path.GetFileName).OfType<string>()
                 .Where(v => !v.EndsWith(".partial", StringComparison.Ordinal) && VersionRange.Parse(v) is not null && Project(package, v) is not null)
-                .OrderByDescending(v => VersionRange.Parse(v)!.Version, Comparer<uint[]>.Create(VersionRange.Compare))];
+                .OrderByDescending(v => SemanticVersion.Parse(v)!)];
         }
 
         /// <summary>Every installed package and version (the exact names read from the installed manifests).</summary>

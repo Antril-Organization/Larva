@@ -352,7 +352,7 @@ internal static class ToolCommand
                 {
                     // The version the lock pins; else the newest installed that the requirement accepts.
                     string? version = lockFile?.Find(tool.Id)?.Version
-                        ?? cache.Versions(tool).FirstOrDefault(v => tool.Version is null || tool.Version.Accepts(VersionRange.Parse(v)!.Version));
+                        ?? cache.Versions(tool).FirstOrDefault(v => tool.Version is null || tool.Version.Accepts(SemanticVersion.Parse(v)!));
                     if (version is null || CommandOf(cache, tool, version) != command)
                         continue;
                     executable = Built(cache, tool, version).Executable;

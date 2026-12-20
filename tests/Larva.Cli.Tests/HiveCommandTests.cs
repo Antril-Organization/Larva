@@ -77,6 +77,44 @@ public sealed class HiveCommandTests
     }
 
     [Fact]
+    public void Packages_are_searched_updated_withdrawn_and_removed()
+    {
+        var world = ProjectWorld.Shared;
+        string registry = Registry(world);
+        void Publish(string version) => world.In(Path.GetDirectoryName(world.Project("raw", $"queen 1.0;\n\nchunk PROJ:\n   name: Raw,\n   type: library,\n   version: v{version},\n   author: Me,\n   description: \"Peeks at numbers\"\n\nchunk HIVE:\n   publish: source\n",
+            ("raw.ant", "into namespace Raw { public Peek(i32 v) : i32 { return v; } }\n")))!).Ok("hive", "publish", "--provider", "file:" + registry);
+        string text = "queen 1.0;\n\nchunk PROJ:\n   name: updater,\n   type: exe\n\n" + Hive(registry);
+        string queen = world.Project("updater", text, ("Program.ant", ProjectWorld.Program()));
+        var larva = world.In(Path.GetDirectoryName(queen)!);
+        larva.Ok("hive", "add", "Me/Raw@^1.0");
+
+        // An update takes the newest that fits: never a pre-release nobody asked for, nor a withdrawn version.
+        Assert.Contains("every package is at the newest version that fits", larva.Ok("hive", "update"));
+        Publish("1.1");
+        Publish("1.2.0-rc.1");
+        Publish("1.3");
+        Assert.Contains("withdrew Me/Raw 1.3", larva.Ok("hive", "yank", "Me/Raw@1.3"));
+        Assert.Contains("Me/Raw 1.0", larva.Ok("hive", "install"));
+        Assert.Contains("Me/Other is not installed in this project", larva.Fails("hive", "update", "Me/Other"));
+        Assert.Contains("Me/Raw 1.0 -> 1.1", larva.Ok("hive", "update", "Me/Raw"));
+        Assert.Contains("Me/Raw 1.3 is offered again", larva.Ok("hive", "unyank", "Me/Raw@1.3"));
+        Assert.Contains("Me/Raw 1.1 -> 1.3", larva.Ok("hive", "update"));
+        Assert.Contains("no errors", larva.Ok("build", "--check"));
+
+        string found = larva.Ok("hive", "search", "peeks", "raw");
+        Assert.Matches(@"Me/Raw 1\.3 +Peeks at numbers", found);
+        Assert.Contains("1 in ", found);
+        Assert.Contains("0 in ", larva.Fails("hive", "search", "nothing-like-it"));
+
+        // The pre-release, asked for; then no package at all.
+        Assert.Contains("Me/Raw 1.2.0-rc.1", larva.Ok("hive", "add", "Me/Raw@1.2.0-rc.1"));
+        Assert.Contains("no errors", larva.Ok("build", "--check"));
+        Assert.Contains("removed `package: Me/Raw`", larva.Ok("hive", "remove", "Me/Raw"));
+        Assert.Equal(text.TrimEnd(), File.ReadAllText(queen).TrimEnd());
+        Assert.Contains("has no `package: Me/Raw` in DEPS", larva.Fails("hive", "remove", "Me/Raw"));
+    }
+
+    [Fact]
     public void Install_installs_the_packages_of_proj_dependencies()
     {
         var world = ProjectWorld.Shared;
