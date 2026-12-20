@@ -5,21 +5,22 @@ using System.Text;
 /// What the last build of a project left, by content (dates do not count): its program as its language's pack compiled it
 /// (<c>.lva</c>), and which files came out of it. A build whose sources, libraries and settings are the same finds its
 /// files there and does nothing; one that only changes how the program is built (<c>--release</c>, another back end) takes
-/// the compiled program. One folder per project under <c>cache/builds</c> in the user's data, the last build's only.
+/// the compiled program; and one where some functions changed, optimizing with LLVM, makes only the objects they are in.
+/// One folder per project under <c>cache/builds</c> in the user's data, the last build's only.
 /// </summary>
-internal sealed class BuildCache
+internal sealed class BuildCache : Larva.Llvm.IObjectCache
 {
     private readonly string folder;
 
     private BuildCache(string folder) => this.folder = folder;
 
     /// <summary>The cache of the project (or, without one, the output) <paramref name="of"/>; its tests are another program.</summary>
-    public static BuildCache For(string of, bool tests)
+    public static BuildCache For(string of, bool tests, bool takesObjects = true)
     {
         string path = Path.GetFullPath(of);
         if (OperatingSystem.IsWindows())
             path = path.ToUpperInvariant();
-        return new BuildCache(Larva.Build.LarvaFolders.DataOf("cache", "builds", Hash($"{path}|{tests}")[..20]));
+        return new BuildCache(Larva.Build.LarvaFolders.DataOf("cache", "builds", Hash($"{path}|{tests}")[..20])) { TakesObjects = takesObjects };
     }
 
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
@@ -155,6 +156,64 @@ internal sealed class BuildCache
         if (Directory.Exists(path + ".dSYM"))
             files.AddRange(Directory.EnumerateFiles(path + ".dSYM", "*", SearchOption.AllDirectories));
         return files;
+    }
+
+    // ── The objects of its code ────────────────────────
+
+    /// <summary>How many objects are kept for each one the last build used (its debug and release builds, a change undone).</summary>
+    private const int ObjectsKept = 3;
+
+    /// <summary>How many are kept at least: a small program has few, and a change may make them all again.</summary>
+    private const int FewestObjects = 48;
+
+    private string ObjectsFolder => Path.Combine(folder, "objects");
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> used = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lazy<string> tools = new(Tools);
+
+    /// <summary>Whether objects already there are taken (<c>--rebuild</c> makes them all again).</summary>
+    public bool TakesObjects { get; init; } = true;
+
+    // Another larva may compile the same to something else.
+    private string ObjectFile(string key) => Path.Combine(ObjectsFolder, Hash($"{key}|{tools.Value}")[..40]);
+
+    public bool Take(string key, string file)
+    {
+        string kept = ObjectFile(key);
+        if (!TakesObjects || Read(kept, reader => Bytes(reader)) is not { } bytes)
+            return false;
+        File.WriteAllBytes(file, bytes);
+        used[kept] = true;
+        try { File.SetLastWriteTimeUtc(kept, DateTime.UtcNow); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return true;
+    }
+
+    public void Keep(string key, string file)
+    {
+        string kept = ObjectFile(key);
+        byte[] bytes = File.ReadAllBytes(file);
+        Write(kept, writer =>
+        {
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+            writer.Write(SHA256.HashData(bytes));
+        });
+        used[kept] = true;
+    }
+
+    /// <summary>After a build: the objects used last stay, up to some times as many as it used.</summary>
+    public void ForgetObjects()
+    {
+        if (used.IsEmpty)
+            return;
+        try
+        {
+            foreach (var old in new DirectoryInfo(ObjectsFolder).EnumerateFiles().OrderByDescending(f => f.LastWriteTimeUtc).Skip(Math.Max(used.Count * ObjectsKept, FewestObjects)))
+            {
+                if (!used.ContainsKey(old.FullName))
+                    old.Delete();
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     // ── Reading and writing ────────────────────────────

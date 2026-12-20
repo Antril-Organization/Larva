@@ -48,6 +48,9 @@ namespace Larva.Llvm
         /// </summary>
         public bool PreciseStackRoots { get; init; } = true;
 
+        /// <summary>Where the objects of other builds are, for those that would be the same (see <see cref="ParallelCodegen"/>); none when <c>null</c>.</summary>
+        public IObjectCache? Cache { get; init; }
+
         /// <summary>Whether the object says which source line each instruction comes from, and where the named locals are (without optimization).</summary>
         public bool Debug { get; init; }
     }
@@ -160,24 +163,35 @@ namespace Larva.Llvm
                 return (null, "the link failed");
             IrModule concrete;
             using (PhaseTimer.Start("monomorphize (specialize)"))
-                concrete = Compilable.Stub(Monomorphizer.Run(linked.Merged, GenericsMode.Specialize, linked.Roots), Supports);
-            int partitions = options.Polly is null && options.OptimizationLevel > 0 ? ParallelCodegen.Partitions(concrete.Functions.Count(f => !f.IsDeclaration)) : 1;
+                concrete = Monomorphizer.Run(linked.Merged, GenericsMode.Specialize, linked.Roots);
+            return CompileObjects(concrete, options, directory, name);
+        }
+
+        /// <summary>The same for a program already monomorphized.</summary>
+        public static (List<string>? Objects, string? Error) CompileObjects(IrModule concrete, LlvmOptions options, string directory, string name)
+        {
+            concrete = Compilable.Stub(concrete, Supports);
+            int partitions = options.Polly is null ? ParallelCodegen.Partitions(concrete.Functions.Count(f => !f.IsDeclaration)) : 1;
             try
             {
                 string triple = options.Triple ?? LLVMTargetRef.DefaultTriple;
                 var compilable = Compilable.Of(concrete, Supports);
-                LlvmCodegen Codegen(LLVMContextRef? context = null, Func<int, bool>? defines = null, Func<int, bool>? copies = null) =>
-                    new(concrete, options.Compilation.Gc, options.Compilation.BorrowCheck == BorrowCheckMode.Enforce, name,
+                var facts = new ProgramFacts(concrete);
+                LlvmCodegen Codegen(LLVMContextRef? context = null, Func<int, bool>? defines = null, Func<int, bool>? copies = null)
+                {
+                    var made = new LlvmCodegen(concrete, options.Compilation.Gc, options.Compilation.BorrowCheck == BorrowCheckMode.Enforce, name,
                         options.BoundsCheckElimination, options.SymbolPrefix, flagExceptions: !UsesSeh(options.Triple), context, defines, compilable,
-                        inlinePolls: !IsWasm(options.Triple), stackRoots: options.PreciseStackRoots, threadLocalExceptions: !IsWasm(options.Triple), copies: copies);
+                        inlinePolls: !IsWasm(options.Triple), stackRoots: options.PreciseStackRoots, threadLocalExceptions: !IsWasm(options.Triple), copies: copies, facts: facts, comdats: options.Triple?.Contains("apple", StringComparison.Ordinal) != true);
+                    if (options.Debug)
+                        made.Debug = new DebugInfo(made.Module, concrete, codeView: UsesSeh(options.Triple));
+                    return made;
+                }
                 if (partitions > 1)
                 {
-                    using var parallel = PhaseTimer.Start($"llvm: build, optimize and emit ({partitions} threads, {concrete.Functions.Length} functions)");
-                    return (ParallelCodegen.Emit(concrete, partitions, (context, defines, copies) => Codegen(context, defines, copies), triple, options.OptimizationLevel, directory, name, options.Cpu), null);
+                    using var parallel = PhaseTimer.Start($"llvm: build, optimize and emit ({partitions} objects, {concrete.Functions.Length} functions)");
+                    return (ParallelCodegen.Emit(concrete, partitions, (context, defines, copies) => Codegen(context, defines, copies), triple, options.OptimizationLevel, directory, name, options.Cpu, options.Cache), null);
                 }
                 var codegen = Codegen();
-                if (options.Debug)
-                    codegen.Debug = new DebugInfo(codegen.Module, concrete, codeView: UsesSeh(options.Triple));
                 using (PhaseTimer.Start($"llvm: build IR ({concrete.Functions.Length} functions)"))
                     codegen.Generate();
                 using var program = new LlvmProgram(codegen.Module, triple, options.OptimizationLevel, options.Polly, options.Cpu);
@@ -444,6 +458,9 @@ namespace Larva.Llvm
         }
 
         /// <summary>A string LLVM made (the host's processor and features), copied and given back.</summary>
+        /// <summary>This machine's processor and what it has, which <c>native</c> stands for.</summary>
+        internal static string HostProcessor() => Host(LLVM.GetHostCPUName()) + Host(LLVM.GetHostCPUFeatures());
+
         private static string Host(sbyte* text)
         {
             try

@@ -167,10 +167,10 @@ namespace Larva.Native
         // ── Caches ─────────────────────────────────────────────
 
         /// <summary>Where compiled runtimes and the compiler's environment are kept (per user): in larva's data folder, or the one LARVA_DATA names.</summary>
-        private static string CacheFolder => Path.Combine(Environment.GetEnvironmentVariable("LARVA_DATA") is { Length: > 0 } data ? Path.GetFullPath(data)
+        internal static string CacheFolder => Path.Combine(Environment.GetEnvironmentVariable("LARVA_DATA") is { Length: > 0 } data ? Path.GetFullPath(data)
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "larva"), "toolchain");
 
-        private static string Hash(string text) =>
+        internal static string Hash(string text) =>
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..20];
 
         /// <summary>
@@ -223,7 +223,7 @@ namespace Larva.Native
         /// once may make the same file: the first one keeps it, the others find it there (Windows refuses to replace a file
         /// another process has open: access denied) and drop their copy. Whether <paramref name="target"/> is there.
         /// </summary>
-        private static bool Keep(string partial, string target)
+        internal static bool Keep(string partial, string target)
         {
             try
             {

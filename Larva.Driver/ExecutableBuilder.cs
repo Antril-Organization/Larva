@@ -19,6 +19,8 @@ namespace Larva.Driver
         public PollyOptions? Polly { get; init; }
         /// <summary>LLVM only: the processor (<see cref="LlvmOptions.Cpu"/>): generic, native, or an LLVM name.</summary>
         public string? Cpu { get; init; }
+        /// <summary>LLVM only: the objects of other builds (<see cref="LlvmOptions.Cache"/>).</summary>
+        public IObjectCache? Cache { get; init; }
         /// <summary>What a debugger needs (source lines, locals): NAME.pdb next to the program on Windows, in the program on Linux, NAME.dSYM on macOS.</summary>
         public bool Debug { get; init; }
     }
@@ -115,6 +117,7 @@ namespace Larva.Driver
                         SymbolPrefix = SymbolPrefix,
                         // The C runtime finds handles on the stack and in the registers itself.
                         PreciseStackRoots = false,
+                        Cache = options.Cache,
                     }, directory);
                     if (compiled is null)
                         return (false, error ?? "LLVM failed");

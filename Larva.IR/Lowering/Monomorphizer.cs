@@ -121,6 +121,7 @@ namespace Larva.IR.Lowering
             private readonly List<GlobalDef> globals = [.. module.Globals.Select(g => g.GenericCount > 0 ? new GlobalDef(g.Name, IrType.U8) : g)];
             private readonly Dictionary<string, int> globalInstances = [];
             private readonly Dictionary<IrType, int> typeIds = [];
+            private readonly HashSet<int> usedTypeIds = [];
 
             public IrModule Run()
             {
@@ -917,7 +918,9 @@ namespace Larva.IR.Lowering
                             Visit(child);
                         classIds[s] = (id, next);
                     }
-                    foreach (int rootClass in children[-1])
+                    // The structs of virtual tables last (nobody asks whether an object is one): a new class then moves the
+                    // ids of few others, and the code of the functions that do not name those stays the same.
+                    foreach (int rootClass in children[-1].OrderBy(s => module.Structs[s].Name.EndsWith("$vt", StringComparison.Ordinal)))
                         Visit(rootClass);
                 }
                 return classIds.TryGetValue(structId, out var range) ? end ? range.End : range.Id : 0;
@@ -935,11 +938,22 @@ namespace Larva.IR.Lowering
                 return global;
             }
 
-            /// <summary>The id of a concrete type: the order in which this program first asks for it, from 1.</summary>
+            /// <summary>
+            /// The id of a concrete type: from its name, so that it is the same whatever other types the program asks for
+            /// (code that did not change is not made again); the next free one when two names give the same. Below 2^24:
+            /// the types only plugins have get theirs from there on (LOADED_BASE in the runtime).
+            /// </summary>
             private int TypeIdOf(IrType type)
             {
-                if (!typeIds.TryGetValue(type, out int id))
-                    typeIds.Add(type, id = typeIds.Count + 1);
+                if (typeIds.TryGetValue(type, out int id))
+                    return id;
+                uint hash = 2166136261;
+                foreach (char c in IrPrinter.FormatType(Unmap(type), module))
+                    hash = (hash ^ c) * 16777619;
+                id = (int)((hash ^ hash >> 24) & 0xFF_FFFF);
+                while (id == 0 || !usedTypeIds.Add(id))
+                    id = id + 1 & 0xFF_FFFF;
+                typeIds.Add(type, id);
                 return id;
             }
 

@@ -108,7 +108,7 @@ namespace Larva.Llvm
         {
             if (globals.TryGetValue(index, out var global))
                 return global;
-            global = Module.AddGlobal(storage ?? ValueType(type), exported ?? $"larva.global.{index}");
+            global = Module.AddGlobal(storage ?? ValueType(type), exported ?? GlobalName(index));
             global.Initializer = initializer();
             global.Alignment = 16;
             if (exported is not null)
@@ -120,6 +120,8 @@ namespace Larva.Llvm
             {
                 // Every object that uses it defines it; the linker keeps one (the same initial value everywhere).
                 global.Linkage = LLVMLinkage.LLVMLinkOnceAnyLinkage;
+                if (!comdats) // Mach-O has none: there a link-once symbol is enough
+                    return globals[index] = global;
                 var bytes = Encoding.ASCII.GetBytes(global.Name);
                 fixed (byte* text = bytes)
                     LLVM.SetComdat(global, LLVM.GetOrInsertComdat(Module, (sbyte*)text));
@@ -131,6 +133,16 @@ namespace Larva.Llvm
             return globals[index] = global;
         }
 
+        /// <summary>
+        /// A global's symbol: after its name, which says the same from one build to the next when the program gains or loses
+        /// others (so the objects that do not change are the same: see <see cref="ParallelCodegen"/>); with its number when two share it.
+        /// </summary>
+        private string GlobalName(int index)
+        {
+            string name = module.Globals[index].Name;
+            return $"larva.global.{name}" + (facts.SharedNames.Contains(name) ? $".{index}" : "");
+        }
+
         /// <summary>Static array N as a private constant global with the heap array layout (aligned like a gc object).</summary>
         internal LLVMValueRef StaticGlobal(int index)
         {
@@ -140,7 +152,7 @@ namespace Larva.Llvm
             var i8 = Ctx.Int8Type;
             var elements = bytes.Select(x => LLVMValueRef.CreateConstInt(i8, x)).ToArray();
             var initializer = LLVMValueRef.CreateConstArray(i8, elements);
-            global = Module.AddGlobal(LLVMTypeRef.CreateArray(i8, (uint)bytes.Length), $"larva.data.{index}");
+            global = Module.AddGlobal(LLVMTypeRef.CreateArray(i8, (uint)bytes.Length), $"larva.data.{statics.Count}");
             global.Initializer = initializer;
             global.Linkage = LLVMLinkage.LLVMPrivateLinkage;
             global.IsGlobalConstant = true;
@@ -175,13 +187,18 @@ namespace Larva.Llvm
         /// </summary>
         private readonly Func<int, bool>? copies;
 
+        private readonly ProgramFacts facts;
+        private readonly bool comdats;
+
         /// <summary>One object among several of a program: its Larva globals are link-once (each object defines the ones it uses).</summary>
         private readonly bool partitioned;
 
         public LlvmCodegen(IrModule module, GcConfig gc, bool noalias, string name, bool eliminateBoundsChecks = true, string? symbolPrefix = null,
             bool flagExceptions = false, LLVMContextRef? context = null, Func<int, bool>? defines = null, bool[]? compilable = null,
-            bool inlinePolls = true, bool stackRoots = true, bool threadLocalExceptions = false, Func<int, bool>? copies = null)
+            bool inlinePolls = true, bool stackRoots = true, bool threadLocalExceptions = false, Func<int, bool>? copies = null, ProgramFacts? facts = null, bool comdats = true)
         {
+            this.comdats = comdats;
+            this.facts = facts ?? new ProgramFacts(module);
             this.copies = defines is null ? null : copies;
             this.threadLocalExceptions = threadLocalExceptions;
             this.inlinePolls = inlinePolls;
@@ -215,7 +232,8 @@ namespace Larva.Llvm
             DeclareRuntime();
             // Functions over what this back end lacks (nothing among the primitives now), and what reaches them, are left out.
             compilable ??= Larva.IR.Linking.Compilable.Of(module, LlvmBackend.Supports);
-            for (int f = 0; f < module.Functions.Length; f++)
+            // Several objects: in the order of their names, which a change elsewhere in the program does not move.
+            foreach (int f in partitioned ? facts.ByName : Enumerable.Range(0, module.Functions.Length))
             {
                 // One object of several declares the rest when its code first names them.
                 if (compilable[f] && (defines is null || defines(f) || copies is not null && copies(f)))
@@ -224,9 +242,9 @@ namespace Larva.Llvm
                     Skipped[module.Functions[f].Name] = LlvmBackend.Supports(module.Functions[f], module)
                         ? "it uses a function that is left out" : "it uses a type this back end lacks";
             }
-            var entryPolls = Larva.IR.Analysis.Safepoints.EntryPolls(module);
-            var mayCollect = Larva.IR.Analysis.Safepoints.MayCollect(module);
-            for (int f = 0; f < module.Functions.Length; f++)
+            var entryPolls = facts.EntryPolls;
+            var mayCollect = facts.MayCollect;
+            foreach (int f in partitioned ? facts.ByName : Enumerable.Range(0, module.Functions.Length))
             {
                 if (functions[f].Handle == IntPtr.Zero || module.Functions[f].IsDeclaration)
                     continue;

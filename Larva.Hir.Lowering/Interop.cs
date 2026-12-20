@@ -283,23 +283,21 @@ namespace Larva.Hir.Lowering
 
         private readonly Dictionary<FunctionType, int> nativeCalls = [];
 
-        /// <summary><c>$NativeCall{n}(code, args…)</c>: calls the C function at <c>code</c> (attribute <c>Larva.NativeCall</c>).</summary>
+        /// <summary><c>$NativeCall…(code, args…)</c>: calls the C function at <c>code</c> (attribute <c>Larva.NativeCall</c>).</summary>
         internal int NativeCallHelper(FunctionType signature)
         {
             lock (Sync)
             {
                 if (nativeCalls.TryGetValue(signature, out int known))
                     return known;
-                // Numbered by its index once the additions are ordered (OrderParallelAdditions); ordered by its signature.
-                var b = new FunctionBuilder($"$NativeCall{Functions.Count}", signature.Result) { Linkage = Linkage.Internal };
+                var b = new FunctionBuilder(NameOf("$NativeCall", IR.Text.IrPrinter.FormatType(signature, StructsView())), signature.Result) { Linkage = Linkage.Internal };
                 int code = b.Argument(signature, "code", mutable: true);
                 var arguments = signature.Parameters.Select((p, i) => Operand.Copy(b.Argument(p, $"a{i}", mutable: true))).ToArray();
                 int done = b.NewBlock();
                 b.CallIndirect(Operand.Copy(code), arguments, FunctionBuilder.ReturnPlace, done);
                 b.At(done).Return();
                 var built = b.Build();
-                return nativeCalls[signature] = AddFunction(built with { Attributes = [.. built.Attributes, new IrAttribute("Larva.NativeCall", [])] },
-                    key: "$NativeCall\0" + IR.Text.IrPrinter.FormatType(signature), renamed: "$NativeCall");
+                return nativeCalls[signature] = AddFunction(built with { Attributes = [.. built.Attributes, new IrAttribute("Larva.NativeCall", [])] });
             }
         }
     }

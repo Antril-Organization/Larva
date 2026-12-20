@@ -520,7 +520,7 @@ internal static class SourceBuild
             Console.Error.WriteLine($"larva: {refusal}");
             return 1;
         }
-        var kept = BuildCache.For(built?.File ?? output, tests);
+        var kept = BuildCache.For(built?.File ?? output, tests, takesObjects: !rebuild);
         using var key = new BuildCache.Key();
         key.Add($"{language?.Id}|{language?.Identity}|{LvaFormat.Version}.{LvaFormat.Minor}").Add(name).Add(frontendOptions.ToJsonString()).Add(views?.ToJsonString());
         foreach (string input in inputs)
@@ -565,6 +565,7 @@ internal static class SourceBuild
         // Keeps the build that just finished.
         void Keep(string message)
         {
+            kept.ForgetObjects();
             if (!noCache && !BuildCache.Off)
                 kept.KeepOutput(outputKey, message, said.Said, BuildCache.Written(output, started, openWorldBuild ? Larva.Native.Toolchain.RuntimeDll : null));
         }
@@ -765,6 +766,7 @@ internal static class SourceBuild
             Compilation = compilation,
             Cpu = cpu,
             Debug = debug,
+            Cache = noCache || BuildCache.Off ? null : kept,
         };
         string identity = OpenWorldBuilder.Identity(coreBytes, LvaFormat.Version, rootGc);
         var (success, message) = plugin ? OpenWorldBuilder.BuildPlugin(ir, output, identity, executableOptions)
