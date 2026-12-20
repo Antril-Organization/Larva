@@ -300,8 +300,9 @@ into namespace System.Net.Security
 			/// Whom this client talks to: the name asked for, and the one the certificate must be for.
 			Expect(str host)
 			{
-				// OpenSSL checks no name at all when it is given an empty one, and reads one up to its first zero.
-				if (host.Length == 0 || host.Contains("\0"))
+				// OpenSSL checks no name at all when it is given an empty one, reads one up to its first zero, and
+				// takes one that starts with a dot for every name under it.
+				if (host.Length == 0 || host.StartsWith(".") || host.Contains("\0"))
 					throw new TlsException("TLS: `" + host + "` is not a host");
 				u8[] name = (host + "\0").Units();
 				unsafe
