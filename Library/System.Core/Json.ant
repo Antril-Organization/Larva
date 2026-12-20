@@ -314,8 +314,11 @@ into namespace System.Text
 						return null;
 					if (exact)
 						return whole;
+					// Read from text, an integer that fits is exact already.
+					if (text.Length > 0)
+						return null;
 					f64 number = Nearest;
-					if (text.Length == 0 && number > -9007199254740992.0 && number < 9007199254740992.0 && (f64)(i64)number == number)
+					if (number > -9007199254740992.0 && number < 9007199254740992.0 && (f64)(i64)number == number)
 						return (i64)number;
 					return null;
 				}

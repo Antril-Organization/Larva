@@ -797,7 +797,7 @@ into namespace System.Net
 			head.Append("\r\n");
 
 			// A short body goes with the head: one write, and the server has it all at once.
-			i32 with = body is u8[] short && short.Length <= 16384 ? short.Length : 0;
+			i32 with = source is null && body is u8[] short && short.Length <= 16384 ? short.Length : 0;
 			u8[] first = new u8[head.Length + with];
 			Array.Copy(head.Bytes(), 0, first, 0, head.Length);
 			if (with > 0 && body is u8[] content)

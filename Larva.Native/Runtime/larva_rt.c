@@ -4446,9 +4446,10 @@ static void collect_minor(int walk_stack) {
             nursery_quiet = 0;
         }
     }
+    /* When each one ends, whatever the threads: the next one measures from here. */
+    int64_t now = now_ns(), since = now - last_minor_ns;
+    last_minor_ns = now;
     if (threads_alive > NURSERY_SHARE_MIN) {
-        int64_t now = now_ns(), since = now - last_minor_ns;
-        last_minor_ns = now;
         if (since < NURSERY_OFTEN && nursery_share < NURSERY_SHARE_MAX)
             nursery_share *= 2;
         else if (since > NURSERY_SELDOM && nursery_share > NURSERY_SHARE_MIN)
