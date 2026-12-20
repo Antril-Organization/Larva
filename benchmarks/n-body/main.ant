@@ -1,0 +1,105 @@
+import System;
+
+final class Body
+{
+	public:
+		f64 X;
+		f64 Y;
+		f64 Z;
+		f64 Vx;
+		f64 Vy;
+		f64 Vz;
+		f64 Mass;
+
+		/// Speeds in distances per day and masses in Suns.
+		new(f64 x, f64 y, f64 z, f64 vx, f64 vy, f64 vz, f64 mass)
+		{
+			X = x;
+			Y = y;
+			Z = z;
+			Vx = vx * 365.24;
+			Vy = vy * 365.24;
+			Vz = vz * 365.24;
+			Mass = mass * SolarMass();
+		}
+}
+
+SolarMass() : f64 => 4.0 * Math.PI * Math.PI;
+
+Energy(Body[] bodies) : f64
+{
+	f64 e = 0.0;
+	loop (i32 i = 0..bodies.Length)
+	{
+		Body b = bodies[i];
+		e += 0.5 * b.Mass * (b.Vx * b.Vx + b.Vy * b.Vy + b.Vz * b.Vz);
+		loop (i32 j = i + 1..bodies.Length)
+		{
+			Body o = bodies[j];
+			f64 dx = b.X - o.X;
+			f64 dy = b.Y - o.Y;
+			f64 dz = b.Z - o.Z;
+			e -= b.Mass * o.Mass / Math.Sqrt(dx * dx + dy * dy + dz * dz);
+		}
+	}
+	return e;
+}
+
+Advance(Body[] bodies, f64 dt)
+{
+	loop (i32 i = 0..bodies.Length)
+	{
+		Body b = bodies[i];
+		loop (i32 j = i + 1..bodies.Length)
+		{
+			Body o = bodies[j];
+			f64 dx = b.X - o.X;
+			f64 dy = b.Y - o.Y;
+			f64 dz = b.Z - o.Z;
+			f64 square = dx * dx + dy * dy + dz * dz;
+			f64 mag = dt / (square * Math.Sqrt(square));
+			b.Vx -= dx * o.Mass * mag;
+			b.Vy -= dy * o.Mass * mag;
+			b.Vz -= dz * o.Mass * mag;
+			o.Vx += dx * b.Mass * mag;
+			o.Vy += dy * b.Mass * mag;
+			o.Vz += dz * b.Mass * mag;
+		}
+	}
+	loop (Body b in bodies)
+	{
+		b.X += dt * b.Vx;
+		b.Y += dt * b.Vy;
+		b.Z += dt * b.Vz;
+	}
+}
+
+Main(str[] args)
+{
+	// The Sun, Jupiter, Saturn, Uranus and Neptune.
+	Body[] bodies =
+	[
+		new Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+		new Body(4.841431442464721, -1.1603200440274284, -0.10362204447112311, 0.001660076642744037, 0.007699011184197404, -6.90460016972063e-05, 0.0009547919384243266),
+		new Body(8.34336671824458, 4.124798564124305, -0.4035234171143214, -0.0027674251072641104, 0.004998528012349172, 2.3041729757376393e-05, 0.0002858859806661308),
+		new Body(12.894369562139131, -15.111151401698631, -0.22330757889265573, 0.002964601375647616, 0.0023784717395948095, -2.9658956854023756e-05, 4.366244043351563e-05),
+		new Body(15.379697114850917, -25.919314609987964, 0.17925877295037118, 0.0026806777249038932, 0.001628241700382423, -9.515922545197159e-05, 5.1513890204661145e-05)
+	];
+	i32 steps = Int32.Parse(args[0]);
+	f64 px = 0.0;
+	f64 py = 0.0;
+	f64 pz = 0.0;
+	loop (Body b in bodies)
+	{
+		px += b.Vx * b.Mass;
+		py += b.Vy * b.Mass;
+		pz += b.Vz * b.Mass;
+	}
+	bodies[0].Vx = -px / SolarMass();
+	bodies[0].Vy = -py / SolarMass();
+	bodies[0].Vz = -pz / SolarMass();
+	Console.WriteLine(Energy(bodies).ToString("F9"));
+	loop (i32 i = 0..steps)
+		Advance(bodies, 0.01);
+	Console.WriteLine(Energy(bodies).ToString("F9"));
+}

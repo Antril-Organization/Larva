@@ -1,0 +1,57 @@
+import System;
+import System.Collections;
+import System.Net;
+import System.Threading;
+import System.Web.Server;
+
+final class Client
+{
+	i32 number;
+	i32 port;
+	i32 requests;
+
+	public:
+		i64 Total;
+
+		new(i32 number, i32 port, i32 requests)
+		{
+			this.number = number;
+			this.port = port;
+			this.requests = requests;
+		}
+
+		Run()
+		{
+			loop (i32 i = 0..requests)
+			{
+				HttpResponse answer = HttpClient.Get("http://127.0.0.1:" + port + "/hello?name=c" + number);
+				Total += answer.Body.Length;
+			}
+		}
+}
+
+Main(str[] args)
+{
+	i32 requests = Int32.Parse(args[0]);
+	HttpServer server = new HttpServer(context => context.Response.Text("Hello, " + context.Request.Query.Get("name")));
+	i32 port = server.Listen("127.0.0.1", 0);
+	server.Start();
+	List<Client> clients = new List<Client>();
+	List<Thread> threads = new List<Thread>();
+	loop (i32 i = 0..8)
+	{
+		Client client = new Client(i, port, requests);
+		Thread thread = new Thread(client.Run);
+		clients.Add(client);
+		threads.Add(thread);
+		thread.Start();
+	}
+	i64 total = 0;
+	loop (i32 i = 0..8)
+	{
+		threads[i].Join();
+		total += clients[i].Total;
+	}
+	server.Stop();
+	Console.WriteLine(total);
+}

@@ -1,0 +1,63 @@
+import System;
+
+Main(str[] args)
+{
+	i32 n = Int32.Parse(args[0]);
+	i32[] order = new i32[n];
+	i32[] p = new i32[n];
+	i32[] count = new i32[n];
+	loop (i32 i = 0..n)
+		order[i] = i;
+	i32 checksum = 0;
+	i32 most = 0;
+	bool even = true;
+	i32 r = n;
+	loop (true)
+	{
+		loop (r > 1)
+		{
+			count[r - 1] = r;
+			r--;
+		}
+		loop (i32 i = 0..n)
+			p[i] = order[i];
+		i32 flips = 0;
+		i32 first = p[0];
+		loop (first != 0)
+		{
+			i32 low = 0;
+			i32 high = first;
+			loop (low < high)
+			{
+				i32 t = p[low];
+				p[low] = p[high];
+				p[high] = t;
+				low++;
+				high--;
+			}
+			flips++;
+			first = p[0];
+		}
+		if (flips > most)
+			most = flips;
+		checksum += even ? flips : -flips;
+		even = !even;
+		loop (true)
+		{
+			if (r == n)
+			{
+				Console.WriteLine(checksum);
+				Console.WriteLine("Pfannkuchen(" + n + ") = " + most);
+				return;
+			}
+			i32 start = order[0];
+			loop (i32 i = 0..r)
+				order[i] = order[i + 1];
+			order[r] = start;
+			count[r]--;
+			if (count[r] > 0)
+				break;
+			r++;
+		}
+	}
+}
