@@ -90,6 +90,8 @@ internal sealed class BuildCache : Larva.Llvm.IObjectCache
     private static byte[] Bytes(BinaryReader reader)
     {
         int length = reader.ReadInt32();
+        if (length < 0 || length > reader.BaseStream.Length - reader.BaseStream.Position)
+            throw new InvalidDataException();
         byte[] bytes = reader.ReadBytes(length);
         return bytes.Length == length && reader.ReadBytes(32).AsSpan().SequenceEqual(SHA256.HashData(bytes)) ? bytes : throw new InvalidDataException();
     }
@@ -176,6 +178,11 @@ internal sealed class BuildCache : Larva.Llvm.IObjectCache
     // Another larva may compile the same to something else.
     private string ObjectFile(string key) => Path.Combine(ObjectsFolder, Hash($"{key}|{tools.Value}")[..40]);
 
+    private int made;
+
+    /// <summary>What the last build did with its objects (<c>3 of 16 objects made</c>); null when it asked for none.</summary>
+    public string? ObjectsSaid => used.IsEmpty ? null : $"{made} of {used.Count} objects made";
+
     public bool Take(string key, string file)
     {
         string kept = ObjectFile(key);
@@ -191,6 +198,7 @@ internal sealed class BuildCache : Larva.Llvm.IObjectCache
     {
         string kept = ObjectFile(key);
         byte[] bytes = File.ReadAllBytes(file);
+        Interlocked.Increment(ref made);
         Write(kept, writer =>
         {
             writer.Write(bytes.Length);

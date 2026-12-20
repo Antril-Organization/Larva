@@ -181,7 +181,7 @@ namespace Larva.Llvm
                 {
                     var made = new LlvmCodegen(concrete, options.Compilation.Gc, options.Compilation.BorrowCheck == BorrowCheckMode.Enforce, name,
                         options.BoundsCheckElimination, options.SymbolPrefix, flagExceptions: !UsesSeh(options.Triple), context, defines, compilable,
-                        inlinePolls: !IsWasm(options.Triple), stackRoots: options.PreciseStackRoots, threadLocalExceptions: !IsWasm(options.Triple), copies: copies, facts: facts, comdats: options.Triple?.Contains("apple", StringComparison.Ordinal) != true);
+                        inlinePolls: !IsWasm(options.Triple), stackRoots: options.PreciseStackRoots, threadLocalExceptions: !IsWasm(options.Triple), copies: copies, facts: facts, comdats: !triple.Contains("apple", StringComparison.Ordinal));
                     if (options.Debug)
                         made.Debug = new DebugInfo(made.Module, concrete, codeView: UsesSeh(options.Triple));
                     return made;

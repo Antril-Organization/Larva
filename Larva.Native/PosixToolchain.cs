@@ -60,13 +60,18 @@ namespace Larva.Native
             return source;
         }
 
+        /// <summary>What <c>cc</c> reads from the environment: the oldest macOS a program runs on, the SDK, where headers and tools are.</summary>
+        private static readonly string[] CompilerVariables =
+            ["MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX"];
+
         /// <summary>
         /// The runtime compiled with <paramref name="flags"/>, as a file of <paramref name="extension"/>: once per version of
         /// its source and of the compiler (kept in the toolchain cache, as on Windows). It takes longer than most programs.
         /// </summary>
         private (string? Path, string Log) CachedRuntime(string[] flags, string extension, string work)
         {
-            string compiler = Run(viaWsl, "cc", ["--version"]).Output + Machine;
+            string compiler = Run(viaWsl, "cc", ["--version"]).Output + Machine
+                + string.Concat(CompilerVariables.Select(v => $"\n{v}={Environment.GetEnvironmentVariable(v)}"));
             string target = global::System.IO.Path.Combine(Toolchain.CacheFolder,
                 $"larva_rt-{Toolchain.Hash(string.Join('\n', [Toolchain.RuntimeSource(), .. flags, compiler, $"{System}|{viaWsl}"]))}{extension}");
             if (File.Exists(target))
@@ -117,7 +122,10 @@ namespace Larva.Native
             var (runtime, log) = CachedRuntime(["-O2", "-w", "-fPIC", "-DLARVA_SHARED_RUNTIME", .. SharedFlags(name)], LibraryExtension, work);
             if (runtime is null)
                 return (false, log);
-            File.Copy(runtime, global::System.IO.Path.Combine(folder, name), overwrite: true);
+            // Put in its place whole: a program running with the one that was there keeps it.
+            string output = global::System.IO.Path.Combine(folder, name), partial = output + $".{Guid.NewGuid():N}.partial";
+            File.Copy(runtime, partial);
+            File.Move(partial, output, overwrite: true);
             return (true, "");
         }
 

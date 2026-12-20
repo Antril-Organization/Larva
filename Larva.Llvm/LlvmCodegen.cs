@@ -122,7 +122,7 @@ namespace Larva.Llvm
                 global.Linkage = LLVMLinkage.LLVMLinkOnceAnyLinkage;
                 if (!comdats) // Mach-O has none: there a link-once symbol is enough
                     return globals[index] = global;
-                var bytes = Encoding.ASCII.GetBytes(global.Name);
+                var bytes = Encoding.UTF8.GetBytes(global.Name + "\0");
                 fixed (byte* text = bytes)
                     LLVM.SetComdat(global, LLVM.GetOrInsertComdat(Module, (sbyte*)text));
             }
@@ -140,7 +140,7 @@ namespace Larva.Llvm
         private string GlobalName(int index)
         {
             string name = module.Globals[index].Name;
-            return $"larva.global.{name}" + (facts.SharedNames.Contains(name) ? $".{index}" : "");
+            return facts.SharedNames.Contains(name) ? $"larva.numbered.{index}.{name}" : $"larva.global.{name}";
         }
 
         /// <summary>Static array N as a private constant global with the heap array layout (aligned like a gc object).</summary>

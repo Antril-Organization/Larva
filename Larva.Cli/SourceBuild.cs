@@ -783,7 +783,7 @@ internal static class SourceBuild
         Keep(message);
         CopyNextTo(output, nextToBuild);
         if (showTimings)
-            Console.WriteLine($"timings: {timings}");
+            Console.WriteLine($"timings: {timings}{(kept.ObjectsSaid is { } objects ? $"; {objects}" : "")}");
         return 0;
     }
 
