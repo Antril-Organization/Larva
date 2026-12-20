@@ -167,7 +167,7 @@ A chunk a template declares `many` (`chunk ENDPOINT many:`) may be written any n
 | --- | --- |
 | Windows x64 | Supported: the installer (wizard or silent), native builds with the MSVC linker, WebAssembly and the VM. |
 | Linux x64 | Supported: `install.sh` installs for your user; native programs are built with LLVM and linked by `cc`, and the tests run on Linux in CI. From Windows, `larva build --target linux-x64` builds Linux programs through WSL. larva's LLVM needs `libz3-4` and `libxml2` (`libxml2.so.2`). |
-| macOS arm64 | Preview: `install.sh` installs for your user, and macOS programs go through the same builder as Linux, but this platform is not tested yet. |
+| macOS arm64 | Supported: `install.sh` installs for your user, macOS programs go through the same builder as Linux, and CI builds and runs programs there. larva's LLVM needs z3 (`brew install z3`). |
 
 ### Several versions side by side
 
