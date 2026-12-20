@@ -299,11 +299,13 @@ public sealed class NativeImagesTests
     {
         var compiled = Compiler.Compile(Shapes(), new CompilationOptions { Entry = "" });
         var vm = new Interpreter(compiled.Il!);
-        // Type ids in the order the program first asks; class ids a preorder (Shape 1, Circle 2, Other 3), a class's range ending after its last subclass.
-        Assert.Equal(1L, vm.Run("shapes::kind"));
+        // Type ids from the types' names, below what plugins' own types get (2^24); class ids a preorder (Shape 1, Circle 2, Other 3), a class's range ending after its last subclass.
+        long circle = (long)vm.Run("shapes::kind")!, number = (long)vm.Run("shapes::again")! - circle; // the second adds that of i64 to it
+        Assert.InRange(circle, 1, (1 << 24) - 1);
+        Assert.InRange(number, 1, (1 << 24) - 1);
+        Assert.NotEqual(circle, number);
         Assert.Equal(1L, vm.Run("shapes::first"));
         Assert.Equal(3L, vm.Run("shapes::last"));
-        Assert.Equal(3L, vm.Run("shapes::again")); // gc Circle is 1 again, i64 is 2
 
         // Published for its plugins.
         var slots = new IdSlots { Publish = true };
@@ -311,11 +313,21 @@ public sealed class NativeImagesTests
         Assert.Empty(slots.Entries);
         Assert.Equal(
         [
-            "Type gc shapes::Circle = 1", "Type i64 = 2",
+            $"Type gc shapes::Circle = {circle}", $"Type i64 = {number}",
             "Class shapes::Circle = 2", "ClassEnd shapes::Circle = 3",
             "Class shapes::Shape = 1", "ClassEnd shapes::Shape = 3",
             "Class shapes::Other = 3", "ClassEnd shapes::Other = 4",
         ], slots.Published.Select(p => $"{p.Kind} {IrPrinter.FormatType(p.Type, Shapes())} = {p.Value}"));
+
+        // The same whatever else the program asks for, and in whatever order: the code that names them does not change.
+        var early = new FunctionBuilder("shapes::early", IrType.I32) { Linkage = Linkage.Export };
+        early.Assign(FunctionBuilder.ReturnPlace, Rvalue.TypeId(IrType.F64)).Assign(FunctionBuilder.ReturnPlace, Rvalue.TypeId(IrType.I64)).Return();
+        var more = Shapes();
+        more = new IrModule([.. more.Structs], [early.Build(), .. more.Functions]) { Name = "shapes" };
+        slots = new IdSlots { Publish = true };
+        Monomorphizer.Run(more, GenericsMode.Specialize, null, slots);
+        Assert.Equal([$"gc shapes::Circle = {circle}", $"i64 = {number}"],
+            slots.Published.Where(p => p.Kind == IdKind.Type && p.Type != IrType.F64).Select(p => $"{IrPrinter.FormatType(p.Type, more)} = {p.Value}").Order(StringComparer.Ordinal));
     }
 
     [Fact]

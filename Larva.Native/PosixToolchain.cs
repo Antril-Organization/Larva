@@ -60,11 +60,35 @@ namespace Larva.Native
             return source;
         }
 
+        /// <summary>What <c>cc</c> reads from the environment: the oldest macOS a program runs on, the SDK, where headers and tools are.</summary>
+        private static readonly string[] CompilerVariables =
+            ["MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX"];
+
+        /// <summary>
+        /// The runtime compiled with <paramref name="flags"/>, as a file of <paramref name="extension"/>: once per version of
+        /// its source and of the compiler (kept in the toolchain cache, as on Windows). It takes longer than most programs.
+        /// </summary>
+        private (string? Path, string Log) CachedRuntime(string[] flags, string extension, string work)
+        {
+            string compiler = Run(viaWsl, "cc", ["--version"]).Output + Machine
+                + string.Concat(CompilerVariables.Select(v => $"\n{v}={Environment.GetEnvironmentVariable(v)}"));
+            string target = global::System.IO.Path.Combine(Toolchain.CacheFolder,
+                $"larva_rt-{Toolchain.Hash(string.Join('\n', [Toolchain.RuntimeSource(), .. flags, compiler, $"{System}|{viaWsl}"]))}{extension}");
+            if (File.Exists(target))
+                return (target, "");
+            Directory.CreateDirectory(Toolchain.CacheFolder);
+            string partial = target + $".{Guid.NewGuid():N}.partial";
+            var (ok, log) = Cc([.. flags, Path(RuntimeSourceFile(work)), "-o", Path(partial), .. flags.Contains("-c") ? [] : SystemLibraries], partial);
+            if (!ok)
+                return (null, log);
+            return Toolchain.Keep(partial, target) ? (target, "") : (null, $"cannot keep the compiled runtime in {Toolchain.CacheFolder}");
+        }
+
         /// <summary>A static program: <paramref name="objects"/> plus the runtime, compiled in.</summary>
         public (bool Success, string Log) LinkExecutable(IReadOnlyList<string> objects, string output, string work)
         {
-            string runtime = RuntimeSourceFile(work);
-            return Cc([.. objects.Select(Path), Path(runtime), "-O2", "-w", "-o", Path(output), .. SystemLibraries], output);
+            var (runtime, log) = CachedRuntime(["-O2", "-w", "-c"], ".o", work);
+            return runtime is null ? (false, log) : Cc([.. objects.Select(Path), Path(runtime), "-o", Path(output), .. SystemLibraries], output);
         }
 
         /// <summary>
@@ -94,9 +118,15 @@ namespace Larva.Native
         /// <summary>The shared runtime (<c>liblarva_rt.so</c> / <c>.dylib</c>) in <paramref name="folder"/>.</summary>
         public (bool Success, string Log) BuildRuntime(string folder, string work)
         {
-            string runtime = RuntimeSourceFile(work);
-            string output = global::System.IO.Path.Combine(folder, "liblarva_rt" + LibraryExtension);
-            return Cc([Path(runtime), "-O2", "-w", "-fPIC", "-DLARVA_SHARED_RUNTIME", .. SharedFlags("liblarva_rt" + LibraryExtension), "-o", Path(output), .. SystemLibraries], output);
+            string name = "liblarva_rt" + LibraryExtension;
+            var (runtime, log) = CachedRuntime(["-O2", "-w", "-fPIC", "-DLARVA_SHARED_RUNTIME", .. SharedFlags(name)], LibraryExtension, work);
+            if (runtime is null)
+                return (false, log);
+            // Put in its place whole: a program running with the one that was there keeps it.
+            string output = global::System.IO.Path.Combine(folder, name), partial = output + $".{Guid.NewGuid():N}.partial";
+            File.Copy(runtime, partial);
+            File.Move(partial, output, overwrite: true);
+            return (true, "");
         }
 
         /// <summary>A Larva shared library, linked against the runtime and the libraries it calls (all found next to it at run time).</summary>

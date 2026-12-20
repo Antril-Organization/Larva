@@ -66,11 +66,11 @@ namespace Larva.Driver
             string work = Scratch();
             try
             {
-                string obj = Path.Combine(work, "program.o");
-                if (Compile(Monomorphizer.Run(program.Merged!, GenericsMode.Specialize, program.Roots), obj, target, options) is { } error)
-                    return (false, error);
+                var (objects, error) = LlvmBackend.CompileObjects(program, Options(target, options), work);
+                if (objects is null)
+                    return (false, error ?? "LLVM failed");
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
-                var (ok, log) = toolchain.LinkExecutable([obj], output, work);
+                var (ok, log) = toolchain.LinkExecutable(objects, output, work);
                 if (ok)
                     (ok, log) = toolchain.KeepDebugInfo(output, options.Debug);
                 return ok ? (true, $"{output} (llvm back end, O{options.OptimizationLevel}, {target.Name}, entry {linked.Entry})") : (false, $"linking failed\n{log}");
@@ -197,18 +197,21 @@ namespace Larva.Driver
             return order;
         }
 
+        private static LlvmOptions Options(NativeTarget target, ExecutableOptions options) => new()
+        {
+            Compilation = options.Compilation,
+            OptimizationLevel = options.OptimizationLevel,
+            BoundsCheckElimination = options.BoundsCheckElimination,
+            SymbolPrefix = ExecutableBuilder.SymbolPrefix,
+            PreciseStackRoots = false, // the C runtime finds handles on the stack and in the registers itself
+            Triple = target.Triple,
+            Debug = options.Debug,
+            Cache = options.Cache,
+        };
+
         private static string? Compile(IrModule concrete, string obj, NativeTarget target, ExecutableOptions options)
         {
-            var compiled = LlvmBackend.CompileConcrete(concrete, new LlvmOptions
-            {
-                Compilation = options.Compilation,
-                OptimizationLevel = options.OptimizationLevel,
-                BoundsCheckElimination = options.BoundsCheckElimination,
-                SymbolPrefix = ExecutableBuilder.SymbolPrefix,
-                PreciseStackRoots = false, // the C runtime finds handles on the stack and in the registers itself
-                Triple = target.Triple,
-                Debug = options.Debug,
-            });
+            var compiled = LlvmBackend.CompileConcrete(concrete, Options(target, options));
             if (!compiled.Success)
                 return compiled.ToString();
             using var program = compiled.Program!;

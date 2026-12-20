@@ -550,6 +550,9 @@ public sealed unsafe class X64Tests : CheckedTest
 
     private static (List<string> Lines, int Invalid) Disassemble(byte[] code, int start, int length)
     {
+        // All it needs: without the target itself there is no disassembler, unless another test made it known first.
+        LLVM.InitializeX86TargetInfo();
+        LLVM.InitializeX86TargetMC();
         LLVM.InitializeX86Disassembler();
         var triple = "x86_64-pc-windows-msvc\0"u8.ToArray();
         var lines = new List<string>();

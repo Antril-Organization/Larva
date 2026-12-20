@@ -176,10 +176,11 @@ public sealed class NativeLibraryTests
         ])
         { Name = "app" };
 
-        // As one image (the interpreter): Shape is class 1 with the range [1, 3), gc Circle the first type asked.
+        // As one image (the interpreter): Shape is class 1 with the range [1, 3), gc Circle the id its name gives.
         var whole = Linker.Link([LinkerPrograms.Object(shapes), LinkerPrograms.Object(app)]);
         Assert.True(whole.Success, string.Join(" | ", whole.Errors));
-        Assert.Equal(131L, new Larva.Runtime.Vm.Interpreter(whole.Il!).Run("app::main"));
+        long expected = 130 + (long)new Larva.Runtime.Vm.Interpreter(whole.Il!).Run("shapes::kind")!;
+        Assert.Equal(expected, new Larva.Runtime.Vm.Interpreter(whole.Il!).Run("app::main"));
 
         string folder = TestEnvironment.TempFolder("dll");
         var options = new ExecutableOptions { Backend = backend };
@@ -194,7 +195,7 @@ public sealed class NativeLibraryTests
         var (ok, text) = NativeLibraryBuilder.BuildProgram(linked, [new NativeLibrary(library, Path.Combine(folder, "shapes.dll"))], exe, options);
         Assert.True(ok, text);
         var (exit, output, errors) = Execute(exe);
-        Assert.True(exit == 0 && output.Trim() == "131", $"exit {exit}: {output.Trim()} {errors.Trim()}");
+        Assert.True(exit == 0 && output.Trim() == $"{expected}", $"exit {exit}: {output.Trim()} {errors.Trim()}");
         Directory.Delete(folder, recursive: true);
     }
 }

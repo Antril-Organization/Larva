@@ -147,7 +147,7 @@ namespace Larva.Hir.Lowering
         // first plan to need it: its name is unique on its own, so the plan only breaks ties that cannot happen.
 
         /// <summary>Where an item added during body lowering came from (its sort key).</summary>
-        private readonly record struct Origin(string Key, int Plan, int Rank, string? Renamed);
+        private readonly record struct Origin(string Key, int Plan, int Rank);
 
         private readonly List<Origin> structOrigins = [], functionOrigins = [], globalOrigins = [], dataOrigins = [];
         private int baseStructs, baseFunctions, baseGlobals, baseData;
@@ -155,7 +155,7 @@ namespace Larva.Hir.Lowering
         /// <summary>The function of the plan this thread is lowering (-1 outside one), and its additions so far.</summary>
         [ThreadStatic] private static int currentPlan, currentRank;
 
-        private Origin OriginOf(string key, string? renamed = null) => new(key, currentPlan, currentRank++, renamed);
+        private Origin OriginOf(string key) => new(key, currentPlan, currentRank++);
 
         internal int AddStruct(StructDef def)
         {
@@ -168,24 +168,27 @@ namespace Larva.Hir.Lowering
         }
 
         /// <summary>
-        /// Adds a function. <paramref name="key"/> orders it when its name is not unique (<c>$NativeCall0</c>: by its
-        /// signature); <paramref name="renamed"/> is the prefix such a function is renamed with (its final index after it).
+        /// A name made of what <paramref name="content"/> says (a literal's text, a signature), never of how many came before
+        /// it: the same in every build, so the code of what uses it does not change because something else did.
         /// </summary>
-        internal int AddFunction(IrFunction function, string? key = null, string? renamed = null)
+        internal static string NameOf(string prefix, string content) =>
+            prefix + System.Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(content.AsSpan())), 0, 8);
+
+        internal int AddFunction(IrFunction function)
         {
             lock (Sync)
             {
-                functionOrigins.Add(OriginOf(key ?? function.Name, renamed));
+                functionOrigins.Add(OriginOf(function.Name));
                 Functions.Add(function);
                 return Functions.Count - 1;
             }
         }
 
-        internal int AddGlobal(GlobalDef def, string? key = null, string? renamed = null)
+        internal int AddGlobal(GlobalDef def)
         {
             lock (Sync)
             {
-                globalOrigins.Add(OriginOf(key ?? def.Name, renamed));
+                globalOrigins.Add(OriginOf(def.Name));
                 Globals.Add(def);
                 return Globals.Count - 1;
             }
@@ -277,17 +280,6 @@ namespace Larva.Hir.Lowering
             var unlowered = Unlowered.Select(F).ToArray();
             Unlowered.Clear();
             Unlowered.UnionWith(unlowered);
-            // Names that carried a thread-order number take their final index.
-            for (int i = 0; i < functionOrigins.Count; i++)
-            {
-                if (functionOrigins[i].Renamed is { } prefix)
-                    Functions[F(baseFunctions + i)] = Functions[F(baseFunctions + i)]! with { Name = prefix + F(baseFunctions + i) };
-            }
-            for (int i = 0; i < globalOrigins.Count; i++)
-            {
-                if (globalOrigins[i].Renamed is { } prefix)
-                    Globals[G(baseGlobals + i)] = Globals[G(baseGlobals + i)] with { Name = prefix + G(baseGlobals + i) };
-            }
             // The memo tables keep indices too.
             foreach (var key in literalData.Keys.ToArray())
                 literalData[key] = D(literalData[key]);
@@ -1834,8 +1826,7 @@ namespace Larva.Hir.Lowering
             {
                 if (!literalGlobals.TryGetValue((text, unit), out int index))
                 {
-                    // Named by its index once the additions are ordered (OrderParallelAdditions).
-                    index = AddGlobal(new GlobalDef($"$literal{Globals.Count}", type), key: $"$literal\0{unit.Keyword()}\0{text}", renamed: "$literal");
+                    index = AddGlobal(new GlobalDef(NameOf("$literal", $"{unit.Keyword()}\0{text}"), type));
                     literalGlobals[(text, unit)] = index;
                 }
                 return index;

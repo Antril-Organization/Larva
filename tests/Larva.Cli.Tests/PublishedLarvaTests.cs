@@ -31,7 +31,7 @@ public sealed class PublishedLarvaTests
         	async Sum() : Task<i32>
         	{
         		i32 a = await Twice(1);
-        		await Task.Delay(1);
+        		await Task.Delay(TimeSpan.FromMilliseconds(1));
         		i32 b = await Twice(20);
         		return a + b;
         	}
