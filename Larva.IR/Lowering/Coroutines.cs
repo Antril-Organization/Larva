@@ -100,7 +100,7 @@ namespace Larva.IR.Lowering
                 {
                     if (p is IndexProjection { Local: var index } && fieldOf.TryGetValue(index, out int indexField))
                     {
-                        int loaded = NewLocal(function.Locals[index].Type, $"index{index}");
+                        int loaded = NewLocal(function.Locals[index].Type, $"$index{index}");
                         prelude.Add(new AssignStatement(new Place(loaded), Rvalue.Use(Operand.Copy(FrameField(indexField)))));
                         return Projection.Index(loaded);
                     }
@@ -117,11 +117,13 @@ namespace Larva.IR.Lowering
             var resumes = new List<int>();
             var extra = new List<BasicBlock>();
             int firstExtra = function.Blocks.Length + 2;
-            foreach (var block in function.Blocks)
+            foreach (var block in function.Marked())
             {
                 var statements = new List<Statement>();
                 foreach (var statement in block.Statements)
                 {
+                    // What is put before a statement (an index taken from the frame) comes from where the statement does.
+                    int first = statements.Count;
                     if (statement is StorageLiveStatement { Local: var live } && fieldOf.ContainsKey(live)
                         || statement is StorageDeadStatement { Local: var dead } && fieldOf.ContainsKey(dead))
                         continue;
@@ -129,18 +131,21 @@ namespace Larva.IR.Lowering
                     // An exception is taken into a local (where back ends expect it), then moved to the frame.
                     if (statement is AssignStatement { Value: CaughtRvalue } caught && fieldOf.ContainsKey(caught.Target.Local))
                     {
-                        int taken = NewLocal(function.Locals[caught.Target.Local].Type, "caught");
+                        int taken = NewLocal(function.Locals[caught.Target.Local].Type, "$caught");
                         statements.Add(new AssignStatement(new Place(taken), caught.Value));
                         var into = MapPlace(caught.Target);
                         statements.AddRange(prelude);
                         statements.Add(new AssignStatement(into, Rvalue.Use(Operand.Move(new Place(taken)))));
+                        From(statements, first, statement.Source);
                         continue;
                     }
                     var mapped = (Statement)Map(statement, MapPlace);
                     statements.AddRange(prelude);
                     statements.Add(mapped);
+                    From(statements, first, statement.Source);
                 }
                 prelude.Clear();
+                int last = statements.Count, firstOfAwait = extra.Count;
                 Terminator terminator;
                 if (block.Terminator is CallTerminator { Function: var callee, Arguments: [var awaited], Required: null, Callee: null } call && awaits.Contains(callee))
                 {
@@ -153,8 +158,8 @@ namespace Larva.IR.Lowering
                         _ => throw new InvalidOperationException($"coroutine {function.Name}: an awaited constant"),
                     };
                     var parameter = suspendFunction.Locals[2].Type.Substitute(frameStruct.Arguments);
-                    int upcast = NewLocal(parameter, "awaited");
-                    int paused = NewLocal(IrType.Bool, "paused");
+                    int upcast = NewLocal(parameter, "$awaited");
+                    int paused = NewLocal(IrType.Bool, "$paused");
                     statements.AddRange(prelude);
                     statements.Add(new AssignStatement(new Place(upcast), Rvalue.HandleCast(Operand.Copy(taskPlace), parameter)));
                     int decide = firstExtra + extra.Count, pause = decide + 1, resume = decide + 2;
@@ -177,22 +182,37 @@ namespace Larva.IR.Lowering
                     statements.AddRange(prelude);
                     terminator = ShiftTargets(terminator, Shift);
                 }
-                blocks.Add(new BasicBlock([.. statements], terminator));
+                From(statements, last, block.Terminator.Source);
+                blocks.Add(new BasicBlock([.. statements], terminator with { Source = block.Terminator.Source }));
+                for (int e = firstOfAwait; e < extra.Count; e++)
+                    extra[e] = new BasicBlock([.. extra[e].Statements.Select(s => s with { Source = block.Terminator.Source })], extra[e].Terminator with { Source = block.Terminator.Source });
             }
 
             // Block 0: where to go; block 1: the first run stores the arguments in the frame, then starts.
-            int state = NewLocal(IrType.I32, "state");
+            int state = NewLocal(IrType.I32, "$state");
             var dispatch = new BasicBlock([new AssignStatement(new Place(state), Rvalue.Use(Operand.Copy(FrameField(stateField))))],
                 new SwitchTerminator(Operand.Copy(new Place(state)), [1, .. resumes], firstExtra + extra.Count));
             var spill = Enumerable.Range(1, function.ArgumentCount).Where(a => a != frame)
                 .Select(a => (Statement)new AssignStatement(FrameField(fieldOf[a]), Rvalue.Use(Operand.Move(new Place(a))))).ToArray();
             var start = new BasicBlock(spill, new GotoTerminator(2));
             var unreachable = new BasicBlock([], new UnreachableTerminator());
+            // A local that moved to the frame has no place of its own to show.
+            foreach (int moved in fieldOf.Keys.Where(l => l > function.ArgumentCount))
+                locals[moved] = locals[moved] with { Name = null };
+            BasicBlock[] all = [dispatch, start, .. blocks, .. extra, unreachable];
             return function with
             {
                 Locals = [.. locals],
-                Blocks = [dispatch, start, .. blocks, .. extra, unreachable],
+                Blocks = all,
+                Positions = function.Positions is null ? null : IrFunction.PositionsOf(all),
             };
+        }
+
+        /// <summary>The statements from <paramref name="first"/> on come from <paramref name="source"/>.</summary>
+        private static void From(List<Statement> statements, int first, SourcePosition? source)
+        {
+            for (int s = first; source is not null && s < statements.Count; s++)
+                statements[s] = statements[s] with { Source = source };
         }
 
         /// <summary>

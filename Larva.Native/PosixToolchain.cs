@@ -67,6 +67,30 @@ namespace Larva.Native
             return Cc([.. objects.Select(Path), Path(runtime), "-O2", "-w", "-o", Path(output), .. SystemLibraries], output);
         }
 
+        /// <summary>
+        /// macOS leaves the debug information in the objects, which are gone after the build: it is gathered next to the
+        /// program (<c>NAME.dSYM</c>), where a debugger looks for it. Without <c>dsymutil</c> the program has none. One
+        /// without debug information (<paramref name="debug"/> false) keeps none of an earlier build's either.
+        /// </summary>
+        public (bool Success, string Log) KeepDebugInfo(string output, bool debug)
+        {
+            if (System != PosixSystem.MacOS)
+                return (true, "");
+            if (!debug)
+            {
+                try
+                {
+                    if (Directory.Exists(output + ".dSYM"))
+                        Directory.Delete(output + ".dSYM", recursive: true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                return (true, "");
+            }
+            const int NotThere = 127;
+            var (code, log) = Run(viaWsl, "dsymutil", [Path(output)]);
+            return (code is 0 or NotThere, $"dsymutil: {log}");
+        }
+
         /// <summary>The shared runtime (<c>liblarva_rt.so</c> / <c>.dylib</c>) in <paramref name="folder"/>.</summary>
         public (bool Success, string Log) BuildRuntime(string folder, string work)
         {

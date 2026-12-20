@@ -221,11 +221,9 @@ public sealed unsafe class X64CodegenTests : NativeVmTest
         var function = program.Function("deep");
         var info = function.UnwindInfo;
         Check("the frame holds the buffer", function.FrameSize >= 600_000, $"frame {function.FrameSize}");
-        Check("5 unwind slots: UWOP_ALLOC_LARGE with a 32-bit size, then the frame register and the push", info[2] == 5 && info[5] == 0x11 && BitConverter.ToInt32(info, 6) == function.FrameSize,
-            Convert.ToHexString(info));
-        Check("the codes are padded to an even number of slots", info.Length >= 16 && info[14] == 0 && info[15] == 0, Convert.ToHexString(info));
-        var small = program.Function("thrower").UnwindInfo;
-        Check("a small frame's size is a 16-bit count of slots (4 unwind slots)", small[2] == 4 && small[5] == 0x01, Convert.ToHexString(small));
+        // rbp says where the frame is, whatever its size.
+        foreach (var (name, codes) in new[] { ("large", info), ("small", program.Function("thrower").UnwindInfo) })
+            Check($"a {name} frame: 2 unwind slots, the frame register and the push", codes[2] == 2 && codes[3] == 0x05 && codes[5] == 0x03 && codes[7] == 0x50, Convert.ToHexString(codes));
 
         using var image = program.Load();
         var call = (delegate* unmanaged<int, int>)image.Address("guarded");
