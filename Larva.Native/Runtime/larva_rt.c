@@ -2623,9 +2623,19 @@ static int open_block_for(LarvaHeap *heap, size_t *current) {
     return 1;
 }
 
-/* Due once the blocks handed out reach the target: with threads, a target per running thread (each fills its own blocks), up to 16. */
+/* How many threads' targets a collection waits for, at most. Threads that make little do not need a target each (a server's,
+   most of them waiting: it would only be memory); when collections follow one another closely, more do, as each one stops
+   them all. */
+#define NURSERY_SHARE_MIN 4
+#define NURSERY_SHARE_MAX 16
+#define NURSERY_OFTEN ((int64_t)20000000)   /* ns between two collections */
+#define NURSERY_SELDOM ((int64_t)80000000)
+static size_t nursery_share = NURSERY_SHARE_MIN;
+static int64_t last_minor_ns;
+
+/* Due once the blocks handed out reach the target: with threads, a target per running thread (each fills its own blocks). */
 static int nursery_due(void) {
-    size_t threads = threads_alive < 16 ? (size_t)threads_alive : 16;
+    size_t threads = (size_t)threads_alive < nursery_share ? (size_t)threads_alive : nursery_share;
     return active_count >= nursery_target * (threads > 0 ? threads : 1);
 }
 
@@ -4435,6 +4445,14 @@ static void collect_minor(int walk_stack) {
         } else {
             nursery_quiet = 0;
         }
+    }
+    if (threads_alive > NURSERY_SHARE_MIN) {
+        int64_t now = now_ns(), since = now - last_minor_ns;
+        last_minor_ns = now;
+        if (since < NURSERY_OFTEN && nursery_share < NURSERY_SHARE_MAX)
+            nursery_share *= 2;
+        else if (since > NURSERY_SELDOM && nursery_share > NURSERY_SHARE_MIN)
+            nursery_share /= 2;
     }
     collections++;
     minors++;

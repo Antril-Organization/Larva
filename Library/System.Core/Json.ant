@@ -14,12 +14,11 @@ into namespace System.Text
 	{
 		JsonKind kind;
 		bool boolean;
-		f64 number;
-		// A number that is this integer exactly (`exact`): an f64 holds them only up to 2^53.
-		i64 whole;
+		// What `whole` has of a number: the integer it is exactly (`exact`; an f64 holds them only up to 2^53), the bits of a
+		// u64 past the largest i64 (`wide`), or the bits of its f64.
 		bool exact;
-		// `whole` has the bits of a u64 past the largest i64.
 		bool wide;
+		i64 whole;
 		// A string's text, or that of a number read that is no i64 (empty for the others).
 		str text;
 		// An array's items, or an object's member values (made when the first one comes).
@@ -36,6 +35,9 @@ into namespace System.Text
 			this.kind = kind;
 			text = "";
 		}
+
+		/// A number's nearest f64.
+		f64 Nearest { get => exact ? (f64)whole : wide ? Float64.TryParse(text) ?? 0.0 : Float64.FromBits(whole); }
 
 		Expect(JsonKind wanted, str what)
 		{
@@ -129,7 +131,7 @@ into namespace System.Text
 
 		static Hex(u32 digit) : u16 => (u16)(digit < 10 ? '0' + digit : 'a' + digit - 10);
 
-		static NewLine(StringBuilder sb, i32 spaces)
+		internal static NewLine(StringBuilder sb, i32 spaces)
 		{
 			sb.Append((u16)10);
 			loop (i32 i = 0..spaces)
@@ -137,7 +139,7 @@ into namespace System.Text
 		}
 
 		/// With `step` spaces more for each level, each item and member on its line; compact with a `step` of 0.
-		Write(StringBuilder sb, i32 step, i32 spaces)
+		internal Write(StringBuilder sb, i32 step, i32 spaces)
 		{
 			if (kind == JsonKind.Null)
 				sb.Append("null");
@@ -149,6 +151,7 @@ into namespace System.Text
 				sb.Append(text);
 			else if (kind == JsonKind.Number)
 			{
+				f64 number = Float64.FromBits(whole);
 				if (number - number != 0)
 					throw new FormatException("JSON has no value for " + number.ToString());
 				i64 whole = (i64)number;
@@ -217,14 +220,13 @@ into namespace System.Text
 			static Of(f64 value) : JsonValue
 			{
 				JsonValue v = new JsonValue(JsonKind.Number);
-				v.number = value;
+				v.whole = Float64.Bits(value);
 				return v;
 			}
 
 			static Of(i64 value) : JsonValue
 			{
 				JsonValue v = new JsonValue(JsonKind.Number);
-				v.number = (f64)value;
 				v.whole = value;
 				v.exact = true;
 				return v;
@@ -236,7 +238,7 @@ into namespace System.Text
 			{
 				if (value <= 9223372036854775807)
 					return Of((i64)value);
-				return Wide((f64)value, value.ToString(), value);
+				return Wide(value.ToString(), value);
 			}
 
 			/// A number that is no i64, as its text says it, and the f64 nearest to it.
@@ -248,9 +250,10 @@ into namespace System.Text
 			}
 
 			/// A number past the largest i64 that is this u64 exactly.
-			internal static Wide(f64 value, str text, u64 whole) : JsonValue
+			internal static Wide(str text, u64 whole) : JsonValue
 			{
-				JsonValue v = Read(value, text);
+				JsonValue v = new JsonValue(JsonKind.Number);
+				v.text = text;
 				v.whole = (i64)whole;
 				v.wide = true;
 				return v;
@@ -268,7 +271,7 @@ into namespace System.Text
 			static NewObject() : JsonValue => new JsonValue(JsonKind.Object);
 
 			bool AsBool { get { Expect(JsonKind.Bool, "a bool"); return boolean; } }
-			f64 AsNumber { get { Expect(JsonKind.Number, "a number"); return number; } }
+			f64 AsNumber { get { Expect(JsonKind.Number, "a number"); return Nearest; } }
 
 			/// A number that is an integer, exactly (an id from a service may need all the digits of an i64).
 			i64 AsInteger
@@ -299,7 +302,7 @@ into namespace System.Text
 
 			/// The bool, or null when the value is something else (as the ones below).
 			bool? TryAsBool { get => kind == JsonKind.Bool ? boolean : null; }
-			f64? TryAsNumber { get => kind == JsonKind.Number ? number : null; }
+			f64? TryAsNumber { get => kind == JsonKind.Number ? Nearest : null; }
 			str? TryAsString { get => kind == JsonKind.String ? text : null; }
 
 			/// The number when it is an integer that fits an i64 exactly.
@@ -311,6 +314,7 @@ into namespace System.Text
 						return null;
 					if (exact)
 						return whole;
+					f64 number = Nearest;
 					if (text.Length == 0 && number > -9007199254740992.0 && number < 9007199254740992.0 && (f64)(i64)number == number)
 						return (i64)number;
 					return null;
@@ -434,9 +438,7 @@ into namespace System.Text
 			{
 				JsonReader reader = new JsonReader(json.Units());
 				JsonValue value = reader.ReadValue();
-				reader.SkipSpace();
-				if (!reader.AtEnd)
-					reader.Fail("text after the value");
+				reader.ExpectEnd();
 				return value;
 			}
 	}
@@ -658,7 +660,7 @@ into namespace System.Text
 					return JsonValue.Of(negative ? -(i64)value : (i64)value);
 				if (negative)
 					return value == 9223372036854775808 ? JsonValue.Of(Int64.MinValue) : JsonValue.Read(parsed, text);
-				return JsonValue.Wide(parsed, text, value);
+				return JsonValue.Wide(text, value);
 			}
 
 			/// Past the digits here; how many there were.
@@ -820,32 +822,57 @@ into namespace System.Text
 				return value;
 			}
 
-			ReadArray() : JsonValue
+			/// Whether an array starts here.
+			internal bool AtArray
+			{
+				get
+				{
+					SkipSpace();
+					return at < p.Length && p[at] == '[';
+				}
+			}
+
+			/// Past the start of an array: whether it has items. MoreItems says it after each one.
+			internal FirstItem() : bool
 			{
 				at++;
 				Enter();
-				JsonValue array = JsonValue.NewArray();
 				SkipSpace();
-				if (at < p.Length && p[at] == ']')
-				{
-					at++;
-					depth--;
-					return array;
-				}
-				loop (true)
-				{
-					array.Add(ReadValue());
-					SkipSpace();
-					if (at >= p.Length)
-						Fail("unterminated array");
-					u32 c = p[at];
-					at++;
-					if (c == ']')
-						break;
-					if (c != ',')
-						Fail("expected , or ]");
-				}
+				if (at >= p.Length || p[at] != ']')
+					return true;
+				at++;
 				depth--;
+				return false;
+			}
+
+			internal MoreItems() : bool
+			{
+				SkipSpace();
+				if (at >= p.Length)
+					Fail("unterminated array");
+				u32 c = p[at];
+				at++;
+				if (c == ',')
+					return true;
+				if (c != ']')
+					Fail("expected , or ]");
+				depth--;
+				return false;
+			}
+
+			/// Nothing but space is left.
+			internal ExpectEnd()
+			{
+				SkipSpace();
+				if (!AtEnd)
+					Fail("text after the value");
+			}
+
+			ReadArray() : JsonValue
+			{
+				JsonValue array = JsonValue.NewArray();
+				loop (bool more = FirstItem(); more; more = MoreItems())
+					array.Add(ReadValue());
 				return array;
 			}
 

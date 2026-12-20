@@ -48,10 +48,32 @@ into namespace System.Net
 		{
 			if (!IsName(name))
 				throw new ArgumentException("not a header's name: " + name);
-			loop (u8 c in value.Units())
-				if (c == 13 || c == 10 || c == 0)
-					throw new ArgumentException("the value of the header " + name + " has a line break or a zero");
+			if (!IsValue(value))
+				throw new ArgumentException("the value of the header " + name + " has a line break or a zero");
 		}
+
+		/// Whether the text can be a header's value: no line break and no zero.
+		static IsValue(str value) : bool
+		{
+			loop (i32 i = 0..value.Length)
+			{
+				u8 c = value.At(i);
+				if (c == 13 || c == 10 || c == 0)
+					return false;
+			}
+			return true;
+		}
+
+		internal:
+			/// Adds a header that was read: false when its name or its value cannot be one.
+			Take(str name, str value) : bool
+			{
+				if (!IsName(name) || !IsValue(value))
+					return false;
+				names.Add(name);
+				values.Add(value);
+				return true;
+			}
 
 		public:
 			new()
@@ -65,8 +87,9 @@ into namespace System.Net
 			{
 				if (name.Length == 0)
 					return false;
-				loop (u8 c in name.Units())
+				loop (i32 i = 0..name.Length)
 				{
+					u8 c = name.At(i);
 					if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')
 						continue;
 					if ("!#$%&'*+-.^_`|~".IndexOf(c) < 0)
@@ -112,10 +135,21 @@ into namespace System.Net
 			/// Whether a header that is a list (`Connection: keep-alive, Upgrade`) has `word`, case ignored.
 			HasToken(str name, str word) : bool
 			{
-				loop (str value in GetAll(name))
+				loop (i32 i = 0..names.Count)
+				{
+					if (!Same(names[i], name))
+						continue;
+					str value = values[i];
+					if (value.IndexOf(",") < 0)
+					{
+						if (Same(value.Trim(), word))
+							return true;
+						continue;
+					}
 					loop (str piece in value.Split(','))
 						if (Same(piece.Trim(), word))
 							return true;
+				}
 				return false;
 			}
 
@@ -231,9 +265,15 @@ into namespace System.Net
 					if (total > most)
 						throw new HttpException(431, "a line of the head is too long");
 					bool whole = at < end;
-					str piece = new String<u8>(buffer, from, at - from);
+					i32 count = at - from;
 					if (whole)
+					{
 						at++;
+						// All of it is here, as most lines are.
+						if (long is null)
+							return new String<u8>(buffer, from, count > 0 && buffer[from + count - 1] == 13 ? count - 1 : count);
+					}
+					str piece = new String<u8>(buffer, from, count);
 					if (!whole)
 					{
 						if (long is StringBuilder started)
@@ -262,12 +302,11 @@ into namespace System.Net
 					if (left < 0 || headers.Count >= 200)
 						throw new HttpException(431, "the head is too long");
 					i32 colon = line.IndexOf(":");
-					if (colon <= 0 || !HttpHeaders.IsName(line.Substring(0, colon)))
+					if (colon <= 0)
 						throw new HttpException(400, "a header is not `Name: value`");
-					str value = line.Substring(colon + 1).Trim();
-					if (value.IndexOf("\r") >= 0 || value.IndexOf((u8)0) >= 0)
-						throw new HttpException(400, "a header's value has a line break or a zero");
-					headers.Add(line.Substring(0, colon), value);
+					str name = line.Substring(0, colon);
+					if (!headers.Take(name, line.Substring(colon + 1).Trim()))
+						throw new HttpException(400, HttpHeaders.IsName(name) ? "a header's value has a line break or a zero" : "a header is not `Name: value`");
 				}
 			}
 
@@ -399,6 +438,17 @@ into namespace System.Net
 			/// All of it.
 			ReadAll() : u8[]
 			{
+				// A length that was said, and is no more than one would send by the by, is its own buffer.
+				if (!chunked && left >= 0 && left <= 65536)
+				{
+					if (left > Limit - total)
+						throw new HttpException(413, "the body is too long");
+					u8[] body = new u8[(i32)left];
+					i32 at = 0;
+					loop (at < body.Length)
+						at += Read(body, at, body.Length - at);
+					return body;
+				}
 				MemoryStream all = new MemoryStream();
 				u8[] buffer = new u8[16384];
 				loop (true)
@@ -746,7 +796,15 @@ into namespace System.Net
 				head.Append("Content-Length: 0\r\n");
 			head.Append("\r\n");
 
-			u8[] first = head.ToString().Units();
+			// A short body goes with the head: one write, and the server has it all at once.
+			i32 with = body is u8[] short && short.Length <= 16384 ? short.Length : 0;
+			u8[] first = new u8[head.Length + with];
+			Array.Copy(head.Bytes(), 0, first, 0, head.Length);
+			if (with > 0 && body is u8[] content)
+			{
+				Array.Copy(content, 0, first, head.Length, with);
+				body = null;
+			}
 			// One with its own certificate, or that asks for something of the connection, has it for itself.
 			str origin = request.Trusted != null || request.Headers.Contains("Connection") ? "" : uri.Origin;
 			if (origin.Length > 0)

@@ -68,26 +68,26 @@ into namespace System.Text
 		public:
 			/// `value` as compact JSON text.
 			Serialize<T : IJson<T>>(T value) : str => Write(value).ToString();
-			Serialize<T : IJson<T>>(List<T> values) : str => Write(values).ToString();
-			Serialize<T : IJson<T>>(T[] values) : str => Write(values).ToString();
+			Serialize<T : IJson<T>>(List<T> values) : str => Text(values.Count, 0, i => values[i].ToJson());
+			Serialize<T : IJson<T>>(T[] values) : str => Text(values.Length, 0, i => values[i].ToJson());
 			Serialize<T : enum>(T value, EnumMembers<T> members) : str => Write(value, members).ToString();
-			Serialize<T : enum>(List<T> values, EnumMembers<T> members) : str => Write(values, members).ToString();
-			Serialize<T : enum>(T[] values, EnumMembers<T> members) : str => Write(values, members).ToString();
+			Serialize<T : enum>(List<T> values, EnumMembers<T> members) : str => Text(values.Count, 0, i => Write(values[i], members));
+			Serialize<T : enum>(T[] values, EnumMembers<T> members) : str => Text(values.Length, 0, i => Write(values[i], members));
 
 			/// `value` as JSON text with each item and member on its own line, `indent` spaces deeper at each level.
 			Serialize<T : IJson<T>>(T value, i32 indent) : str => Write(value).ToString(indent);
-			Serialize<T : IJson<T>>(List<T> values, i32 indent) : str => Write(values).ToString(indent);
-			Serialize<T : IJson<T>>(T[] values, i32 indent) : str => Write(values).ToString(indent);
+			Serialize<T : IJson<T>>(List<T> values, i32 indent) : str => Text(values.Count, indent, i => values[i].ToJson());
+			Serialize<T : IJson<T>>(T[] values, i32 indent) : str => Text(values.Length, indent, i => values[i].ToJson());
 			Serialize<T : enum>(T value, i32 indent, EnumMembers<T> members) : str => Write(value, members).ToString(indent);
-			Serialize<T : enum>(List<T> values, i32 indent, EnumMembers<T> members) : str => Write(values, members).ToString(indent);
-			Serialize<T : enum>(T[] values, i32 indent, EnumMembers<T> members) : str => Write(values, members).ToString(indent);
+			Serialize<T : enum>(List<T> values, i32 indent, EnumMembers<T> members) : str => Text(values.Count, indent, i => Write(values[i], members));
+			Serialize<T : enum>(T[] values, i32 indent, EnumMembers<T> members) : str => Text(values.Length, indent, i => Write(values[i], members));
 
 			/// The T that `text` writes; a FormatException when it is no JSON or something else.
 			Deserialize<T : IJson<T>>(str text) : T => T.FromJson(JsonValue.Parse(text));
 			Deserialize<T : enum>(str text, EnumMembers<T> members) : T => ReadEnum<T>(JsonValue.Parse(text), members);
 
-			DeserializeList<T : IJson<T>>(str text) : List<T> => ReadList<T>(JsonValue.Parse(text));
-			DeserializeList<T : enum>(str text, EnumMembers<T> members) : List<T> => ReadItems<T>(JsonValue.Parse(text), (JsonValue x) => ReadEnum<T>(x, members));
+			DeserializeList<T : IJson<T>>(str text) : List<T> => ParseItems<T>(text, (JsonValue x) => T.FromJson(x));
+			DeserializeList<T : enum>(str text, EnumMembers<T> members) : List<T> => ParseItems<T>(text, (JsonValue x) => ReadEnum<T>(x, members));
 
 			Write<T : IJson<T>>(T value) : JsonValue => value.ToJson();
 
@@ -438,6 +438,49 @@ into namespace System.Text
 			}
 
 			ReadList<T : IJson<T>>(JsonValue json) : List<T> => ReadItems<T>(json, (JsonValue x) => T.FromJson(x));
+
+			/// The JSON of a list: each item's is made, written and let go before the next one's, so a long list does not have
+			/// all of them in memory at once.
+			internal Text(i32 count, i32 indent, func<i32> : JsonValue item) : str
+			{
+				StringBuilder text = new StringBuilder();
+				text.Append((u16)'[');
+				loop (i32 i = 0..count)
+				{
+					if (i > 0)
+						text.Append((u16)',');
+					if (indent > 0)
+						JsonValue.NewLine(text, indent);
+					item(i).Write(text, indent, indent);
+				}
+				if (indent > 0 && count > 0)
+					JsonValue.NewLine(text, 0);
+				return text.Append((u16)']').ToString();
+			}
+
+			/// As ReadItems of the whole text, an item at a time.
+			internal ParseItems<T>(str text, func<JsonValue> : T read) : List<T>
+			{
+				JsonReader reader = new JsonReader(text.Units());
+				if (!reader.AtArray)
+					return ReadItems<T>(JsonValue.Parse(text), read);
+				List<T> items = new List<T>();
+				loop (bool more = reader.FirstItem(); more; more = reader.MoreItems())
+				{
+					JsonValue json = reader.ReadValue();
+					try
+					{
+						items.Add(read(json));
+					}
+					catch (FormatException e)
+					{
+						JsonValue.Parse(text); // text that is no JSON further on is said first
+						throw At("[" + items.Count + "]", e);
+					}
+				}
+				reader.ExpectEnd();
+				return items;
+			}
 
 			internal ReadItems<T>(JsonValue json, func<JsonValue> : T read) : List<T>
 			{
