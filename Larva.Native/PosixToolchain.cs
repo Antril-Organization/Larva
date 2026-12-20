@@ -71,7 +71,9 @@ namespace Larva.Native
         private (string? Path, string Log) CachedRuntime(string[] flags, string extension, string work)
         {
             string compiler = Run(viaWsl, "cc", ["--version"]).Output + Machine
-                + string.Concat(CompilerVariables.Select(v => $"\n{v}={Environment.GetEnvironmentVariable(v)}"));
+                + string.Concat(CompilerVariables.Select(v => $"\n{v}={Environment.GetEnvironmentVariable(v)}"))
+                // Where a relative CPATH starts from.
+                + (Environment.GetEnvironmentVariable("CPATH") is { Length: > 0 } || Environment.GetEnvironmentVariable("C_INCLUDE_PATH") is { Length: > 0 } ? Environment.CurrentDirectory : "");
             string target = global::System.IO.Path.Combine(Toolchain.CacheFolder,
                 $"larva_rt-{Toolchain.Hash(string.Join('\n', [Toolchain.RuntimeSource(), .. flags, compiler, $"{System}|{viaWsl}"]))}{extension}");
             if (File.Exists(target))
@@ -124,9 +126,17 @@ namespace Larva.Native
                 return (false, log);
             // Put in its place whole: a program running with the one that was there keeps it.
             string output = global::System.IO.Path.Combine(folder, name), partial = output + $".{Guid.NewGuid():N}.partial";
-            File.Copy(runtime, partial);
-            File.Move(partial, output, overwrite: true);
-            return (true, "");
+            try
+            {
+                File.Copy(runtime, partial);
+                File.Move(partial, output, overwrite: true);
+                return (true, "");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                try { File.Delete(partial); } catch (Exception again) when (again is IOException or UnauthorizedAccessException) { }
+                return (false, e.Message);
+            }
         }
 
         /// <summary>A Larva shared library, linked against the runtime and the libraries it calls (all found next to it at run time).</summary>

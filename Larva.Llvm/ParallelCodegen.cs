@@ -197,8 +197,8 @@ namespace Larva.Llvm
         {
             using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
             hash.AppendData(System.Text.Encoding.UTF8.GetBytes($"{triple}|{optimization}|{cpu}|{(cpu == "native" ? LlvmProgram.HostProcessor() : "")}\0"));
-            // What LlvmProgram asks the environment for after this.
-            foreach (string variable in LlvmBackend.IsWasm(triple) ? ["LARVA_WASM_FEATURES", "LARVA_WASM_HEAP", "LARVA_ROOT_TBAA"] : Array.Empty<string>())
+            // What LLVM and LlvmProgram ask the environment for.
+            foreach (string variable in (string[])["LARVA_LLVM_ARGS", .. LlvmBackend.IsWasm(triple) ? ["LARVA_WASM_FEATURES", "LARVA_WASM_HEAP", "LARVA_ROOT_TBAA"] : Array.Empty<string>()])
                 hash.AppendData(System.Text.Encoding.UTF8.GetBytes($"{variable}={Environment.GetEnvironmentVariable(variable) ?? "(none)"}\0"));
             var bitcode = LLVM.WriteBitcodeToMemoryBuffer(module);
             hash.AppendData(new ReadOnlySpan<byte>(LLVM.GetBufferStart(bitcode), checked((int)LLVM.GetBufferSize(bitcode))));
