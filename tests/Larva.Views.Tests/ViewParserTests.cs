@@ -181,6 +181,92 @@ public sealed class ViewParserTests
         Assert.StartsWith($"Card.weave({line},{column}): error {code}: ", view.Messages().First());
     }
 
+    /// <summary>The template as HTML with every end tag (text between brackets), to see where each element ended.</summary>
+    private static string Shape(string text)
+    {
+        var view = ReadClean(text);
+        return Write(view.Template);
+
+        static string Write(JsonNode? nodes) => nodes is not JsonArray list ? "" : string.Concat(list.Select(n => n!["t"]!.GetValue<string>() switch
+        {
+            "text" => "[" + n["v"]!.GetValue<string>() + "]",
+            "expr" => "{" + n["f"] + "}",
+            "el" => $"<{n["v"]}>{Write(n["kids"])}</{n["v"]}>",
+            "comp" => $"<C>{Write(n["kids"])}</C>",
+            "each" => $"@each({Write(n["kids"])})",
+            "if" => string.Concat(n["branches"]!.AsArray().Select(b => $"@if({Write(b!["kids"])})")),
+            var other => other,
+        }));
+    }
+
+    [Theory]
+    [InlineData("<ul><li>a<li>b</ul>", "<ul><li>[a]</li><li>[b]</li></ul>")]
+    [InlineData("<ul><li><p>a<li>b<ul><li>c</ul></ul>", "<ul><li><p>[a]</p></li><li>[b]<ul><li>[c]</li></ul></li></ul>")]
+    [InlineData("<p>a<p>b", "<p>[a]</p><p>[b]</p>")]
+    [InlineData("<div><p>a<h2>b</h2><p>c</div>", "<div><p>[a]</p><h2>[b]</h2><p>[c]</p></div>")]
+    [InlineData("<dl><dt>a<dd>b<dt>c<dd>d</dl>", "<dl><dt>[a]</dt><dd>[b]</dd><dt>[c]</dt><dd>[d]</dd></dl>")]
+    [InlineData("<select><optgroup><option>a<option>b<optgroup><option>c</select>", "<select><optgroup><option>[a]</option><option>[b]</option></optgroup><optgroup><option>[c]</option></optgroup></select>")]
+    [InlineData("<table><caption>t<thead><tr><th>a<th>b<tbody><tr><td>1<td>2<tr><td>3<tfoot><tr><td>4</table>",
+        "<table><caption>[t]</caption><thead><tr><th>[a]</th><th>[b]</th></tr></thead><tbody><tr><td>[1]</td><td>[2]</td></tr><tr><td>[3]</td></tr></tbody><tfoot><tr><td>[4]</td></tr></tfoot></table>")]
+    [InlineData("<table><tr><td><table><tr><td>a</table><td>b</table>", "<table><tr><td><table><tr><td>[a]</td></tr></table></td><td>[b]</td></tr></table>")]
+    [InlineData("<ruby>a<rp>(<rt>b<rp>)</ruby>", "<ruby>[a]<rp>[(]</rp><rt>[b]</rt><rp>[)]</rp></ruby>")]
+    [InlineData("<html><head><title>t</title><body><p>a</html>", "<html><head><title>[t]</title></head><body><p>[a]</p></body></html>")]
+    [InlineData("<uL><lI>a<li>b</ul>", "<uL><lI>[a]</lI><li>[b]</li></uL>")]
+    [InlineData("<select><Option>a<option>b</Option></select>", "<select><C>[a]<option>[b]</option></C></select>")]
+    // A block's braces and a component hold what opens in them.
+    [InlineData("<ul>@each x in {Xs} { <li>{x} }</ul>", "<ul>@each([ ]<li>{1}[ ]</li>)</ul>")]
+    [InlineData("<ul><li>a @if {B} {<li>b}</ul>", "<ul><li>[a ]@if(<li>[b]</li>)</li></ul>")]
+    [InlineData("<p>a<Card><p>b</Card>c</p>", "<p>[a]<C><p>[b]</p></C>[c]</p>")]
+    // Written inside the `p`: drawn inside it, as it always was.
+    [InlineData("<p>a <div>b</div> c</p>d", "<p>[a ]<div>[b]</div>[ c]</p>[d]")]
+    public void End_tags_that_html_lets_out_are_implied(string text, string shape) => Assert.Equal(shape, Shape(text));
+
+    [Theory]
+    [InlineData("a&nbsp;b &lt;c&gt; &amp;amp; &copy; &NotEqualTilde;", "[a\u00A0b <c> &amp; \u00A9 \u2242\u0338]")]
+    [InlineData("&#65;&#x1F600;&#x80;&#0;&#xD800;&#x110000;", "[A\U0001F600\u20AC\uFFFD\uFFFD\uFFFD]")]
+    [InlineData("&copy2026 &notit; &notin;", "[\u00A92026 \u00ACit; \u2209]")]
+    [InlineData("a & b && &; &#; &#x; &nothing &", "[a & b && &; &#; &#x; \u00AChing &]")]
+    [InlineData("<b>a</b>&nbsp;\n<b>b</b>", "<b>[a]</b>[\u00A0\n]<b>[b]</b>")]
+    [InlineData("&lt;b&gt;{{x}}&#123;", "[<b>{x}{]")]
+    public void Character_references_are_read(string text, string shape) => Assert.Equal(shape, Shape(text));
+
+    [Fact]
+    public void In_attributes_an_address_with_names_like_references_stays()
+    {
+        var view = ReadClean("""<a href="?a=1&copy=2&lt2&amp;b" title='&quot;{X}&quot; &copy'>x</a><Card Label="a &quot;b&quot; &amp; c"/>""");
+        Assert.Equal("?a=1&copy=2&lt2&b", view.Template[0]!["attrs"]![0]!["v"]!.GetValue<string>());
+        Assert.Equal("\" \u00A9", view.Template[0]!["attrs"]![1]!["parts"]![2]!["v"]!.GetValue<string>());
+        Assert.Contains("\"a \\\"b\\\" & c\"", view.Fragments.Select(f => f!["text"]!.GetValue<string>()));
+    }
+
+    [Theory]
+    [InlineData("<script>a && b &lt; \"</scripts>\" {x}</script >", "<script>[a && b &lt; \"</scripts>\" {x}]</script>")]
+    [InlineData("<sTYLE>a > b {}</style>", "<sTYLE>[a > b {}]</sTYLE>")]
+    [InlineData("<textarea>\n\n&lt;b> <b></textarea>", "<textarea>[\n<b> <b>]</textarea>")]
+    [InlineData("<title>a <b> &amp; {X}</title>", "<title>[a <b> & ]{0}</title>")]
+    [InlineData("<svg><title><b>x</b></title></svg>", "<svg><title><b>[x]</b></title></svg>")]
+    [InlineData("<pre>\na\n</pre>", "<pre>[a\n]</pre>")]
+    [InlineData("<!DOCTYPE html><!-- a --!><!--><p>x</p><!---><?xml?>", "<p>[x]</p>")]
+    [InlineData("<br><bR/><img src=a/>x", "<br></br><bR></bR><img></img>[x]")]
+    public void Text_only_elements_comments_and_empty_ones(string text, string shape) => Assert.Equal(shape, Shape(text));
+
+    [Theory]
+    [InlineData("<div><b>x</div>", "WV0003", "`</div>` where `</b>` was expected", 1)]
+    [InlineData("<ul><li>a</b></ul>", "WV0003", "`</b>` closes no element", 1)]
+    [InlineData("<br></br>", "WV0003", "`<br>` has no content: it takes no `</br>`", 1)]
+    [InlineData("<ul><li>a", "WV0003", "`<ul>` is not closed: `</ul>` expected", 1)]
+    [InlineData("@if {X} { </div> }", "WV0003", "`</div>` closes no element", 1)]
+    [InlineData("<div>@if {X} { </div> }</div>", "WV0003", "`</div>` closes no element", 1)]
+    [InlineData("<p>x</p", "WV0003", "`</p` is not finished: `>` expected", 1)]
+    [InlineData("<p>x</p><!-- a", "WV0013", "this comment is not closed: `-->` expected", 1)]
+    [InlineData("<p>x</p></p>", "WV0003", "`</p>` closes no element", 1)]
+    public void What_html_does_not_let_out_is_said_once(string text, string code, string message, int count)
+    {
+        var view = Read(text);
+        Assert.Equal((code, message), (view.Diagnostics[0].Code, view.Diagnostics[0].Message));
+        Assert.Equal(count, view.Diagnostics.Count);
+    }
+
     [Fact]
     public void A_file_name_that_is_not_a_name_is_said()
     {

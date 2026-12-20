@@ -80,7 +80,9 @@ namespace Larva.Views
     }
 
     /// <summary>
-    /// Reads a .weave file. Markup is HTML; <c>{code}</c> in text and attributes is the language's (its strings and comments
+    /// Reads a .weave file. Markup is HTML as the standard reads it, simplified (<see cref="HtmlSyntax"/>): elements
+    /// without content, end tags left out (<c>li</c>, <c>p</c>, <c>td</c>, <c>option</c>...), elements of text only
+    /// (<c>script</c>, <c>style</c>, <c>textarea</c>, <c>title</c>) and character references (<c>&amp;nbsp;</c>). <c>{code}</c> in text and attributes is the language's (its strings and comments
     /// skipped: <see cref="ViewSyntax"/>). <c>@if</c>, <c>@each</c>, <c>@html</c> and the file's own directives
     /// (<see cref="Own"/>: <c>@language</c>, <c>@namespace</c>, <c>@code</c>...) are Weave's; the other directives are the
     /// language's (<see cref="ViewSyntax.Directives"/>: <c>@import</c>, <c>@attribute</c>... for Antril), handed to its pack
@@ -89,9 +91,6 @@ namespace Larva.Views
     /// </summary>
     public sealed class ViewParser
     {
-        private static readonly HashSet<string> VoidElements = new(StringComparer.OrdinalIgnoreCase)
-            { "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr" };
-
         /// <summary>The directives of every view, whatever its language: what Weave itself does with the file.</summary>
         public static IReadOnlyList<ViewDirective> Own { get; } =
         [
@@ -118,6 +117,22 @@ namespace Larva.Views
         private readonly ViewDocument document;
         private readonly List<JsonObject> scopes = [];
         private int pos;
+
+        /// <summary>The elements open here, outermost first; <see cref="BlockMark"/> for a block, whose braces hold what is in it.</summary>
+        private readonly List<string> open = [];
+        private const string BlockMark = "{";
+
+        /// <summary>How many of <see cref="open"/> stay open: fewer than there are, when a tag just read ended several.</summary>
+        private int staying = int.MaxValue;
+
+        /// <summary>Whether a <c>p</c> was just ended by the tag that opens after it (its <c>&lt;/p&gt;</c> may still come).</summary>
+        private bool endedParagraph;
+
+        /// <summary>Inside a <c>title</c>: only text, code and blocks.</summary>
+        private bool textOnly;
+
+        /// <summary>How many <c>svg</c> and <c>math</c> are open here.</summary>
+        private int foreign;
 
         private ViewParser(string text, string path, ViewSyntax syntax)
         {
@@ -320,12 +335,13 @@ namespace Larva.Views
         {
             var nodes = new JsonArray();
             var pending = new StringBuilder();
+            int paragraph = -1; // the `p` among these nodes that a tag ended
             void Flush()
             {
                 string written = pending.ToString();
                 pending.Clear();
                 // Space between lines of markup is layout, not text (in a `<pre>` it is text: its lines are the page's).
-                if (written.Length > 0 && (preformatted > 0 || !(string.IsNullOrWhiteSpace(written) && written.Contains('\n'))))
+                if (written.Length > 0 && (preformatted > 0 || !(written.All(HtmlSyntax.IsSpace) && written.Contains('\n'))))
                     nodes.Add((JsonNode)new JsonObject { ["t"] = "text", ["v"] = written });
             }
             while (pos < text.Length)
@@ -341,6 +357,13 @@ namespace Larva.Views
                 {
                     if (closingTag == "}")
                         break;
+                    if (open.LastIndexOf(BlockMark) is >= 0 and var block && open.Skip(block + 1).All(HtmlSyntax.HasOptionalEnd))
+                    {
+                        // The end of a block ends what is open in it: `@each item in {Items} { <li>{item} }`.
+                        Flush();
+                        staying = block + 1;
+                        return nodes;
+                    }
                     Error("WV0005", "this `}` closes nothing (a `}` in text is written `}}`)", pos);
                     pos++;
                     continue;
@@ -352,11 +375,22 @@ namespace Larva.Views
                         nodes.Add((JsonNode)new JsonObject { ["t"] = "expr", ["f"] = Fragment("expression", code, start) });
                     continue;
                 }
-                if (At("<!--"))
+                if (c == '&' && HtmlSyntax.Reference(text, pos, attribute: false) is var (character, length))
+                {
+                    pending.Append(character);
+                    pos += length;
+                    continue;
+                }
+                if (textOnly && c == '<' && !EndTag("title", pos))
+                {
+                    pending.Append(c);
+                    pos++;
+                    continue;
+                }
+                if (At("<!") || At("<?"))
                 {
                     Flush();
-                    int end = text.IndexOf("-->", pos + 4, StringComparison.Ordinal);
-                    pos = end < 0 ? text.Length : end + 3;
+                    SkipComment();
                     continue;
                 }
                 if (At("</"))
@@ -368,9 +402,38 @@ namespace Larva.Views
                     SkipSpace();
                     if (Current == '>')
                         pos++;
-                    if (closingTag is not null && closingTag != "}" && name.Equals(closingTag, StringComparison.OrdinalIgnoreCase))
+                    else
+                        Error("WV0003", $"`</{name}` is not finished: `>` expected", start);
+                    int floor = open.LastIndexOf(BlockMark) + 1;
+                    int closes = open.LastIndexOf(name); // as written first: `Option` is a component, `option` is not
+                    if (closes < floor)
+                        closes = open.FindLastIndex(o => HtmlSyntax.Is(o, name));
+                    if (closes >= floor)
+                    {
+                        // What is open inside it ends with it; what needs an end tag of its own is missing it.
+                        if (open.Skip(closes + 1).LastOrDefault(o => !HtmlSyntax.HasOptionalEnd(o)) is { } unclosed)
+                            Error("WV0003", $"`</{name}>` where `</{unclosed}>` was expected", start);
+                        staying = closes;
                         return nodes;
-                    Error("WV0003", closingTag is null || closingTag == "}"
+                    }
+                    if (HtmlSyntax.Is(name, "p") && paragraph >= 0)
+                    {
+                        // `<p>a <div>b</div> c</p>`: what came after the tag that ended the `p` was written inside it, and
+                        // is drawn there (HTML would leave it outside, and an empty `p` here).
+                        var holder = nodes[paragraph]!.AsObject();
+                        if (holder["kids"] is not JsonArray inside)
+                            holder["kids"] = inside = [];
+                        while (nodes.Count > paragraph + 1)
+                        {
+                            var moved = nodes[paragraph + 1];
+                            nodes.RemoveAt(paragraph + 1);
+                            inside.Add(moved);
+                        }
+                        paragraph = -1;
+                        continue;
+                    }
+                    Error("WV0003", HtmlSyntax.IsVoid(name) ? $"`<{name}>` has no content: it takes no `</{name}>`"
+                        : closingTag is null || closingTag == "}" || HtmlSyntax.HasOptionalEnd(closingTag)
                         ? $"`</{name}>` closes no element"
                         : $"`</{name}>` where `</{closingTag}>` was expected", start);
                     continue;
@@ -378,7 +441,21 @@ namespace Larva.Views
                 if (c == '<' && pos + 1 < text.Length && char.IsLetter(text[pos + 1]))
                 {
                     Flush();
+                    int ended = EndedBy(PeekTag());
+                    if (ended < open.Count)
+                    {
+                        endedParagraph = ended == open.Count - 1 && HtmlSyntax.Is(open[ended], "p");
+                        staying = ended;
+                        return nodes;
+                    }
+                    endedParagraph = false;
                     nodes.Add((JsonNode)Element());
+                    if (staying < open.Count)
+                        return nodes;
+                    staying = int.MaxValue;
+                    if (endedParagraph && paragraph < 0)
+                        paragraph = nodes.Count - 1;
+                    endedParagraph = false;
                     continue;
                 }
                 if (c == '@' && pos + 1 < text.Length && char.IsLetter(text[pos + 1]))
@@ -419,11 +496,64 @@ namespace Larva.Views
             Flush();
             if (closingTag == "}" && pos >= text.Length)
                 Error("WV0004", "this block is not closed: `}` expected", text.Length);
-            else if (closingTag is not null && closingTag != "}" && pos >= text.Length)
+            else if (closingTag is not null && closingTag != "}" && pos >= text.Length && !HtmlSyntax.HasOptionalEnd(closingTag))
                 Error("WV0003", $"`<{closingTag}>` is not closed: `</{closingTag}>` expected", text.Length);
             if (closingTag == "}" && pos < text.Length)
                 pos++;
             return nodes;
+        }
+
+        /// <summary>The name of the tag at <see cref="pos"/> (a <c>&lt;</c>), which stays there.</summary>
+        private string PeekTag()
+        {
+            int start = pos++;
+            string tag = TagName();
+            pos = start;
+            return tag;
+        }
+
+        /// <summary>
+        /// How many open elements stay open when the tag <paramref name="next"/> opens: a <c>li</c> ends the <c>li</c> before
+        /// it (and a <c>p</c> open in that one), a <c>tr</c> the cell and the row. Only elements that may leave their end tag
+        /// out, in the same block, component or element that cannot.
+        /// </summary>
+        private int EndedBy(string next)
+        {
+            int stay = open.Count;
+            if (foreign > 0 || char.IsUpper(next[0]))
+                return stay;
+            for (int i = open.Count - 1; i >= 0 && HtmlSyntax.HasOptionalEnd(open[i]); i--)
+            {
+                if (HtmlSyntax.Ends(open[i], next))
+                    stay = i;
+            }
+            return stay;
+        }
+
+        /// <summary>Whether the end tag of <paramref name="tag"/> is at <paramref name="at"/> (<c>&lt;/scripts</c> is not <c>script</c>'s).</summary>
+        private bool EndTag(string tag, int at)
+        {
+            int end = at + 2 + tag.Length;
+            return end <= text.Length && text[at] == '<' && text[at + 1] == '/' && string.Compare(text, at + 2, tag, 0, tag.Length, StringComparison.OrdinalIgnoreCase) == 0
+                && (end == text.Length || HtmlSyntax.IsSpace(text[end]) || text[end] is '>' or '/');
+        }
+
+        /// <summary>Past a comment, a <c>&lt;!DOCTYPE&gt;</c> (the server writes the page's) or another declaration: none is drawn.</summary>
+        private void SkipComment()
+        {
+            int start = pos, end;
+            if (!At("<!--"))
+                end = text.IndexOf('>', pos);
+            else
+            {
+                // `<!-->` is a whole comment, and `--!>` ends one too.
+                end = text.IndexOf("-->", pos + 2, StringComparison.Ordinal);
+                int other = text.IndexOf("--!>", pos + 4, StringComparison.Ordinal);
+                end = other >= 0 && (end < 0 || other < end) ? other + 3 : end < 0 ? -1 : end + 2;
+            }
+            if (end < 0)
+                Error("WV0013", At("<!--") ? "this comment is not closed: `-->` expected" : $"`{text[pos..(pos + 2)]}` is not finished: `>` expected (a `<` in text is written `&lt;`)", start);
+            pos = end < 0 ? text.Length : end + 1;
         }
 
         private string TagName()
@@ -444,7 +574,18 @@ namespace Larva.Views
                 return [];
             }
             pos++;
-            return Nodes("}");
+            open.Add(BlockMark);
+            var nodes = Nodes("}");
+            Close();
+            return nodes;
+        }
+
+        /// <summary>The innermost open element (or block) is done.</summary>
+        private void Close()
+        {
+            open.RemoveAt(open.Count - 1);
+            if (staying >= open.Count)
+                staying = int.MaxValue;
         }
 
         private JsonObject? Directive(string word, int start, bool top)
@@ -621,21 +762,31 @@ namespace Larva.Views
             if (tag == "slot")
             {
                 if (!closed)
+                {
+                    open.Add(tag);
                     Nodes(tag);
+                    Close();
+                }
                 return new JsonObject { ["t"] = "slot" };
             }
             JsonArray kids;
-            if (closed || !component && VoidElements.Contains(tag))
+            if (closed || !component && HtmlSyntax.IsVoid(tag))
                 kids = [];
-            else if (tag is "script" or "style" or "textarea")
+            else if (!component && (HtmlSyntax.IsRaw(tag) || HtmlSyntax.Is(tag, "textarea")))
             {
                 int end = text.IndexOf("</" + tag, pos, StringComparison.OrdinalIgnoreCase);
+                while (end >= 0 && !EndTag(tag, end))
+                    end = text.IndexOf("</" + tag, end + 2, StringComparison.OrdinalIgnoreCase);
                 if (end < 0)
                 {
                     Error("WV0003", $"`<{tag}>` is not closed: `</{tag}>` expected", start);
                     end = text.Length;
                 }
+                if (HtmlSyntax.DropsFirstLine(tag))
+                    SkipLineBreak();
                 string raw = text[pos..end];
+                if (HtmlSyntax.IsEscapable(tag))
+                    raw = Unescaped(raw);
                 pos = end;
                 if (pos < text.Length)
                 {
@@ -648,10 +799,19 @@ namespace Larva.Views
             }
             else
             {
-                bool pre = tag.Equals("pre", StringComparison.OrdinalIgnoreCase);
-                preformatted += pre ? 1 : 0;
+                int pre = HtmlSyntax.Is(tag, "pre") ? 1 : 0, other = !component && HtmlSyntax.IsForeign(tag) ? 1 : 0;
+                bool title = !component && foreign == 0 && HtmlSyntax.Is(tag, "title");
+                if (!component && HtmlSyntax.DropsFirstLine(tag))
+                    SkipLineBreak();
+                preformatted += pre;
+                foreign += other;
+                textOnly = title;
+                open.Add(tag);
                 kids = Nodes(tag);
-                preformatted -= pre ? 1 : 0;
+                Close();
+                textOnly = false;
+                foreign -= other;
+                preformatted -= pre;
             }
             if (component)
                 return new JsonObject { ["t"] = "comp", ["f"] = create, ["props"] = props, ["events"] = events, ["kids"] = kids };
@@ -661,6 +821,38 @@ namespace Larva.Views
             if (kids.Count > 0)
                 element["kids"] = kids;
             return element;
+        }
+
+        private void SkipLineBreak()
+        {
+            if (At("\r\n"))
+                pos += 2;
+            else if (Current == '\n')
+                pos++;
+        }
+
+        /// <summary>
+        /// A text with its character references read; in a <paramref name="literal"/> of the language (a component's
+        /// property), a quote or an escape character they stand for is escaped.
+        /// </summary>
+        private string Unescaped(string raw, bool literal = false)
+        {
+            if (!raw.Contains('&'))
+                return raw;
+            var read = new StringBuilder();
+            for (int i = 0; i < raw.Length;)
+            {
+                if (raw[i] == '&' && HtmlSyntax.Reference(raw, i, attribute: literal) is var (value, length))
+                {
+                    if (literal && syntax.Escape is { } escape && (value == "\"" || value == escape.ToString()))
+                        read.Append(escape);
+                    read.Append(value);
+                    i += length;
+                }
+                else
+                    read.Append(raw[i++]);
+            }
+            return read.ToString();
         }
 
         private void Attribute(string tag, int tagStart, bool component, JsonArray attrs, JsonArray props, JsonArray events)
@@ -749,7 +941,7 @@ namespace Larva.Views
                         Error("WV0011", $"a component's property takes text or a value in braces: `{name}={{...}}`", nameStart);
                         return;
                     }
-                    value = Fragment("expression", text[quoteStart..pos].Replace('\'', '"'), quoteStart);
+                    value = Fragment("expression", Unescaped(text[quoteStart..pos].Replace('\'', '"'), literal: true), quoteStart);
                 }
                 else
                 {
@@ -840,6 +1032,13 @@ namespace Larva.Views
                     pending.Clear();
                     if (Braced("a value") is var (code, at))
                         parts.Add((JsonNode)new JsonObject { ["f"] = Fragment("expression", code, at) });
+                    continue;
+                }
+                if (c == '&' && HtmlSyntax.Reference(text, pos, attribute: true) is var (character, length))
+                {
+                    pending.Append(character);
+                    whole.Append(character);
+                    pos += length;
                     continue;
                 }
                 pending.Append(c);
