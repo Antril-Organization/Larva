@@ -70,10 +70,12 @@ namespace Larva.Runtime.Vm
                     break;
                 }
                 case GcOp.Retain:
-                    Retain(Heap.AsAddress(stack[^1]));
+                    foreach (var handle in HandlesOf(stack[^1]))
+                        Retain(handle);
                     break;
                 case GcOp.Release:
-                    Release(Heap.AsAddress(Pop(stack)));
+                    foreach (var handle in HandlesOf(Pop(stack)))
+                        Release(handle);
                     break;
                 case GcOp.NewArray:
                 {
@@ -145,6 +147,11 @@ namespace Larva.Runtime.Vm
             Stats.Finalized++;
             Call(finalizer, [], [Value.FromPointer(new Address(allocation.Id, 0), IrType.Gc(allocation.Type))]);
         }
+
+        /// <summary>The handles in a value: itself, or those a struct (a global's value) holds.</summary>
+        private Address[] HandlesOf(Value value) => value is { Kind: ValueKind.Struct, Type: { } type }
+            ? [.. Heap.LayoutOf(type).GcOffsets.Select(offset => Heap.DecodeBytes(IrType.Gc(IrType.U8), value.Bytes.AsSpan(offset, 8)).Address)]
+            : [Heap.AsAddress(value)];
 
         private void Retain(Address handle)
         {

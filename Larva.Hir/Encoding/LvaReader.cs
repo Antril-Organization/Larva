@@ -278,7 +278,7 @@ namespace Larva.Hir.Encoding
                 Kind = (TypeKind)m.Byte(),
                 Flags = (TypeFlags)m.UInt(),
                 Access = (Access)m.Byte(),
-                DeclaringType = (int)m.Int(),
+                DeclaringType = (int)m.Int() is var outer and >= 0 ? MapType(TypeToken.Def(outer)).Index : -1,
             };
             Generics(ref m, type.Generics);
             type.Base = OptType(ref m);

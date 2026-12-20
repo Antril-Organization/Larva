@@ -797,7 +797,7 @@ namespace Larva.Llvm
             return builder.BuildLoad2(ptr, heapCell, "heap");
         }
 
-        private LLVMValueRef At(LLVMValueRef pointer, long offset) =>
+        internal LLVMValueRef At(LLVMValueRef pointer, long offset) =>
             builder.BuildGEP2(Ctx.Int8Type, pointer, new[] { LLVMValueRef.CreateConstInt(Ctx.Int64Type, (ulong)offset, true) }, "");
 
         /// <summary>
@@ -1445,11 +1445,16 @@ namespace Larva.Llvm
                         var address = Global(store.Global);
                         // The old value loses its owner once the new one is in place: its destructor sees the global
                         // already changed, not itself still there.
-                        var old = Has(GcCapabilities.RefCounting) && module.Globals[store.Global].Type.Unoptional() is GcType
-                            ? b.BuildLoad2(cg.ptr, address, "") : default;
+                        List<LLVMValueRef> old = [];
+                        if (Has(GcCapabilities.RefCounting))
+                        {
+                            foreach (int offset in cg.LayoutOf(module.Globals[store.Global].Type)!.GcOffsets)
+                                old.Add(b.BuildLoad2(cg.ptr, cg.At(address, offset), ""));
+                        }
                         b.BuildStore(value, address);
-                        if (old.Handle != IntPtr.Zero)
-                            cg.ReleaseHandle(fn, old);
+                        UpdateFlags(Moved([store.Value]), null);
+                        foreach (var handle in old)
+                            cg.ReleaseHandle(fn, handle);
                         break;
                     }
                     case RegionEnterStatement enter:
@@ -2005,9 +2010,24 @@ namespace Larva.Llvm
                     case GlobalRvalue global:
                     {
                         var type = module.Globals[global.Global].Type;
-                        var value = b.BuildLoad2(cg.ValueType(type), Global(global.Global), "");
-                        if (Has(GcCapabilities.RefCounting) && type.Unoptional() is GcType)
-                            cg.Retain(fn, value); // the copy is a new owner
+                        var address = Global(global.Global);
+                        var value = b.BuildLoad2(cg.ValueType(type), address, "");
+                        if (!Has(GcCapabilities.RefCounting))
+                            return value;
+                        // The copy is a new owner of every handle it holds.
+                        if (type.Unoptional() is GcType)
+                        {
+                            cg.Retain(fn, value);
+                            return value;
+                        }
+                        if (type is StructType)
+                        {
+                            // What is counted is what was read, not what another thread stored meanwhile.
+                            var copy = EntryAlloca(cg.ValueType(type), "global.copy");
+                            b.BuildStore(value, copy);
+                            foreach (int offset in cg.LayoutOf(type)!.GcOffsets)
+                                cg.Retain(fn, b.BuildLoad2(cg.ptr, cg.At(copy, offset), ""));
+                        }
                         return value;
                     }
                     case FunctionRefRvalue reference:

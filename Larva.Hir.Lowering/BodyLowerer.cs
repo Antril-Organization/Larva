@@ -1193,6 +1193,16 @@ namespace Larva.Hir.Lowering
         private void Match(Place value, H.HirType hirType, H.Pattern pattern, int yes, int no)
         {
             var type = Lower(hirType);
+            // A value that may be missing (an `i32?`, a `Point?`) against anything but null: it must be there, then its own value.
+            if (hirType is H.NullableType { Inner: var present } && lowerer.IsNullableValue(type)
+                && pattern is H.ConstantPattern { Value: not H.NullConstant } or H.RelationalPattern or H.RangePattern or H.PositionalPattern or H.PropertyPattern)
+            {
+                int held = NewBlock();
+                b.If(Operand.Copy(value.Field(0)), held, no);
+                At(held);
+                Match(value.Field(1), present, pattern, yes, no);
+                return;
+            }
             switch (pattern)
             {
                 case H.DiscardPattern:
@@ -1280,10 +1290,13 @@ namespace Larva.Hir.Lowering
             if (named is null)
                 return (value, hirType);
             var type = Lower(hirType);
+            var target = Lower(named);
+            // A struct is never of another type: nothing to test (`p is Point { X: 1 }` of a Point).
+            if (type == target && !IsHandle(type))
+                return (value, hirType);
             int ok = NewBlock();
             TestType(Operand.Copy(value), type, named, ok, no);
             At(ok);
-            var target = Lower(named);
             int cast = Temp(target);
             if (InBox(named, type))
                 UnboxInto(Operand.Copy(value), type, named, new Place(cast));
@@ -2506,7 +2519,15 @@ namespace Larva.Hir.Lowering
                     {
                         Into(new Place(value), a.Value);
                     }
-                    b.StoreGlobal(global, StaticArguments(info, f.TypeArguments), Operand.Copy(value));
+                    // A value that holds objects is made again for the static: the expression's value keeps its own.
+                    var stored = Operand.Copy(value);
+                    if (FieldCopied(type))
+                    {
+                        int copy = Temp(type);
+                        CopyFields(new Place(copy), new Place(value), (StructType)type);
+                        stored = Operand.Move(copy);
+                    }
+                    b.StoreGlobal(global, StaticArguments(info, f.TypeArguments), stored);
                     return new Place(value);
                 }
                 case H.PropertyExpr p:

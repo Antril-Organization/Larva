@@ -99,7 +99,8 @@ namespace Larva.IR.Analysis
                 }
                 var globalContext = new TypeContext(module, []);
                 bool plain = Zeroable(global.Type, globalContext) && global.IsPlain(module);
-                bool shared = Constraints.Satisfies(global.Type, TypeConstraint.Copy, globalContext) && global.Type is not PrimitiveType;
+                // A struct holding handles too: where they are counted, reading the global counts each one it holds.
+                bool shared = Constraints.Satisfies(global.Type, TypeConstraint.Copy, globalContext with { HandlesCopyFreely = true }) && global.Type is not PrimitiveType;
                 if (!plain && !shared)
                     errors.Add(new(global.Name, null, TypeErrorKind.TypeMismatch,
                         $"global `{global.Name}` is `{IrPrinter.FormatType(global.Type, module)}`: globals hold plain data, or a copyable handle or reference (no owned values)"));
@@ -398,7 +399,7 @@ namespace Larva.IR.Analysis
                         }
                         if (!function.TypeOf(array.Length, module).IsInteger)
                             errors.Add(new(function.Name, at, TypeErrorKind.TypeMismatch, "array length must be an integer"));
-                        if (!array.Filled && !Constraints.Satisfies(array.Element, TypeConstraint.Copy, context) && !Zeroable(array.Element, context))
+                        if (!array.Filled && !Constraints.Satisfies(array.Element, TypeConstraint.Copy, context with { HandlesCopyFreely = true }) && !Zeroable(array.Element, context))
                             errors.Add(new(function.Name, at, TypeErrorKind.TypeMismatch,
                                 $"array elements start zeroed, so `{IrPrinter.FormatType(array.Element, module, function.Generics)}` must be `copy` or valid as all-zero bytes"));
                         if (function.TypeOf(assign.Target, module) != array.ResultType)
