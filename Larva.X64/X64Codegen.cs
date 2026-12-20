@@ -900,20 +900,24 @@ namespace Larva.X64
                     int value = Operand(store.Value);
                     // The old value loses its owner once the new one is in place: its destructor sees the global
                     // already changed, not itself still there.
-                    int old = int.MinValue;
-                    if (Has(GcCapabilities.RefCounting) && module.Globals[store.Global].Type.Unoptional() is GcType)
+                    List<int> old = [];
+                    if (Has(GcCapabilities.RefCounting) && Layouts.Of(module.Globals[store.Global].Type, module)!.GcOffsets is { Length: > 0 } handles)
                     {
-                        old = Temp();
                         GlobalAddress(store.Global);
-                        a.Load(Reg.Rcx, Mem.At(Reg.Rax), 8, false);
-                        a.Store(Frame(old), Reg.Rcx, 8);
+                        foreach (int offset in handles)
+                        {
+                            old.Add(Temp());
+                            a.Load(Reg.Rcx, Mem.At(Reg.Rax, offset), 8, false);
+                            a.Store(Frame(old[^1]), Reg.Rcx, 8);
+                        }
                     }
                     GlobalAddress(store.Global);
                     a.Mov(Reg.Rcx, Reg.Rax);
                     Copy(Reg.Rdx, 0, Reg.Rbp, value, size, toRegister: Reg.Rcx);
-                    if (old != int.MinValue)
+                    UpdateFlags(Moved([store.Value]), null);
+                    foreach (int handle in old)
                     {
-                        a.Load(Reg.Rcx, Frame(old), 8, false);
+                        a.Load(Reg.Rcx, Frame(handle), 8, false);
                         a.Call("larva_gc_release");
                     }
                     break;
@@ -1853,10 +1857,14 @@ namespace Larva.X64
                     int temp = Temp(size);
                     GlobalAddress(global.Global);
                     Copy(Reg.Rdx, temp, Reg.Rax, 0, size);
-                    if (Has(GcCapabilities.RefCounting) && module.Globals[global.Global].Type.Unoptional() is GcType)
+                    if (Has(GcCapabilities.RefCounting))
                     {
-                        a.Load(Reg.Rcx, Frame(temp), 8, false);
-                        a.Call("larva_gc_retain"); // the copy is a new owner
+                        // The copy is a new owner of every handle it holds.
+                        foreach (int offset in Layouts.Of(module.Globals[global.Global].Type, module)!.GcOffsets)
+                        {
+                            a.Load(Reg.Rcx, Frame(temp + offset), 8, false);
+                            a.Call("larva_gc_retain");
+                        }
                     }
                     return temp;
                 }

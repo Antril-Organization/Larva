@@ -147,8 +147,10 @@ namespace Larva.IR.Lowering
 
                 for (int s = 0; s < module.Structs.Length; s++)
                 {
-                    if (structs[s].Base is { } baseType && structs[s].Generics.Length == 0)
-                        structs[s] = structs[s] with { Base = MapType(baseType) as StructType, Fields = [.. structs[s].Fields.Select(MapType)] };
+                    // Every plain struct's fields too, with a base or without one (a value holding an `i32?`, a tuple): the
+                    // types they name are the instances made here, not the generic ones.
+                    if (structs[s].Generics.Length == 0)
+                        structs[s] = structs[s] with { Base = structs[s].Base is { } baseType ? MapType(baseType) as StructType : null, Fields = [.. structs[s].Fields.Select(MapType)] };
                 }
                 if (slots is { Publish: true })
                     Publish(slots);

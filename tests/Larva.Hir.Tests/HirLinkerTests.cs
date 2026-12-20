@@ -139,6 +139,7 @@ public sealed class HirLinkerTests : CheckedTest
         foreach (var token in new[] { r.Value, r.New, r.Twice, r.Add, r.AddLong, r.Size, r.Changed, r.Sum, r.Pick })
             probe.Attributes.Add(new HirAttribute(token, []));
         probe.Add(new TypeDef { Namespace = "Probe", Name = "Own" });
+        probe.Add(new TypeDef { Namespace = "Probe", Name = "Own.Inner", DeclaringType = 0 });
         probe.Attributes.Add(new HirAttribute(MemberToken.Def(0, 4), []));
         var linked = Link(probe, Lib());
         Check("they link", linked.Success, string.Join("; ", linked.Errors));
@@ -155,6 +156,7 @@ public sealed class HirLinkerTests : CheckedTest
         Check("a method whose parameters are the library's own types (the references in the signature are mapped too)", got[7] == MemberToken.Def(0, Method("Sum", HirType.Named(TypeToken.Def(0)))), got[7].ToString());
         Check("a generic method, by its arity", got[8] == MemberToken.Def(0, lib.Methods.FindIndex(m => m.Name == "Pick")), got[8].ToString());
         Check("a definition of the program's own is moved after the library's types", got[9] == MemberToken.Def(1, 4), got[9].ToString());
+        Check("the type a type is declared in is moved too", linked.Assembly.Types[1].DeclaringType == -1 && linked.Assembly.Types[2].DeclaringType == 1, $"{linked.Assembly.Types[1].DeclaringType}, {linked.Assembly.Types[2].DeclaringType}");
         Check("the origin of each run of attributes", linked.Assembly.Origins[1] is { Assembly: "Probe", FirstAttribute: 0, AttributeCount: 10 } && linked.Assembly.Origins[0].AttributeCount == 0);
     }
 

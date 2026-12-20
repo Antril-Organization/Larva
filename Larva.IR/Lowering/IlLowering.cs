@@ -158,6 +158,10 @@ namespace Larva.IR.Lowering
 
             private bool Has(GcCapabilities capability) => (gc.Capabilities & capability) != 0;
 
+            /// <summary>Whether a global of <paramref name="type"/> holds handles that are counted (itself one, or a struct with some).</summary>
+            private bool Counted(IrType type) => Has(GcCapabilities.RefCounting)
+                && (type.Unoptional() is GcType || Constraints.Satisfies(type, TypeConstraint.Managed, new TypeContext(module, [])));
+
             /// <summary>IL locals that hold IR locals (everything but the arguments); drop flags, then pin slots, follow.</summary>
             private int IrLocalSlots => function.Locals.Length - function.ArgumentCount;
 
@@ -294,13 +298,14 @@ namespace Larva.IR.Lowering
                         UpdateFlags([new Place(live.Local)], null);
                         break;
                     case StoreGlobalStatement store:
-                        if (Has(GcCapabilities.RefCounting) && module.Globals[store.Global].Type.Unoptional() is GcType)
+                        if (Counted(module.Globals[store.Global].Type))
                         {
                             Emit(new Operation(OpCode.Literal, LiteralOp.Global, store.Global));
                             Emit(new Operation(OpCode.Gc, GcOp.Release)); // the old value loses its owner
                         }
                         LoadOperand(store.Value);
                         Emit(new Operation(OpCode.Literal, LiteralOp.SetGlobal, store.Global));
+                        UpdateFlags(moves.MovedBy([store.Value], current).ToList(), null);
                         break;
                     case FreeStatement free:
                     {
@@ -393,7 +398,7 @@ namespace Larva.IR.Lowering
 
                     case GlobalRvalue global:
                         Emit(new Operation(OpCode.Literal, LiteralOp.Global, global.Global));
-                        if (Has(GcCapabilities.RefCounting) && module.Globals[global.Global].Type.Unoptional() is GcType)
+                        if (Counted(module.Globals[global.Global].Type))
                             Emit(new Operation(OpCode.Gc, GcOp.Retain)); // the copy is a new owner
                         break;
 
