@@ -68,12 +68,6 @@ into namespace System.Security.Cryptography
 					throw new CryptographicException(what + " failed (NTSTATUS 0x" + Convert.ToHexString([(u8)(status >> 24), (u8)(status >> 16), (u8)(status >> 8), (u8)status]) + ")");
 			}
 
-			Require(str what)
-			{
-				if (!OperatingSystem.IsWindows())
-					throw new PlatformNotSupportedException(what + " needs the system's cryptography, which Larva uses on Windows only");
-			}
-
 			/// An algorithm provider by its CNG name (`AES`, `ECDSA_P256`).
 			Open(str id) : i64
 			{
@@ -91,6 +85,7 @@ into namespace System.Security.Cryptography
 
 		new(NativeLibrary library)
 		{
+			Library = library;
 			unsafe
 			{
 				NewCipher = (func*<> : void*)library.Get("EVP_CIPHER_CTX_new");
@@ -124,6 +119,7 @@ into namespace System.Security.Cryptography
 		}
 
 		public:
+			NativeLibrary Library;
 			const i32 GetTag = 16; // EVP_CTRL_AEAD_GET_TAG
 			const i32 SetTag = 17; // EVP_CTRL_AEAD_SET_TAG
 			const i32 EllipticCurve = 408; // EVP_PKEY_EC

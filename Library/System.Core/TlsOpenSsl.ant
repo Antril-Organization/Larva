@@ -1,0 +1,515 @@
+// TLS where there is no Schannel (Linux, macOS): OpenSSL's libssl (3 or 1.1), the one beside the libcrypto that
+// Cryptography.ant loads, the first time a connection needs it. It never touches the connection: what arrives is handed
+// to it and what it has to say is taken from it, in memory, and TlsStream does the reading and the writing.
+
+import System;
+import System.Collections;
+import System.Runtime.InteropServices;
+import System.Security.Cryptography;
+import System.Text;
+import System.Threading;
+
+into namespace System.Net.Security
+{
+	/// The functions of libssl (and those of libcrypto only TLS uses) that 1.1 and 3 both have.
+	internal final class SslLibrary
+	{
+		static SslLibrary? loaded;
+
+		new(OpenSsl keys, NativeLibrary ssl)
+		{
+			Keys = keys;
+			NativeLibrary crypto = keys.Library;
+			unsafe
+			{
+				ClientMethod = (func*<> : void*)ssl.Get("TLS_client_method");
+				ServerMethod = (func*<> : void*)ssl.Get("TLS_server_method");
+				NewContext = (func*<void*> : void*)ssl.Get("SSL_CTX_new");
+				FreeContext = (func*<void*> : void)ssl.Get("SSL_CTX_free");
+				ControlContext = (func*<void*, i32, i64, void*> : i64)ssl.Get("SSL_CTX_ctrl");
+				SetOptions = (func*<void*, u64> : u64)ssl.Get("SSL_CTX_set_options");
+				UseSystemRoots = (func*<void*> : i32)ssl.Get("SSL_CTX_set_default_verify_paths");
+				SetVerify = (func*<void*, i32, void*> : void)ssl.Get("SSL_CTX_set_verify");
+				UseCertificate = (func*<void*, void*> : i32)ssl.Get("SSL_CTX_use_certificate");
+				UsePrivateKey = (func*<void*, void*> : i32)ssl.Get("SSL_CTX_use_PrivateKey");
+				CheckPrivateKey = (func*<void*> : i32)ssl.Get("SSL_CTX_check_private_key");
+				NewSsl = (func*<void*> : void*)ssl.Get("SSL_new");
+				FreeSsl = (func*<void*> : void)ssl.Get("SSL_free");
+				SetBuffers = (func*<void*, void*, void*> : void)ssl.Get("SSL_set_bio");
+				AsClient = (func*<void*> : void)ssl.Get("SSL_set_connect_state");
+				AsServer = (func*<void*> : void)ssl.Get("SSL_set_accept_state");
+				DoHandshake = (func*<void*> : i32)ssl.Get("SSL_do_handshake");
+				Read = (func*<void*, u8*, i32> : i32)ssl.Get("SSL_read");
+				Write = (func*<void*, u8*, i32> : i32)ssl.Get("SSL_write");
+				Shutdown = (func*<void*> : i32)ssl.Get("SSL_shutdown");
+				GetError = (func*<void*, i32> : i32)ssl.Get("SSL_get_error");
+				GetVersion = (func*<void*> : u8*)ssl.Get("SSL_get_version");
+				Control = (func*<void*, i32, i64, void*> : i64)ssl.Get("SSL_ctrl");
+				SetHost = (func*<void*, u8*> : i32)ssl.Get("SSL_set1_host");
+				SetHostFlags = (func*<void*, u32> : void)ssl.Get("SSL_set_hostflags");
+				GetParameters = (func*<void*> : void*)ssl.Get("SSL_get0_param");
+				GetVerifyResult = (func*<void*> : i64)ssl.Get("SSL_get_verify_result");
+				HasPending = (func*<void*> : i32)ssl.Get("SSL_has_pending");
+				// The name 3 gives it; 1.1 has only the other.
+				void* certificate = ssl.TryGet("SSL_get1_peer_certificate");
+				GetCertificate = (func*<void*> : void*)(certificate != null ? certificate : ssl.Get("SSL_get_peer_certificate"));
+
+				NewBuffer = (func*<void*> : void*)crypto.Get("BIO_new");
+				MemoryBuffer = (func*<> : void*)crypto.Get("BIO_s_mem");
+				ReadBuffer = (func*<void*, u8*, i32> : i32)crypto.Get("BIO_read");
+				WriteBuffer = (func*<void*, u8*, i32> : i32)crypto.Get("BIO_write");
+				ControlBuffer = (func*<void*, i32, i64, void*> : i64)crypto.Get("BIO_ctrl");
+				ReadCertificate = (func*<void*, u8**, i64> : void*)crypto.Get("d2i_X509");
+				WriteCertificate = (func*<void*, u8**> : i32)crypto.Get("i2d_X509");
+				FreeCertificate = (func*<void*> : void)crypto.Get("X509_free");
+				SetAddress = (func*<void*, u8*> : i32)crypto.Get("X509_VERIFY_PARAM_set1_ip_asc");
+				VerifyText = (func*<i64> : u8*)crypto.Get("X509_verify_cert_error_string");
+				NextError = (func*<> : u64)crypto.Get("ERR_get_error");
+				ErrorText = (func*<u64> : u8*)crypto.Get("ERR_reason_error_string");
+			}
+		}
+
+		/// A context for TLS 1.2 and 1.3, without renegotiation (a write never waits for what the other end says).
+		unsafe Context(void* method) : void*
+		{
+			void* context = NewContext(method);
+			if (context == null)
+				Keys.Fail("SSL_CTX_new");
+			SetOptions(context, 0x40000000); // SSL_OP_NO_RENEGOTIATION
+			if (ControlContext(context, 123, 0x0303, null) != 1) // SSL_CTRL_SET_MIN_PROTO_VERSION
+			{
+				FreeContext(context);
+				Keys.Fail("SSL_CTX_set_min_proto_version");
+			}
+			return context;
+		}
+
+		public:
+			OpenSsl Keys;
+			func*<> : void* ClientMethod;
+			func*<> : void* ServerMethod;
+			func*<void*> : void* NewContext;
+			func*<void*> : void FreeContext;
+			func*<void*, i32, i64, void*> : i64 ControlContext;
+			func*<void*, u64> : u64 SetOptions;
+			func*<void*> : i32 UseSystemRoots;
+			func*<void*, i32, void*> : void SetVerify;
+			func*<void*, void*> : i32 UseCertificate;
+			func*<void*, void*> : i32 UsePrivateKey;
+			func*<void*> : i32 CheckPrivateKey;
+			func*<void*> : void* NewSsl;
+			func*<void*> : void FreeSsl;
+			func*<void*, void*, void*> : void SetBuffers;
+			func*<void*> : void AsClient;
+			func*<void*> : void AsServer;
+			func*<void*> : i32 DoHandshake;
+			func*<void*, u8*, i32> : i32 Read;
+			func*<void*, u8*, i32> : i32 Write;
+			func*<void*> : i32 Shutdown;
+			func*<void*, i32> : i32 GetError;
+			func*<void*> : u8* GetVersion;
+			func*<void*, i32, i64, void*> : i64 Control;
+			func*<void*, u8*> : i32 SetHost;
+			func*<void*, u32> : void SetHostFlags;
+			func*<void*> : void* GetParameters;
+			func*<void*> : i64 GetVerifyResult;
+			func*<void*> : i32 HasPending;
+			func*<void*> : void* GetCertificate;
+			func*<void*> : void* NewBuffer;
+			func*<> : void* MemoryBuffer;
+			func*<void*, u8*, i32> : i32 ReadBuffer;
+			func*<void*, u8*, i32> : i32 WriteBuffer;
+			func*<void*, i32, i64, void*> : i64 ControlBuffer;
+			func*<void*, u8**, i64> : void* ReadCertificate;
+			func*<void*, u8**> : i32 WriteCertificate;
+			func*<void*> : void FreeCertificate;
+			func*<void*, u8*> : i32 SetAddress;
+			func*<i64> : u8* VerifyText;
+			func*<> : u64 NextError;
+			func*<u64> : u8* ErrorText;
+
+			static Get() : SslLibrary
+			{
+				if (loaded is SslLibrary known)
+					return known;
+				OpenSsl keys = OpenSsl.For("TLS");
+				str name = keys.Library.Name.Replace("libcrypto", "libssl");
+				if (NativeLibrary.TryLoad(name) is not NativeLibrary library)
+					throw new PlatformNotSupportedException("TLS needs OpenSSL's libssl (" + name + "), which is not installed");
+				SslLibrary made = new SslLibrary(keys, library);
+				loaded = made;
+				return made;
+			}
+
+			/// A text of the library's, or "" for none.
+			static unsafe Text(u8* text) : str
+			{
+				if (text == null)
+					return "";
+				i32 length = 0;
+				loop (text[length] != 0)
+					length++;
+				u8[] units = new u8[length];
+				loop (i32 i = 0..length)
+					units[i] = text[i];
+				return new String<u8>(units, 0, length);
+			}
+
+			/// What the errors left say (the first one), taken away.
+			Why() : str
+			{
+				unsafe
+				{
+					str text = Text(ErrorText(NextError()));
+					Keys.ClearErrors();
+					return text.Length > 0 ? text : "the other end does not speak TLS as it should";
+				}
+			}
+
+			/// The context of every client connection: the certificate checked against the system's roots, or (`pinned`) not.
+			ClientContext(bool pinned) : i64
+			{
+				unsafe
+				{
+					void* context = Context(ClientMethod());
+					if (!pinned)
+					{
+						UseSystemRoots(context);
+						SetVerify(context, 1, null); // SSL_VERIFY_PEER
+					}
+					Keys.ClearErrors();
+					return (i64)context;
+				}
+			}
+
+			/// A server's context: its certificate, its private key (PKCS #8) and the certificates up to its authority.
+			ServerContext(List<u8[]> chain, u8[] key) : i64
+			{
+				i64 secret = Keys.Read(key, true, "TLS: reading the private key");
+				unsafe
+				{
+					void* context = null;
+					bool ready = false;
+					try
+					{
+						context = Context(ServerMethod());
+						loop (i32 i = 0..chain.Count)
+						{
+							void* certificate = Certificate(chain[i]);
+							if (i > 0)
+							{
+								// SSL_CTRL_EXTRA_CHAIN_CERT: the context's from here on.
+								if (ControlContext(context, 14, 0, certificate) == 1)
+									continue;
+								FreeCertificate(certificate);
+								Keys.Fail("SSL_CTX_add_extra_chain_cert");
+							}
+							i32 used = UseCertificate(context, certificate);
+							FreeCertificate(certificate);
+							Keys.Check(used, "TLS: using the certificate");
+						}
+						if (UsePrivateKey(context, (void*)secret) != 1 || CheckPrivateKey(context) != 1)
+						{
+							Keys.ClearErrors();
+							throw new CryptographicException("TLS: the private key is not the certificate's");
+						}
+						ready = true;
+					}
+					finally
+					{
+						Keys.FreeKey((void*)secret);
+						if (!ready && context != null)
+							FreeContext(context);
+					}
+					return (i64)context;
+				}
+			}
+
+			unsafe Certificate(u8[] der) : void*
+			{
+				i32 length = der.Length;
+				u8* at = &der[0];
+				void* certificate = ReadCertificate(null, &at, (i64)length);
+				if (certificate == null)
+					Keys.Fail("TLS: reading a certificate");
+				return certificate;
+			}
+	}
+
+	/// One connection as OpenSSL sees it. Each call holds its lock only while it computes: reading and writing the
+	/// connection is done outside, so a thread that waits for the other end never stops one that writes.
+	internal final class SslSession
+	{
+		SslLibrary library;
+		i64 ssl;
+		i64 input;
+		i64 output;
+		Mutex held;
+
+		/// Whether a host is an address and not a name: names never end in a digit.
+		static IsAddress(str host) : bool => host.Contains(":") || host.Length > 0 && host.At(host.Length - 1) >= '0' && host.At(host.Length - 1) <= '9';
+
+		public:
+			new(SslLibrary library, i64 context, bool server)
+			{
+				this.library = library;
+				held = new Mutex();
+				unsafe
+				{
+					void* made = library.NewSsl((void*)context);
+					void* from = library.NewBuffer(library.MemoryBuffer());
+					void* to = library.NewBuffer(library.MemoryBuffer());
+					if (made == null || from == null || to == null)
+						library.Keys.Fail("SSL_new");
+					library.SetBuffers(made, from, to); // its own from here on
+					if (server)
+						library.AsServer(made);
+					else
+						library.AsClient(made);
+					ssl = (i64)made;
+					input = (i64)from;
+					output = (i64)to;
+				}
+			}
+
+			/// Whom this client talks to: the name asked for, and the one the certificate must be for.
+			Expect(str host)
+			{
+				u8[] name = (host + "\0").Units();
+				unsafe
+				{
+					i32 done = 0;
+					if (IsAddress(host))
+						done = library.SetAddress(library.GetParameters((void*)ssl), &name[0]);
+					else
+					{
+						library.SetHostFlags((void*)ssl, 4); // X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
+						done = library.SetHost((void*)ssl, &name[0]);
+						if (done == 1)
+							done = (i32)library.Control((void*)ssl, 55, 0, &name[0]); // SSL_CTRL_SET_TLSEXT_HOSTNAME
+					}
+					library.Keys.ClearErrors();
+					if (done != 1)
+						throw new TlsException("TLS: `" + host + "` is not a host");
+				}
+			}
+
+			/// Bytes of the connection that arrived.
+			unsafe Feed(u8* data, i32 count)
+			{
+				held.Lock();
+				try
+				{
+					if (ssl != 0 && count > 0 && library.WriteBuffer((void*)input, data, count) != count)
+						library.Keys.Fail("BIO_write");
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+
+			/// Bytes to send, into `to`: how many (0: none).
+			Pending(u8[] to) : i32
+			{
+				held.Lock();
+				try
+				{
+					if (ssl == 0)
+						return 0;
+					unsafe
+					{
+						i32 length = to.Length;
+						i32 n = library.ReadBuffer((void*)output, &to[0], length);
+						return n > 0 ? n : 0;
+					}
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+
+			/// Whether there is something to send.
+			bool Speaks
+			{
+				get
+				{
+					held.Lock();
+					try
+					{
+						unsafe { return ssl != 0 && library.ControlBuffer((void*)output, 10, 0, null) > 0; } // BIO_CTRL_PENDING
+					}
+					finally
+					{
+						held.Unlock();
+					}
+				}
+			}
+
+			/// Whether something received waits to be read, if only a piece of a record.
+			bool Waits
+			{
+				get
+				{
+					held.Lock();
+					try
+					{
+						unsafe { return ssl != 0 && (library.ControlBuffer((void*)input, 10, 0, null) > 0 || library.HasPending((void*)ssl) != 0); }
+					}
+					finally
+					{
+						held.Unlock();
+					}
+				}
+			}
+
+			/// Goes on with the handshake: "" when both ends agreed, null when it needs more of the other end, else what is wrong.
+			Handshake() : str?
+			{
+				held.Lock();
+				try
+				{
+					unsafe
+					{
+						library.Keys.ClearErrors();
+						i32 status = library.DoHandshake((void*)ssl);
+						if (status == 1)
+							return "";
+						if (library.GetError((void*)ssl, status) == 2) // SSL_ERROR_WANT_READ
+							return null;
+						i64 refused = library.GetVerifyResult((void*)ssl);
+						str why = library.Why();
+						return refused != 0 ? "its certificate is not trusted: " + SslLibrary.Text(library.VerifyText(refused)) : why;
+					}
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+
+			/// Decrypts into `to`: how many bytes, 0 when it needs more of the other end, -1 when that will write no more.
+			Read(u8[] to) : i32
+			{
+				held.Lock();
+				try
+				{
+					unsafe
+					{
+						library.Keys.ClearErrors();
+						i32 length = to.Length;
+						i32 n = library.Read((void*)ssl, &to[0], length);
+						if (n > 0)
+							return n;
+						i32 error = library.GetError((void*)ssl, n);
+						if (error == 2) // SSL_ERROR_WANT_READ
+							return 0;
+						if (error == 6) // SSL_ERROR_ZERO_RETURN
+							return -1;
+						throw new TlsException("TLS: what arrived cannot be decrypted (" + library.Why() + ")");
+					}
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+
+			/// Encrypts; Pending gives what to send.
+			Write(u8[] from, i32 offset, i32 count)
+			{
+				held.Lock();
+				try
+				{
+					unsafe
+					{
+						library.Keys.ClearErrors();
+						if (library.Write((void*)ssl, &from[offset], count) != count)
+							throw new TlsException("TLS: cannot encrypt (" + library.Why() + ")");
+					}
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+
+			/// Says this end will write no more (close_notify).
+			Goodbye()
+			{
+				held.Lock();
+				try
+				{
+					unsafe
+					{
+						library.Shutdown((void*)ssl);
+						library.Keys.ClearErrors();
+					}
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+
+			/// "TLS 1.2", "TLS 1.3".
+			str Protocol
+			{
+				get
+				{
+					held.Lock();
+					try
+					{
+						unsafe { return SslLibrary.Text(library.GetVersion((void*)ssl)).Replace("TLSv", "TLS "); }
+					}
+					finally
+					{
+						held.Unlock();
+					}
+				}
+			}
+
+			/// The other end's certificate (DER), or null when it sent none.
+			Certificate() : u8[]?
+			{
+				held.Lock();
+				try
+				{
+					unsafe
+					{
+						void* certificate = library.GetCertificate((void*)ssl);
+						if (certificate == null)
+							return null;
+						i32 length = library.WriteCertificate(certificate, null);
+						u8[] der = new u8[length > 0 ? length : 1];
+						u8* at = &der[0];
+						length = library.WriteCertificate(certificate, &at);
+						library.FreeCertificate(certificate);
+						return length == der.Length ? der : null;
+					}
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+
+			Free()
+			{
+				held.Lock();
+				try
+				{
+					if (ssl != 0)
+					{
+						unsafe { library.FreeSsl((void*)ssl); } // and its two buffers
+					}
+					ssl = 0;
+				}
+				finally
+				{
+					held.Unlock();
+				}
+			}
+	}
+}

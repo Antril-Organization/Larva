@@ -1,7 +1,7 @@
 // TLS (System.Net.Security): TlsStream puts it around a connection, as the client (the server's certificate checked
 // against its name and the system's roots) or as the server (a TlsCertificate read from PEM, chosen by the name the
-// client asks for). On Windows through Schannel, with the versions and ciphers the system allows; elsewhere a
-// PlatformNotSupportedException.
+// client asks for). On Windows through Schannel, with the versions and ciphers the system allows; elsewhere through
+// OpenSSL (TlsOpenSsl.ant), and a PlatformNotSupportedException when it is not installed.
 
 import System;
 import System.Collections;
@@ -425,11 +425,15 @@ into namespace System.Net.Security
 			/// chain"), and its private key (PKCS #8, RSA or EC). Both may be the same text.
 			static FromPem(str certificatePem, str keyPem) : TlsCertificate
 			{
-				Cng.Require("TLS");
 				List<u8[]> chain = Blocks(certificatePem, "CERTIFICATE");
 				if (chain.Count == 0)
 					throw new CryptographicException("TLS: no CERTIFICATE block in the PEM text");
 				TlsCertificate made = new TlsCertificate(chain[0]);
+				if (!OperatingSystem.IsWindows())
+				{
+					made.credential = SslLibrary.Get().ServerContext(chain, KeyOf(keyPem));
+					return made;
+				}
 				bool ready = false;
 				try
 				{
@@ -529,14 +533,19 @@ into namespace System.Net.Security
 				return false;
 			}
 
-			/// What Schannel knows it by (0: it has no private key).
+			/// What the system knows it by, for a server (0: it has no private key).
 			i64 Credential { get => credential; }
 
 			/// Lets go of it, its private key taken out of the system's. No connection may be using it.
 			Dispose()
 			{
 				if (credential != 0)
-					Schannel.Free(credential);
+				{
+					if (OperatingSystem.IsWindows())
+						Schannel.Free(credential);
+					else
+						unsafe { SslLibrary.Get().FreeContext((void*)credential); } // gone with the last connection that uses it
+				}
 				credential = 0;
 				if (context != 0)
 				{
@@ -562,6 +571,8 @@ into namespace System.Net.Security
 		i64 credential;
 		str target;
 
+		/// OpenSSL's side, where there is no Schannel: what follows about it is not used then.
+		any? session; // a SslSession: a public class cannot name an internal one
 		/// Schannel's side, in native memory (no collection moves it): the context at 0 (16 bytes) and the buffers that
 		/// describe each call. Reading uses 24..192, writing 192..384: one thread may do each.
 		i64 state;
@@ -600,14 +611,15 @@ into namespace System.Net.Security
 			clientLock.Lock();
 			try
 			{
+				bool windows = OperatingSystem.IsWindows();
 				if (pinned)
 				{
 					if (pinnedCredential == 0)
-						pinnedCredential = Schannel.Credential(false, 0, 0x00400018); // USE_STRONG_CRYPTO, NO_DEFAULT_CREDS, MANUAL_CRED_VALIDATION
+						pinnedCredential = !windows ? SslLibrary.Get().ClientContext(true) : Schannel.Credential(false, 0, 0x00400018); // USE_STRONG_CRYPTO, NO_DEFAULT_CREDS, MANUAL_CRED_VALIDATION
 					return pinnedCredential;
 				}
 				if (clientCredential == 0)
-					clientCredential = Schannel.Credential(false, 0, 0x00400030); // USE_STRONG_CRYPTO, NO_DEFAULT_CREDS, AUTO_CRED_VALIDATION
+					clientCredential = !windows ? SslLibrary.Get().ClientContext(false) : Schannel.Credential(false, 0, 0x00400030); // USE_STRONG_CRYPTO, NO_DEFAULT_CREDS, AUTO_CRED_VALIDATION
 				return clientCredential;
 			}
 			finally
@@ -629,11 +641,16 @@ into namespace System.Net.Security
 			closing = new AtomicI32(0);
 			writing = new Mutex();
 			ServerName = "";
-			incomingSize = 34816;
+			bool windows = OperatingSystem.IsWindows();
 			unsafe
 			{
-				state = (i64)Schannel.Zeroed(384);
-				incoming = (i64)Schannel.Allocate(incomingSize);
+				if (windows)
+					state = (i64)Schannel.Zeroed(384);
+				if (windows || server) // where a server reads the name the client asks for
+				{
+					incomingSize = 34816;
+					incoming = (i64)Schannel.Allocate(incomingSize);
+				}
 			}
 		}
 
@@ -669,14 +686,16 @@ into namespace System.Net.Security
 
 		Free()
 		{
-			if (state == 0)
-				return;
+			if (session is SslSession open)
+				open.Free();
 			unsafe
 			{
 				if (hasContext)
 					Schannel.DeleteSecurityContext((u8*)state);
-				Schannel.Release((u8*)state);
-				Schannel.Release((u8*)incoming);
+				if (state != 0)
+					Schannel.Release((u8*)state);
+				if (incoming != 0)
+					Schannel.Release((u8*)incoming);
 				if (outgoing != 0)
 					Schannel.Release((u8*)outgoing);
 			}
@@ -692,6 +711,11 @@ into namespace System.Net.Security
 			i32 n = inner.Read(received, 0, received.Length);
 			if (n <= 0)
 				return false;
+			if (session is SslSession open)
+			{
+				unsafe { open.Feed(&received[0], n); }
+				return true;
+			}
 			unsafe
 			{
 				if (incomingCount + n > incomingSize)
@@ -780,9 +804,62 @@ into namespace System.Net.Security
 			return status;
 		}
 
+		/// Sends what OpenSSL has to say. Under `writing`, once the handshake is done.
+		Say(SslSession open)
+		{
+			i32 n = open.Pending(wire);
+			loop (n > 0)
+			{
+				inner.Write(wire, 0, n);
+				n = open.Pending(wire);
+			}
+		}
+
+		/// The handshake with OpenSSL: as the client of `target`, or as the server, with what the client said already.
+		Agree()
+		{
+			SslSession open = new SslSession(SslLibrary.Get(), credential, server);
+			session = open;
+			wire = new u8[16640]; // a whole record
+			plain = new u8[16384];
+			if (!server)
+				open.Expect(target);
+			else
+			{
+				unsafe { open.Feed((u8*)incoming, incomingCount); }
+				incomingCount = 0;
+			}
+			loop (true)
+			{
+				str? result = open.Handshake();
+				if (result is str problem && problem.Length > 0)
+				{
+					// The other end is told why, if it still listens.
+					try
+					{
+						Say(open);
+						inner.Flush();
+					}
+					catch (IOException e) { }
+					throw new TlsException("TLS with " + (server ? "a client" : target) + " failed: " + problem);
+				}
+				Say(open);
+				inner.Flush();
+				if (result != null)
+					return;
+				if (!Receive())
+					throw new TlsException("TLS: the other end closed the connection during the handshake");
+			}
+		}
+
 		/// The handshake, or what TLS 1.3 sends after it: until both ends agree.
 		Handshake(bool useInput)
 		{
+			if (!OperatingSystem.IsWindows())
+			{
+				Agree();
+				return;
+			}
 			bool first = !useInput && !server;
 			loop (true)
 			{
@@ -818,6 +895,8 @@ into namespace System.Net.Security
 		/// After the handshake: how much each record takes.
 		Sizes()
 		{
+			if (session != null)
+				return;
 			unsafe
 			{
 				u8* sizes = Schannel.Zeroed(32);
@@ -836,6 +915,12 @@ into namespace System.Net.Security
 		/// The other end's certificate (DER).
 		Certificate() : u8[]
 		{
+			if (session is SslSession open)
+			{
+				if (open.Certificate() is u8[] sent)
+					return sent;
+				throw new TlsException("TLS: the server sent no certificate");
+			}
 			unsafe
 			{
 				u8* found = Schannel.Zeroed(8);
@@ -937,9 +1022,51 @@ into namespace System.Net.Security
 			return "";
 		}
 
+		/// As Decrypt, with OpenSSL.
+		Decrypt(SslSession open) : bool
+		{
+			loop (true)
+			{
+				i32 n = open.Read(plain);
+				// New keys, or what is said to a message that is wrong: they go between one write and another.
+				if (open.Speaks)
+				{
+					writing.Lock();
+					try
+					{
+						Say(open);
+						inner.Flush();
+					}
+					finally
+					{
+						writing.Unlock();
+					}
+				}
+				if (n > 0)
+				{
+					plainAt = 0;
+					plainEnd = n;
+					return true;
+				}
+				if (n < 0)
+				{
+					ended = true;
+					return false;
+				}
+				if (!Receive())
+				{
+					if (open.Waits)
+						throw new TlsException("TLS: the connection closed in the middle of a record");
+					return false;
+				}
+			}
+		}
+
 		/// Takes the next record: false at the end of what the other end writes.
 		Decrypt() : bool
 		{
+			if (session is SslSession open)
+				return Decrypt(open);
 			loop (true)
 			{
 				if (incomingCount == 0 && !Receive())
@@ -1014,6 +1141,13 @@ into namespace System.Net.Security
 		/// Says this end will write no more (close_notify).
 		Goodbye()
 		{
+			if (session is SslSession open)
+			{
+				open.Goodbye();
+				Say(open);
+				inner.Flush();
+				return;
+			}
 			unsafe
 			{
 				u8* s = (u8*)state;
@@ -1056,7 +1190,6 @@ into namespace System.Net.Security
 			/// this machine trusts. With `trusted`, it must be that very certificate instead (a server of one's own).
 			static Client(Stream connection, str host, TlsCertificate? trusted) : TlsStream
 			{
-				Cng.Require("TLS");
 				TlsStream made = new TlsStream(connection, false, ClientCredential(trusted != null), host);
 				bool ready = false;
 				try
@@ -1081,7 +1214,6 @@ into namespace System.Net.Security
 			/// null to refuse it.
 			static Server(Stream connection, func<str> : TlsCertificate? choose) : TlsStream
 			{
-				Cng.Require("TLS");
 				TlsStream made = new TlsStream(connection, true, 0, "");
 				bool ready = false;
 				try
@@ -1126,6 +1258,8 @@ into namespace System.Net.Security
 					Enter();
 					try
 					{
+						if (session is SslSession open)
+							return open.Protocol;
 						unsafe
 						{
 							u8* info = Schannel.Zeroed(32);
@@ -1148,7 +1282,7 @@ into namespace System.Net.Security
 			bool Finished { get => ended; }
 
 			/// Whether bytes already received wait to be read.
-			bool HasBuffered { get => plainAt < plainEnd || incomingCount > 0; }
+			bool HasBuffered { get => plainAt < plainEnd || incomingCount > 0 || session is SslSession open && open.Waits; }
 
 			override bool CanRead { get => !closed; }
 
@@ -1188,6 +1322,17 @@ into namespace System.Net.Security
 					{
 						i32 at = offset;
 						i32 left = count;
+						if (session is SslSession open)
+						{
+							loop (left > 0)
+							{
+								i32 n = left < 16384 ? left : 16384;
+								open.Write(buffer, at, n);
+								Say(open);
+								at += n;
+								left -= n;
+							}
+						}
 						loop (left > 0)
 						{
 							i32 n = left < largest ? left : largest;
