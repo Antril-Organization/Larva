@@ -410,7 +410,8 @@ into namespace System
 			}
 
 			/// Divided by 2^bits, rounded down (so -1 >> 1 is -1, as in every signed integer).
-			op >>(BigInteger a, i32 bits) : BigInteger => bits < 0 ? a << (i32)Math.Min(-(i64)bits, 2147483647) : ShiftRight(a, (i64)bits);
+			op >>(BigInteger a, i32 bits) : BigInteger => bits >= 0 ? ShiftRight(a, (i64)bits)
+				: bits == -2147483648 ? (a << 2147483647) << 1 : a << -bits;
 
 			op ==(BigInteger a, BigInteger b) : bool => a.Equals(b);
 			op !=(BigInteger a, BigInteger b) : bool => !a.Equals(b);

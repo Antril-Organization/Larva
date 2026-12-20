@@ -3485,7 +3485,8 @@ static void index_large(void) {
     }
     qsort(large_starts, large_count, sizeof(uintptr_t), compare_addresses);
     for (size_t i = 0; i < large_count; i++)
-        large_ends[i] = large_starts[i] + (uintptr_t)payload_bytes(header_of((void *)large_starts[i]));
+        /* The bytes it was allocated with, not its length's: another thread's new array may not have its length yet. */
+        large_ends[i] = large_starts[i] + (uintptr_t)table_find(&live, large_starts[i])->value;
 }
 
 /* The object starts of a nursery block, by walking it: once per collection, and a block still filling (objects are only
