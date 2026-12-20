@@ -24,7 +24,7 @@ internal static class ToolCommand
     /// <summary>larva's own commands: a tool cannot take one of these names.</summary>
     private static readonly HashSet<string> BuiltIn = new(StringComparer.Ordinal)
     {
-        "new", "run", "test", "build", "lib", "config", "hive", "bind", "types", "show", "search", "languages", "lsp", "tool",
+        "new", "run", "test", "build", "lib", "config", "hive", "bind", "types", "show", "search", "languages", "lsp", "dap", "tool",
         "dis", "link", "native", "version", "help", "queen", "polyglot",
     };
 

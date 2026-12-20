@@ -1,5 +1,6 @@
 using LLVMSharp.Interop;
 using Larva.IR;
+using Larva.IR.Lowering;
 
 namespace Larva.Llvm
 {
@@ -11,6 +12,7 @@ namespace Larva.Llvm
     {
         private const uint LanguageC = 11; // LLVMDWARFSourceLanguageC99: its expressions are read by every debugger
         private const uint Address = 1, Boolean = 2, Float = 4, Signed = 5, Unsigned = 7; // DW_ATE_*
+        private const uint StructureTag = 0x13; // DW_TAG_structure_type
 
         private readonly LLVMModuleRef module;
         private readonly LLVMContextRef context;
@@ -18,13 +20,14 @@ namespace Larva.Llvm
         private readonly LLVMOpaqueMetadata* signature;
         private readonly LLVMOpaqueMetadata* expression;
         private readonly Dictionary<string, nint> files = [];
-        private readonly Dictionary<Primitive, nint> types = [];
-        private nint pointer;
+        private readonly DebugTypes described;
+        private readonly Dictionary<int, nint> types = [];
         private LLVMOpaqueMetadata* subprogram;
         private LLVMOpaqueMetadata* file;
 
-        public DebugInfo(LLVMModuleRef module, bool codeView)
+        public DebugInfo(LLVMModuleRef module, IrModule program, bool codeView)
         {
+            described = new DebugTypes(program);
             this.module = module;
             context = module.Context;
             builder = LLVM.CreateDIBuilder(module);
@@ -94,6 +97,20 @@ namespace Larva.Llvm
             LLVM.SetCurrentDebugLocation2(b, LLVM.DIBuilderCreateDebugLocation(context, (uint)(position?.Line ?? 0), (uint)(position?.Column ?? 0), scope, null));
         }
 
+        /// <summary>What is built from here on is of no line, until <see cref="Show"/> takes what this gives.</summary>
+        public nint Hide(LLVMBuilderRef b)
+        {
+            nint before = (nint)LLVM.GetCurrentDebugLocation2(b);
+            At(null, b);
+            return before;
+        }
+
+        public void Show(nint before, LLVMBuilderRef b)
+        {
+            if (subprogram is not null)
+                LLVM.SetCurrentDebugLocation2(b, (LLVMOpaqueMetadata*)before);
+        }
+
         /// <summary>Says where the named locals are.</summary>
         public void Locals(IrFunction function, LLVMValueRef[] slots, LLVMBasicBlockRef entry)
         {
@@ -113,24 +130,65 @@ namespace Larva.Llvm
             }
         }
 
-        private LLVMOpaqueMetadata* Type(IrType type)
+        private LLVMOpaqueMetadata* Type(IrType type) => described.Of(type) is >= 0 and var index ? Type(index) : null;
+
+        private LLVMOpaqueMetadata* Type(int index)
         {
-            if (type is ReferenceType or GcType or BoxType or PointerType or FunctionType or OptionalType)
+            if (types.TryGetValue(index, out nint found))
+                return (LLVMOpaqueMetadata*)found;
+            LLVMOpaqueMetadata* made;
+            switch (described.All[index])
             {
-                if (pointer == 0)
-                    pointer = (nint)LLVM.DIBuilderCreatePointerType(builder, null, 64, 0, 0, null, 0);
-                return (LLVMOpaqueMetadata*)pointer;
+                case DebugPrimitive { Type: var primitive }:
+                    uint encoding = primitive.Kind == Primitive.Bool ? Boolean : !primitive.IsInteger ? Float : primitive.IsSigned ? Signed : Unsigned;
+                    made = LLVM.DIBuilderCreateBasicType(builder, Text(primitive.ToString(), out nuint n), n,
+                        (ulong)(primitive.Kind == Primitive.Bool ? 8 : primitive.BitWidth ?? 64), encoding, LLVMDIFlags.LLVMDIFlagZero);
+                    break;
+                case DebugPointer pointer:
+                    made = LLVM.DIBuilderCreatePointerType(builder, pointer.Target < 0 ? null : Type(pointer.Target), 64, 0, 0, null, 0);
+                    // Made meanwhile by a struct that holds one.
+                    if (types.TryGetValue(index, out found))
+                        return (LLVMOpaqueMetadata*)found;
+                    break;
+                case DebugArray array:
+                    var range = LLVM.DIBuilderGetOrCreateSubrange(builder, 0, array.Count);
+                    made = LLVM.DIBuilderCreateArrayType(builder, (ulong)array.Size * 8, 0, Type(array.Element), &range, 1);
+                    break;
+                case DebugStruct named:
+                    // Declared first: what it holds may hold it.
+                    made = LLVM.DIBuilderCreateReplaceableCompositeType(builder, StructureTag, Text(named.Name, out nuint t), t, File(""), File(""), 0, 0, 0, 0,
+                        LLVMDIFlags.LLVMDIFlagZero, null, 0);
+                    types[index] = (nint)made;
+                    var members = new LLVMOpaqueMetadata*[named.Members.Count];
+                    for (int m = 0; m < members.Length; m++)
+                    {
+                        var (name, offset, type) = named.Members[m];
+                        members[m] = LLVM.DIBuilderCreateMemberType(builder, File(""), Text(name, out nuint length), length, File(""), 0, SizeOf(type) * 8, 0, (ulong)offset * 8,
+                            LLVMDIFlags.LLVMDIFlagZero, Type(type));
+                    }
+                    LLVMOpaqueMetadata* whole;
+                    fixed (LLVMOpaqueMetadata** first = members)
+                    {
+                        whole = LLVM.DIBuilderCreateStructType(builder, File(""), Text(named.Name, out t), t, File(""), 0, (ulong)named.Size * 8, 0,
+                            LLVMDIFlags.LLVMDIFlagZero, null, first, (uint)members.Length, 0, null, null, 0);
+                    }
+                    LLVM.MetadataReplaceAllUsesWith(made, whole);
+                    made = whole;
+                    break;
+                default:
+                    return null;
             }
-            if (type is not PrimitiveType { Kind: not Primitive.Unit } primitive)
-                return null;
-            if (!types.TryGetValue(primitive.Kind, out nint found))
-            {
-                uint encoding = primitive.Kind == Primitive.Bool ? Boolean : !primitive.IsInteger ? Float : primitive.IsSigned ? Signed : Unsigned;
-                types[primitive.Kind] = found = (nint)LLVM.DIBuilderCreateBasicType(builder, Text(primitive.ToString(), out nuint n), n,
-                    (ulong)(primitive.Kind == Primitive.Bool ? 8 : primitive.BitWidth ?? 64), encoding, LLVMDIFlags.LLVMDIFlagZero);
-            }
-            return (LLVMOpaqueMetadata*)found;
+            types[index] = (nint)made;
+            return made;
         }
+
+        private ulong SizeOf(int type) => described.All[type] switch
+        {
+            DebugPrimitive { Type: var primitive } => (ulong)(primitive.Kind == Primitive.Bool ? 1 : (primitive.BitWidth ?? 64) / 8),
+            DebugArray array => (ulong)array.Size,
+            DebugStruct named => (ulong)named.Size,
+            _ => 8,
+        };
 
         /// <summary>The function is done.</summary>
         public void End(LLVMBuilderRef b)

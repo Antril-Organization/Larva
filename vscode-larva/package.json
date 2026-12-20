@@ -11,6 +11,7 @@
   "categories": [
     "Programming Languages",
     "Linters",
+    "Debuggers",
     "Other"
   ],
   "keywords": [
@@ -27,7 +28,9 @@
     "onLanguage:queen",
     "onLanguage:tqueen",
     "onLanguage:larva-bind",
-    "onLanguage:weave"
+    "onLanguage:weave",
+    "onDebugResolve:larva",
+    "onDebugDynamicConfigurations:larva"
   ],
   "contributes": {
     "languages": [
@@ -188,6 +191,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "larva.debug",
+        "title": "Debug",
+        "category": "Larva",
+        "icon": "$(debug-alt)"
+      },
+      {
         "command": "larva.check",
         "title": "Check",
         "category": "Larva"
@@ -250,9 +259,17 @@
         {
           "command": "larva.run",
           "when": "resourceLangId in larva.languages || resourceExtname == .queen"
+        },
+        {
+          "command": "larva.debug",
+          "when": "resourceLangId in larva.languages || resourceExtname == .queen"
         }
       ],
       "commandPalette": [
+        {
+          "command": "larva.debug",
+          "when": "editorLangId in larva.languages || resourceExtname == .queen"
+        },
         {
           "command": "larva.run",
           "when": "editorLangId in larva.languages || resourceExtname == .queen"
@@ -307,6 +324,94 @@
         "command": "larva.run",
         "key": "ctrl+f5",
         "when": "editorLangId in larva.languages || resourceExtname == .queen"
+      },
+      {
+        "command": "larva.debug",
+        "key": "f5",
+        "args": "key",
+        "when": "!inDebugMode && (editorLangId in larva.languages || resourceExtname == .queen)"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "larva",
+        "label": "Larva",
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "What to debug: a project (its .queen, or its folder), a source file, or a program already built. Without it, the project or the file open."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The program's arguments.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The folder it runs in. Without it, the project's or the file's."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": "Environment variables, over VS Code's (null takes one out).",
+                "default": {}
+              },
+              "console": {
+                "type": "string",
+                "enum": [
+                  "internalConsole",
+                  "externalTerminal"
+                ],
+                "enumDescriptions": [
+                  "What it writes goes to the Debug Console; it reads nothing.",
+                  "A console window of its own, to type in (Windows)."
+                ],
+                "default": "internalConsole",
+                "description": "Where the program reads and writes."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "larva",
+            "request": "launch",
+            "name": "Debug the project",
+            "program": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Larva: debug a project",
+            "description": "Builds the project and runs it in the debugger.",
+            "body": {
+              "type": "larva",
+              "request": "launch",
+              "name": "Debug the project",
+              "program": "^\"\\${workspaceFolder}\""
+            }
+          },
+          {
+            "label": "Larva: debug the file open",
+            "description": "Builds the source file open and runs it in the debugger.",
+            "body": {
+              "type": "larva",
+              "request": "launch",
+              "name": "Debug the file open",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
       }
     ],
     "configuration": {

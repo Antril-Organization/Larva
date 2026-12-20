@@ -8377,7 +8377,8 @@ static void threads_init(void) {
  * a frame is handled by __C_specific_handler (Larva code, the runtime's own __try) it reads the scope table and asks the
  * filters, as that handler would. The first filter that takes the exception gets it through RtlUnwindEx, which runs the
  * cleanups of the frames in between and lands in the handler, as after RaiseException. A frame with another handler, a
- * filter that asks to continue, or no handler at all: RaiseException does it all as before.
+ * filter that asks to continue, or no handler at all: RaiseException does it all as before. So it does under a debugger,
+ * which only sees the exceptions that go through the kernel.
  */
 typedef struct {
     ULONG count;
@@ -8387,6 +8388,10 @@ typedef struct {
 typedef LONG (*RtFilter)(EXCEPTION_POINTERS *pointers, void *frame);
 
 LARVA_API void larva_raise(DWORD code, DWORD flags, DWORD count, const ULONG_PTR *information) {
+    if (IsDebuggerPresent()) {
+        RaiseException(code, flags, count, information);
+        return;
+    }
     EXCEPTION_RECORD record;
     memset(&record, 0, sizeof record);
     record.ExceptionCode = code;

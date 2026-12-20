@@ -177,7 +177,7 @@ public sealed class CoroutineTests
         var lowered = Coroutines.Lower(Program());
         var frame = lowered.Structs[FrameId];
         // The state, the arguments, then the locals an await has between a write and a read or writes itself (the others stay locals).
-        Assert.Equal(["$0", "$1", "$state", "$first2", "$second3", "$n4", "$arr5", "$i6", "$raw7", "$e9", "$a11", "$neg12", "$b13"], frame.FieldNames);
+        Assert.Equal(["$0", "$1", "$state", "$first.2", "$second.3", "$n.4", "$arr.5", "$i.6", "$raw.7", "$e.9", "$a.11", "$neg.12", "$b.13"], frame.FieldNames);
         Assert.Equal([I32, I32, I32, GcTask, GcTask, I32, IrType.Box(IrType.ArrayOf(I32)), I64, IrType.PtrMut(I32), I32, I32, I32, I32], frame.Fields);
         Assert.Equal(Structs[TaskId], lowered.Structs[TaskId]);
 

@@ -101,9 +101,10 @@ namespace Larva.X64
             if (program.Functions.Any(f => f.Lines.Count > 0))
             {
                 debug = sections.Count;
-                (byte[] written, debugFixups) = CodeView.Write(program.Functions);
+                var types = new CodeView.TypeNumbers(program.Module!, program.Functions);
+                (byte[] written, debugFixups) = CodeView.Write(program.Functions, types);
                 sections.Add(new(CodeView.Section, DebugData, written));
-                sections.Add(new(CodeView.TypesSection, DebugData, CodeView.Types));
+                sections.Add(new(CodeView.TypesSection, DebugData, types.Section));
             }
 
             // Symbols: one per section (with its auxiliary record), the functions, then the undefined runtime functions.

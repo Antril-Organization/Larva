@@ -15,6 +15,7 @@ Each language comes in an extension of its own (its syntax, snippets and icons),
 - **Commands** (run as tasks in a terminal named Larva):
   - *Larva: New Project from a Template*: `larva new` with one of Larva's templates (`Console-App`, `Library`, `Web-App`…), written in the language you pick, in a folder of its own with its `project.queen`; then opened.
   - *Larva: Run* (Ctrl+F5, or the play button): in a project, `larva run` (built only when something changed, then run); a lone file is built into a temporary folder and run.
+  - *Larva: Debug* (F5, or the menu of the play button): builds the project or the file open, without optimizing it, and runs it in the debugger (`larva dap`): breakpoints, steps, the call stack, locals and what they hold, and stops where an exception is thrown. A `launch.json` of type `larva` gives it arguments, a folder, variables or a console window. On Linux and macOS it uses the system's `lldb-dap`, or `gdb` 14 or newer.
   - *Larva: Check*: the errors only (`larva build --check`).
   - *Larva: Build Native Executable*: the project's BUILD `output`, or `NAME.exe` next to a lone file.
   - *Larva: Build WebAssembly*: `NAME.wasm`, `NAME.js` and `NAME.html` (LLVM, optimized).

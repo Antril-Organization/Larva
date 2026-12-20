@@ -82,6 +82,7 @@ namespace Larva.X64
                 return new X64Result(new X64Program(codegen.Asm.ToArray(), codegen.Functions, codegen.Asm.Relocations)
                 {
                     Data = codegen.Data,
+                    Module = options.Debug ? concrete : null,
                     BoundsChecks = codegen.BoundsChecks,
                     BoundsChecksEliminated = codegen.BoundsChecksEliminated,
                 }, [], [], null) { Skipped = codegen.Skipped };
@@ -103,6 +104,9 @@ namespace Larva.X64
         public IReadOnlyList<X64Function> Functions { get; } = functions;
         public IReadOnlyList<Relocation> Relocations { get; } = relocations;
         public int BoundsChecks { get; init; }
+
+        /// <summary>With <see cref="X64Options.Debug"/>: the module, whose types the debug information describes.</summary>
+        internal IrModule? Module { get; init; }
         public int BoundsChecksEliminated { get; init; }
 
         /// <summary>Read-only static arrays (<c>.rdata</c>), referenced rip-relative by name.</summary>

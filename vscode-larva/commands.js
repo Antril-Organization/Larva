@@ -66,4 +66,27 @@ function bindProfileStep(larva, file) {
   return { command: larva.command, args: [...larva.args, 'bind', '--profile', file] };
 }
 
-module.exports = { larvaBuild, buildSteps, bindOptions, bindStep, bindProfileStep };
+/** `larva dap`: the debugger VS Code talks to. */
+function debugStep(larva) {
+  return { command: larva.command, args: [...larva.args, 'dap'] };
+}
+
+/**
+ * A debug configuration completed: without one (F5 with no launch.json), or without a `program`, what is open is
+ * debugged: its project, or the file itself. Undefined when there is nothing to debug.
+ */
+function debugConfiguration(given, where) {
+  const configuration = { type: 'larva', request: 'launch', name: 'Debug', ...given };
+  if (!configuration.program) {
+    if (!where) {
+      return undefined;
+    }
+    configuration.program = where.files[0];
+    if (!given || !given.name) {
+      configuration.name = `Debug ${where.name}`;
+    }
+  }
+  return configuration;
+}
+
+module.exports = { debugStep, debugConfiguration, larvaBuild, buildSteps, bindOptions, bindStep, bindProfileStep };
