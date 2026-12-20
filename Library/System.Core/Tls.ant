@@ -1055,7 +1055,7 @@ into namespace System.Net.Security
 				}
 				if (!Receive())
 				{
-					if (open.Waits)
+					if (open.Cut)
 						throw new TlsException("TLS: the connection closed in the middle of a record");
 					return false;
 				}

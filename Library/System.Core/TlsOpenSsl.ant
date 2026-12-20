@@ -246,8 +246,33 @@ into namespace System.Net.Security
 		i64 output;
 		Mutex held;
 
-		/// Whether a host is an address and not a name: names never end in a digit.
-		static IsAddress(str host) : bool => host.Contains(":") || host.Length > 0 && host.At(host.Length - 1) >= '0' && host.At(host.Length - 1) <= '9';
+		i32 head;  // how much of the record that is arriving is here: of its 5 bytes of header, and what its body still lacks
+		i32 lacks;
+
+		/// Follows where each record of what arrives starts and ends. OpenSSL does not say it: a header it has read already
+		/// is nowhere to be seen.
+		unsafe Follow(u8* data, i32 count)
+		{
+			i32 at = 0;
+			loop (at < count)
+			{
+				if (head < 5)
+				{
+					if (head >= 3)
+						lacks = lacks << 8 | (i32)data[at];
+					head++;
+					at++;
+				}
+				else
+				{
+					i32 n = count - at < lacks ? count - at : lacks;
+					lacks -= n;
+					at += n;
+				}
+				if (head == 5 && lacks == 0)
+					head = 0;
+			}
+		}
 
 		public:
 			new(SslLibrary library, i64 context, bool server)
@@ -275,13 +300,14 @@ into namespace System.Net.Security
 			/// Whom this client talks to: the name asked for, and the one the certificate must be for.
 			Expect(str host)
 			{
+				// OpenSSL checks no name at all when it is given an empty one, and reads one up to its first zero.
+				if (host.Length == 0 || host.Contains("\0"))
+					throw new TlsException("TLS: `" + host + "` is not a host");
 				u8[] name = (host + "\0").Units();
 				unsafe
 				{
-					i32 done = 0;
-					if (IsAddress(host))
-						done = library.SetAddress(library.GetParameters((void*)ssl), &name[0]);
-					else
+					i32 done = library.SetAddress(library.GetParameters((void*)ssl), &name[0]); // what is no address is refused
+					if (done != 1)
 					{
 						library.SetHostFlags((void*)ssl, 4); // X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
 						done = library.SetHost((void*)ssl, &name[0]);
@@ -300,14 +326,20 @@ into namespace System.Net.Security
 				held.Lock();
 				try
 				{
-					if (ssl != 0 && count > 0 && library.WriteBuffer((void*)input, data, count) != count)
+					if (ssl == 0 || count <= 0)
+						return;
+					if (library.WriteBuffer((void*)input, data, count) != count)
 						library.Keys.Fail("BIO_write");
+					Follow(data, count);
 				}
 				finally
 				{
 					held.Unlock();
 				}
 			}
+
+			/// Whether a record has started to arrive and has not ended.
+			bool Cut { get => head > 0; }
 
 			/// Bytes to send, into `to`: how many (0: none).
 			Pending(u8[] to) : i32
