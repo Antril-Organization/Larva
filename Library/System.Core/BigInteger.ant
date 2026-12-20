@@ -1,0 +1,777 @@
+// Integers of any size: a number that fits in an i64 is kept as one (no list of digits), any other as a sign and its
+// digits in base 2^32. The algorithms are the schoolbook ones (Knuth, volume 2, 4.3.1): quick up to some thousands of
+// digits, quadratic past them.
+
+import System.Collections;
+import System.Text;
+
+into namespace System
+{
+	/// An integer of any size, which never overflows: `+`, `-`, `*`, `/`, `%`, comparisons, `&`, `|`, `^`, `~`, `<<`
+	/// and `>>`, with another or with an i64 on the right. `/` drops the fraction and `%` has the sign of the dividend, as
+	/// in every integer; dividing by zero stops the program as theirs does. The bits are those of two's complement with
+	/// the sign repeated without end. A number never changes: every operation makes another.
+	public final class BigInteger : IHashable<BigInteger>, IComparable<BigInteger>, IToString
+	{
+		/// The number, or -1 or 1 (its sign) when `large` has its digits.
+		i64 small;
+
+		/// The digits of a number out of i64's range, without its sign, the lowest first; the last one is not zero.
+		u32[]? large;
+
+		new(i64 small, u32[]? large) { this.small = small; this.large = large; }
+
+		[NoInline]
+		static TooLarge(str type) { throw new OverflowException("BigInteger: the number does not fit in " + type); }
+
+		/// The digits without the sign (none for zero).
+		Digits() : u32[]
+		{
+			if (large is u32[] digits)
+				return digits;
+			u64 magnitude = small < 0 ? 0u64 - (u64)small : (u64)small;
+			if (magnitude == 0)
+				return [];
+			if (magnitude >> 32 == 0)
+				return [(u32)magnitude];
+			return [(u32)magnitude, (u32)(magnitude >> 32)];
+		}
+
+		/// The number with those digits (zeros at the end allowed), as an i64 when it fits.
+		static Made(bool negative, u32[] digits) : BigInteger
+		{
+			i32 length = digits.Length;
+			loop (length > 0 && digits[length - 1] == 0)
+				length--;
+			if (length <= 2)
+			{
+				u64 magnitude = length == 0 ? 0 : (u64)digits[0];
+				if (length == 2)
+					magnitude |= (u64)digits[1] << 32;
+				if (magnitude <= 9223372036854775807 || negative && magnitude == 9223372036854775808)
+					return new BigInteger(negative ? (i64)(0u64 - magnitude) : (i64)magnitude, null);
+			}
+			if (length < digits.Length)
+			{
+				u32[] kept = new u32[length];
+				Array.Copy(digits, 0, kept, 0, length);
+				digits = kept;
+			}
+			return new BigInteger(negative ? -1 : 1, digits);
+		}
+
+		// Operations on two small numbers: in an i64 when the result fits there (seen without wider integers, which not every
+		// back end has), digit by digit when it does not.
+
+		static AddSmall(i64 a, i64 b) : BigInteger
+		{
+			i64 sum = a + b;
+			if (((a ^ sum) & (b ^ sum)) < 0)
+				return AddSigned(a < 0, new BigInteger(a).Digits(), b < 0, new BigInteger(b).Digits());
+			return new BigInteger(sum);
+		}
+
+		static SubtractSmall(i64 a, i64 b) : BigInteger
+		{
+			i64 difference = a - b;
+			if (((a ^ b) & (a ^ difference)) < 0)
+				return AddSigned(a < 0, new BigInteger(a).Digits(), b >= 0, new BigInteger(b).Digits());
+			return new BigInteger(difference);
+		}
+
+		static MultiplySmall(i64 a, i64 b) : BigInteger
+		{
+			i64 product = a * b;
+			if (a >= -2147483648 && a <= 2147483647 && b >= -2147483648 && b <= 2147483647
+				|| a != 0 && a != -1 && b != -1 && product / a == b)
+				return new BigInteger(product);
+			return Made(a < 0 != b < 0, MultiplyDigits(new BigInteger(a).Digits(), new BigInteger(b).Digits()));
+		}
+
+		static FromWide(i128 value) : BigInteger
+		{
+			if (value >= -9223372036854775808 && value <= 9223372036854775807)
+				return new BigInteger((i64)value, null);
+			return FromUnsigned(value < 0, value < 0 ? 0u128 - (u128)value : (u128)value);
+		}
+
+		static FromUnsigned(bool negative, u128 magnitude) : BigInteger =>
+			Made(negative, [(u32)magnitude, (u32)(magnitude >> 32), (u32)(magnitude >> 64), (u32)(magnitude >> 96)]);
+
+		/// -1, 0 or 1: how two lists of digits compare.
+		static CompareDigits(u32[] a, u32[] b) : i32
+		{
+			if (a.Length != b.Length)
+				return a.Length < b.Length ? -1 : 1;
+			loop (i32 i = a.Length - 1; i >= 0; i--)
+			{
+				if (a[i] != b[i])
+					return a[i] < b[i] ? -1 : 1;
+			}
+			return 0;
+		}
+
+		static AddDigits(u32[] a, u32[] b) : u32[]
+		{
+			if (a.Length < b.Length)
+				return AddDigits(b, a);
+			u32[] sum = new u32[a.Length + 1];
+			u64 carry = 0;
+			loop (i32 i = 0..a.Length)
+			{
+				carry += (u64)a[i] + (i < b.Length ? (u64)b[i] : 0);
+				sum[i] = (u32)carry;
+				carry >>= 32;
+			}
+			sum[a.Length] = (u32)carry;
+			return sum;
+		}
+
+		/// a - b, where a >= b.
+		static SubtractDigits(u32[] a, u32[] b) : u32[]
+		{
+			u32[] difference = new u32[a.Length];
+			i64 borrow = 0;
+			loop (i32 i = 0..a.Length)
+			{
+				borrow += (i64)a[i] - (i < b.Length ? (i64)b[i] : 0);
+				difference[i] = (u32)(borrow & 0xFFFFFFFF);
+				borrow >>= 32;
+			}
+			return difference;
+		}
+
+		static AddSigned(bool negative, u32[] a, bool otherNegative, u32[] b) : BigInteger
+		{
+			if (negative == otherNegative)
+				return Made(negative, AddDigits(a, b));
+			return CompareDigits(a, b) >= 0 ? Made(negative, SubtractDigits(a, b)) : Made(otherNegative, SubtractDigits(b, a));
+		}
+
+		static MultiplyDigits(u32[] a, u32[] b) : u32[]
+		{
+			u32[] product = new u32[a.Length + b.Length];
+			loop (i32 i = 0..a.Length)
+			{
+				u64 digit = (u64)a[i];
+				if (digit == 0)
+					continue;
+				u64 carry = 0;
+				loop (i32 j = 0..b.Length)
+				{
+					carry += digit * (u64)b[j] + (u64)product[i + j];
+					product[i + j] = (u32)carry;
+					carry >>= 32;
+				}
+				product[i + b.Length] = (u32)carry;
+			}
+			return product;
+		}
+
+		/// `digits` divided by one digit, in place; the remainder.
+		static DivideByDigit(u32[] digits, u32 divisor) : u32
+		{
+			u64 rest = 0;
+			loop (i32 i = digits.Length - 1; i >= 0; i--)
+			{
+				rest = rest << 32 | (u64)digits[i];
+				digits[i] = (u32)(rest / (u64)divisor);
+				rest %= (u64)divisor;
+			}
+			return (u32)rest;
+		}
+
+		/// The quotient and the remainder of two lists of digits, the divisor not zero.
+		static DivideDigits(u32[] a, u32[] b) : (u32[], u32[])
+		{
+			if (CompareDigits(a, b) < 0)
+				return ([], a);
+			i32 n = b.Length;
+			if (n == 1)
+			{
+				u32[] quotient1 = new u32[a.Length];
+				Array.Copy(a, 0, quotient1, 0, a.Length);
+				u32 rest1 = DivideByDigit(quotient1, b[0]);
+				return (quotient1, [rest1]);
+			}
+			// Both shifted so that the divisor's highest bit is one: each guess at a digit is then at most two too large.
+			i32 shift = 0;
+			loop ((b[n - 1] << shift & 0x80000000) == 0)
+				shift++;
+			u32[] v = ShiftLeftDigits(b, shift, n);
+			u32[] u = ShiftLeftDigits(a, shift, a.Length + 1);
+			i32 m = a.Length - n;
+			u32[] quotient = new u32[m + 1];
+			u64 high = (u64)v[n - 1], next = (u64)v[n - 2];
+			loop (i32 j = m; j >= 0; j--)
+			{
+				u64 top = (u64)u[j + n] << 32 | (u64)u[j + n - 1];
+				u64 guess = top / high, rest = top % high;
+				loop (guess >> 32 != 0 || guess * next > (rest << 32 | (u64)u[j + n - 2]))
+				{
+					guess--;
+					rest += high;
+					if (rest >> 32 != 0)
+						break;
+				}
+				// u -= guess * v, from digit j.
+				i64 borrow = 0;
+				u64 carry = 0;
+				loop (i32 i = 0..n)
+				{
+					carry += guess * (u64)v[i];
+					borrow += (i64)u[i + j] - (i64)(carry & 0xFFFFFFFF);
+					u[i + j] = (u32)(borrow & 0xFFFFFFFF);
+					carry >>= 32;
+					borrow >>= 32;
+				}
+				borrow += (i64)u[j + n] - (i64)carry;
+				u[j + n] = (u32)(borrow & 0xFFFFFFFF);
+				if (borrow < 0)
+				{
+					// One too many (seldom): add one divisor back.
+					guess--;
+					carry = 0;
+					loop (i32 i = 0..n)
+					{
+						carry += (u64)u[i + j] + (u64)v[i];
+						u[i + j] = (u32)carry;
+						carry >>= 32;
+					}
+					u[j + n] = (u32)((u64)u[j + n] + carry);
+				}
+				quotient[j] = (u32)guess;
+			}
+			u32[] remainder = new u32[n];
+			loop (i32 i = 0..n)
+				remainder[i] = (u32)(((u64)u[i + 1] << 32 | (u64)u[i]) >> shift);
+			return (quotient, remainder);
+		}
+
+		/// `digits` shifted left less than one digit, into `length` digits.
+		static ShiftLeftDigits(u32[] digits, i32 shift, i32 length) : u32[]
+		{
+			u32[] shifted = new u32[length];
+			u64 carry = 0;
+			loop (i32 i = 0..length)
+			{
+				carry |= (i < digits.Length ? (u64)digits[i] : 0) << shift;
+				shifted[i] = (u32)carry;
+				carry >>= 32;
+			}
+			return shifted;
+		}
+
+		/// `length` digits of the number in two's complement.
+		Complement(i32 length) : u32[]
+		{
+			u32[] digits = Digits(), bits = new u32[length];
+			bool negative = small < 0;
+			u64 carry = negative ? 1 : 0;
+			loop (i32 i = 0..length)
+			{
+				u32 digit = i < digits.Length ? digits[i] : 0;
+				carry += (u64)(negative ? ~digit : digit);
+				bits[i] = (u32)carry;
+				carry >>= 32;
+			}
+			return bits;
+		}
+
+		/// The number those digits are in two's complement (changed in place).
+		static FromComplement(u32[] bits) : BigInteger
+		{
+			if (bits.Length == 0 || bits[bits.Length - 1] >> 31 == 0)
+				return Made(false, bits);
+			u64 carry = 1;
+			loop (i32 i = 0..bits.Length)
+			{
+				carry += (u64)~bits[i];
+				bits[i] = (u32)carry;
+				carry >>= 32;
+			}
+			return Made(true, bits);
+		}
+
+		/// The digits both need for an operation on their bits, with room for the sign.
+		static Room(BigInteger a, BigInteger b) : i32 => Math.Max(a.Digits().Length, b.Digits().Length) + 1;
+
+		/// The largest power of `radix` that fits in a digit, and which power it is.
+		static Chunk(i32 radix) : (u32, i32)
+		{
+			if (radix < 2 || radix > 36)
+				throw new ArgumentOutOfRangeException("BigInteger: the radix goes from 2 to 36");
+			u64 power = (u64)radix;
+			i32 count = 1;
+			loop (power * (u64)radix <= 0xFFFFFFFF)
+			{
+				power *= (u64)radix;
+				count++;
+			}
+			return ((u32)power, count);
+		}
+
+		public:
+			new(i64 value) { small = value; large = null; }
+
+			static BigInteger Zero { get => new BigInteger(0); }
+			static BigInteger One { get => new BigInteger(1); }
+			static BigInteger MinusOne { get => new BigInteger(-1); }
+
+			/// -1, 0 or 1.
+			i32 Sign { get => small < 0 ? -1 : small > 0 ? 1 : 0; }
+			bool IsZero { get => small == 0; }
+			bool IsOne { get => small == 1 && large == null; }
+			bool IsEven { get => large is u32[] digits ? (digits[0] & 1) == 0 : (small & 1) == 0; }
+			/// Whether it is 1, 2, 4, 8…
+			bool IsPowerOfTwo { get => small > 0 && (this & this - 1).IsZero; }
+
+			/// How many bits it takes in two's complement, without the one for the sign: 0 for 0 and -1, 8 for 255 and -256.
+			i64 BitLength
+			{
+				get
+				{
+					u32[] digits = (small < 0 ? ~this : this).Digits();
+					if (digits.Length == 0)
+						return 0;
+					i64 bits = (i64)(digits.Length - 1) * 32;
+					loop (u32 top = digits[digits.Length - 1]; top != 0; top >>= 1)
+						bits++;
+					return bits;
+				}
+			}
+
+			op +(BigInteger a, BigInteger b) : BigInteger => a.large == null && b.large == null
+				? AddSmall(a.small, b.small) : AddSigned(a.small < 0, a.Digits(), b.small < 0, b.Digits());
+			op -(BigInteger a, BigInteger b) : BigInteger => a.large == null && b.large == null
+				? SubtractSmall(a.small, b.small) : AddSigned(a.small < 0, a.Digits(), b.small >= 0, b.Digits());
+			op *(BigInteger a, BigInteger b) : BigInteger => a.large == null && b.large == null
+				? MultiplySmall(a.small, b.small) : Made(a.small < 0 != b.small < 0, MultiplyDigits(a.Digits(), b.Digits()));
+			op /(BigInteger a, BigInteger b) : BigInteger => DivRem(a, b).Item1;
+			op %(BigInteger a, BigInteger b) : BigInteger => DivRem(a, b).Item2;
+			op -(BigInteger a) : BigInteger => a.large is u32[] digits ? Made(a.small > 0, digits) : SubtractSmall(0, a.small);
+			op +(BigInteger a) : BigInteger => a;
+
+			op +(BigInteger a, i64 b) : BigInteger => a + new BigInteger(b);
+			op -(BigInteger a, i64 b) : BigInteger => a - new BigInteger(b);
+			op *(BigInteger a, i64 b) : BigInteger => a * new BigInteger(b);
+			op /(BigInteger a, i64 b) : BigInteger => a / new BigInteger(b);
+			op %(BigInteger a, i64 b) : BigInteger => a % new BigInteger(b);
+
+			op &(BigInteger a, BigInteger b) : BigInteger
+			{
+				if (a.large == null && b.large == null)
+					return new BigInteger(a.small & b.small);
+				i32 length = Room(a, b);
+				u32[] x = a.Complement(length), y = b.Complement(length);
+				loop (i32 i = 0..length)
+					x[i] &= y[i];
+				return FromComplement(x);
+			}
+
+			op |(BigInteger a, BigInteger b) : BigInteger
+			{
+				if (a.large == null && b.large == null)
+					return new BigInteger(a.small | b.small);
+				i32 length = Room(a, b);
+				u32[] x = a.Complement(length), y = b.Complement(length);
+				loop (i32 i = 0..length)
+					x[i] |= y[i];
+				return FromComplement(x);
+			}
+
+			op ^(BigInteger a, BigInteger b) : BigInteger
+			{
+				if (a.large == null && b.large == null)
+					return new BigInteger(a.small ^ b.small);
+				i32 length = Room(a, b);
+				u32[] x = a.Complement(length), y = b.Complement(length);
+				loop (i32 i = 0..length)
+					x[i] ^= y[i];
+				return FromComplement(x);
+			}
+
+			op ~(BigInteger a) : BigInteger => a.large == null ? new BigInteger(~a.small) : -a - 1;
+
+			/// Times 2^bits (divided by it, as `>>` does, when `bits` is negative).
+			op <<(BigInteger a, i32 bits) : BigInteger
+			{
+				if (bits < 0)
+					return ShiftRight(a, -(i64)bits);
+				if (a.IsZero || bits == 0)
+					return a;
+				if (a.large == null && bits < 32 && a.small >= -2147483648 && a.small <= 2147483647)
+					return new BigInteger(a.small << bits);
+				u32[] digits = a.Digits();
+				i32 whole = bits / 32;
+				u32[] moved = ShiftLeftDigits(digits, bits % 32, digits.Length + 1), made = new u32[whole + moved.Length];
+				Array.Copy(moved, 0, made, whole, moved.Length);
+				return Made(a.small < 0, made);
+			}
+
+			/// Divided by 2^bits, rounded down (so -1 >> 1 is -1, as in every signed integer).
+			op >>(BigInteger a, i32 bits) : BigInteger => bits >= 0 ? ShiftRight(a, (i64)bits)
+				: bits == -2147483648 ? (a << 2147483647) << 1 : a << -bits;
+
+			op ==(BigInteger a, BigInteger b) : bool => a.Equals(b);
+			op !=(BigInteger a, BigInteger b) : bool => !a.Equals(b);
+			op <(BigInteger a, BigInteger b) : bool => a.CompareTo(b) < 0;
+			op <=(BigInteger a, BigInteger b) : bool => a.CompareTo(b) <= 0;
+			op >(BigInteger a, BigInteger b) : bool => a.CompareTo(b) > 0;
+			op >=(BigInteger a, BigInteger b) : bool => a.CompareTo(b) >= 0;
+			op ==(BigInteger a, i64 b) : bool => a.large == null && a.small == b;
+			op !=(BigInteger a, i64 b) : bool => a.large != null || a.small != b;
+			op <(BigInteger a, i64 b) : bool => a.CompareTo(new BigInteger(b)) < 0;
+			op <=(BigInteger a, i64 b) : bool => a.CompareTo(new BigInteger(b)) <= 0;
+			op >(BigInteger a, i64 b) : bool => a.CompareTo(new BigInteger(b)) > 0;
+			op >=(BigInteger a, i64 b) : bool => a.CompareTo(new BigInteger(b)) >= 0;
+
+			op (BigInteger)(i64 value) => new BigInteger(value);
+			op (BigInteger)(u64 value) => Made(false, [(u32)value, (u32)(value >> 32)]);
+			op (BigInteger)(i128 value) => FromWide(value);
+			op (BigInteger)(u128 value) => FromUnsigned(false, value);
+
+			/// The whole part of `value`, exactly; an OverflowException when it is infinite or not a number.
+			op (BigInteger)(f64 value)
+			{
+				if (value != value || value - value != 0.0)
+					TooLarge("an integer: it is infinite or not a number");
+				bool negative = value < 0.0;
+				f64 rest = Math.Floor(negative ? -value : value);
+				// The first digit, then the ones below it: powers of two, which lose nothing.
+				i32 count = 1;
+				loop (rest >= 4294967296.0)
+				{
+					rest /= 4294967296.0;
+					count++;
+				}
+				u32[] digits = new u32[count];
+				loop (i32 i = count - 1; i >= 0; i--)
+				{
+					u32 digit = (u32)rest;
+					digits[i] = digit;
+					rest = (rest - (f64)digit) * 4294967296.0;
+				}
+				return Made(negative, digits);
+			}
+
+			/// As a smaller integer; an OverflowException when it does not fit (`n & mask` keeps the low bits instead).
+			op (i32)(BigInteger value)
+			{
+				if (value.large != null || value.small < -2147483648 || value.small > 2147483647)
+					TooLarge("an i32");
+				return (i32)value.small;
+			}
+
+			op (i64)(BigInteger value)
+			{
+				if (value.large != null)
+					TooLarge("an i64");
+				return value.small;
+			}
+
+			op (u64)(BigInteger value)
+			{
+				if (value.small < 0 || value.BitLength > 64)
+					TooLarge("a u64");
+				u32[] digits = value.Digits();
+				return (digits.Length > 0 ? (u64)digits[0] : 0) | (digits.Length > 1 ? (u64)digits[1] << 32 : 0);
+			}
+
+			op (i128)(BigInteger value)
+			{
+				if (value.BitLength > 127)
+					TooLarge("an i128");
+				return (i128)value.Low();
+			}
+
+			op (u128)(BigInteger value)
+			{
+				if (value.small < 0 || value.BitLength > 128)
+					TooLarge("a u128");
+				return value.Low();
+			}
+
+			/// The nearest f64 (halves to even); infinite past the largest one.
+			op (f64)(BigInteger value)
+			{
+				if (value.large == null)
+					return (f64)value.small;
+				u32[] digits = value.Digits();
+				i64 bits = Abs(value).BitLength;
+				// The highest 64 bits, the last of them one when any below it is: rounding looks at no more.
+				BigInteger magnitude = Made(false, digits);
+				i64 below = bits - 64;
+				u64 top = (u64)(below > 0 ? ShiftRight(magnitude, below) : magnitude);
+				if (below > 0 && magnitude.TrailingZeros() < below)
+					top |= 1;
+				f64 result = (f64)top;
+				loop (below >= 32 && result - result == 0.0)
+				{
+					result *= 4294967296.0;
+					below -= 32;
+				}
+				loop (below > 0 && below < 32)
+				{
+					result *= 2.0;
+					below--;
+				}
+				return value.small < 0 ? -result : result;
+			}
+
+			/// The quotient and the remainder at once: (a / b, a % b).
+			static DivRem(BigInteger a, BigInteger b) : (BigInteger, BigInteger)
+			{
+				if (b.large == null && (a.large == null || b.small == 0))
+				{
+					// (The smallest i64 divided by -1 fits in no i64.)
+					if (b.small == -1)
+						return (-a, Zero);
+					return (new BigInteger(a.small / b.small), new BigInteger(a.small % b.small));
+				}
+				(u32[], u32[]) divided = DivideDigits(a.Digits(), b.Digits());
+				return (Made(a.small < 0 != b.small < 0, divided.Item1), Made(a.small < 0, divided.Item2));
+			}
+
+			/// The number without its sign.
+			static Abs(BigInteger value) : BigInteger => value.small < 0 ? -value : value;
+			static Min(BigInteger a, BigInteger b) : BigInteger => a <= b ? a : b;
+			static Max(BigInteger a, BigInteger b) : BigInteger => a >= b ? a : b;
+
+			/// `value` times itself `exponent` times (1 for 0).
+			static Pow(BigInteger value, i32 exponent) : BigInteger
+			{
+				if (exponent < 0)
+					throw new ArgumentOutOfRangeException("BigInteger.Pow: the exponent is negative");
+				BigInteger result = One, power = value;
+				loop (exponent > 0)
+				{
+					if ((exponent & 1) != 0)
+						result = result * power;
+					exponent >>= 1;
+					if (exponent > 0)
+						power = power * power;
+				}
+				return result;
+			}
+
+			/// Pow(value, exponent) % modulus, without making the power.
+			static ModPow(BigInteger value, BigInteger exponent, BigInteger modulus) : BigInteger
+			{
+				if (exponent.Sign < 0)
+					throw new ArgumentOutOfRangeException("BigInteger.ModPow: the exponent is negative");
+				BigInteger result = One % modulus, power = value % modulus;
+				loop (!exponent.IsZero)
+				{
+					if (!exponent.IsEven)
+						result = result * power % modulus;
+					exponent = exponent >> 1;
+					power = power * power % modulus;
+				}
+				return result;
+			}
+
+			/// The greatest integer that divides both (never negative; the other one's size when one is zero).
+			static GreatestCommonDivisor(BigInteger a, BigInteger b) : BigInteger
+			{
+				loop (!b.IsZero)
+				{
+					BigInteger rest = a % b;
+					a = b;
+					b = rest;
+				}
+				return Abs(a);
+			}
+
+			Equals(BigInteger other) : bool
+			{
+				if (small != other.small)
+					return false;
+				if (large is u32[] digits)
+					return other.large is u32[] others && CompareDigits(digits, others) == 0;
+				return other.large == null;
+			}
+
+			CompareTo(BigInteger other) : i32
+			{
+				if (large == null && other.large == null)
+					return small < other.small ? -1 : small > other.small ? 1 : 0;
+				if (Sign != other.Sign)
+					return Sign < other.Sign ? -1 : 1;
+				i32 order = CompareDigits(Digits(), other.Digits());
+				return small < 0 ? -order : order;
+			}
+
+			override Hash() : u64
+			{
+				u64 hash = (u64)small * 0x9E3779B97F4A7C15;
+				if (large is u32[] digits)
+				{
+					loop (u32 digit in digits)
+						hash = (hash ^ (u64)digit) * 0x100000001B3;
+				}
+				return hash;
+			}
+
+			/// In decimal.
+			override ToString() : str => ToString(10);
+
+			/// With the digits 0–9 and a–z, in a radix from 2 to 36 (`new BigInteger(255).ToString(16)` is "ff").
+			ToString(i32 radix) : str
+			{
+				(u32, i32) chunk = Chunk(radix);
+				u32[] source = Digits();
+				if (source.Length == 0)
+					return "0";
+				i32 length = source.Length;
+				u32[] digits = new u32[length];
+				Array.Copy(source, 0, digits, 0, length);
+				// From the lowest digit up, as many at a time as fit in one of ours.
+				List<u8> text = new List<u8>();
+				loop (length > 0)
+				{
+					u64 rest = 0;
+					loop (i32 i = length - 1; i >= 0; i--)
+					{
+						rest = rest << 32 | (u64)digits[i];
+						digits[i] = (u32)(rest / (u64)chunk.Item1);
+						rest %= (u64)chunk.Item1;
+					}
+					loop (length > 0 && digits[length - 1] == 0)
+						length--;
+					loop (i32 k = 0; length > 0 ? k < chunk.Item2 : rest != 0; k++)
+					{
+						u8 digit = (u8)(rest % (u64)radix);
+						text.Add(digit < 10 ? 48 + digit : 87 + digit);
+						rest /= (u64)radix;
+					}
+				}
+				if (small < 0)
+					text.Add(45);
+				u8[] units = text.ToArray();
+				Array.Reverse(units);
+				return Encoding.UTF8.GetString(units);
+			}
+
+			/// The integer `text` writes in decimal (an optional '-', then digits); a FormatException otherwise.
+			static Parse(str text) : BigInteger => Parse(text, 10);
+
+			/// The same in a radix from 2 to 36, with digits of either case.
+			static Parse(str text, i32 radix) : BigInteger
+			{
+				BigInteger? value = TryParse(text, radix);
+				if (value is not BigInteger found)
+					throw new FormatException("not a number: " + text);
+				return found;
+			}
+
+			/// The integer `text` writes, or null when it writes none.
+			static TryParse(str text) : BigInteger? => TryParse(text, 10);
+
+			static TryParse(str text, i32 radix) : BigInteger?
+			{
+				(u32, i32) chunk = Chunk(radix);
+				bool negative = text.Length > 0 && text[0] == 45;
+				i32 start = negative ? 1 : 0;
+				if (start == text.Length)
+					return null;
+				// A digit of ours for each chunk is always enough.
+				u32[] digits = new u32[(text.Length - start) / chunk.Item2 + 1];
+				i32 used = 0, at = start;
+				loop (at < text.Length)
+				{
+					u64 value = 0, scale = 1;
+					loop (i32 k = 0; k < chunk.Item2 && at < text.Length; k++)
+					{
+						u8 unit = text[at];
+						i32 digit = unit >= 48 && unit <= 57 ? unit - 48 : unit >= 97 && unit <= 122 ? unit - 87 : unit >= 65 && unit <= 90 ? unit - 55 : 99;
+						if (digit >= radix)
+							return null;
+						value = value * (u64)radix + (u64)digit;
+						scale *= (u64)radix;
+						at++;
+					}
+					loop (i32 i = 0..used)
+					{
+						value += (u64)digits[i] * scale;
+						digits[i] = (u32)value;
+						value >>= 32;
+					}
+					if (value != 0)
+					{
+						digits[used] = (u32)value;
+						used++;
+					}
+				}
+				return Made(negative, digits);
+			}
+
+			/// The number in two's complement, the lowest byte first, in as few bytes as hold it and its sign (one for zero).
+			ToBytes() : u8[]
+			{
+				i32 length = (i32)(BitLength / 8) + 1;
+				u32[] bits = Complement(length / 4 + 1);
+				u8[] bytes = new u8[length];
+				loop (i32 i = 0..length)
+					bytes[i] = (u8)(bits[i / 4] >> i % 4 * 8);
+				return bytes;
+			}
+
+			/// The number those bytes are (see ToBytes); none are zero.
+			static FromBytes(u8[] bytes) : BigInteger
+			{
+				if (bytes.Length == 0)
+					return Zero;
+				u32 sign = bytes[bytes.Length - 1] >= 128 ? 0xFFFFFFFF : 0;
+				u32[] bits = new u32[bytes.Length / 4 + 1];
+				loop (i32 i = 0..bits.Length * 4)
+					bits[i / 4] |= (i < bytes.Length ? (u32)bytes[i] : sign & 0xFF) << i % 4 * 8;
+				return FromComplement(bits);
+			}
+
+		private:
+			/// The lowest 128 bits.
+			Low() : u128
+			{
+				u32[] bits = Complement(4);
+				return (u128)bits[0] | (u128)bits[1] << 32 | (u128)bits[2] << 64 | (u128)bits[3] << 96;
+			}
+
+			TrailingZeros() : i64
+			{
+				u32[] digits = Digits();
+				i64 zeros = 0;
+				loop (i32 i = 0..digits.Length)
+				{
+					if (digits[i] == 0)
+					{
+						zeros += 32;
+						continue;
+					}
+					loop (u32 digit = digits[i]; (digit & 1) == 0; digit >>= 1)
+						zeros++;
+					break;
+				}
+				return zeros;
+			}
+
+			static ShiftRight(BigInteger a, i64 bits) : BigInteger
+			{
+				if (a.large == null)
+					return new BigInteger(a.small >> (i32)Math.Min(bits, 63));
+				u32[] digits = a.Complement(a.Digits().Length + 1);
+				i64 whole = bits / 32;
+				if (whole >= digits.Length)
+					return new BigInteger(a.small < 0 ? -1 : 0);
+				i32 skipped = (i32)whole, shift = (i32)(bits % 32);
+				u32 sign = a.small < 0 ? 0xFFFFFFFF : 0;
+				u32[] moved = new u32[digits.Length - skipped];
+				loop (i32 i = 0..moved.Length)
+				{
+					u64 pair = (u64)digits[i + skipped] | (u64)(i + skipped + 1 < digits.Length ? digits[i + skipped + 1] : sign) << 32;
+					moved[i] = (u32)(pair >> shift);
+				}
+				return FromComplement(moved);
+			}
+	}
+}

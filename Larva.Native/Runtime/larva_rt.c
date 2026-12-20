@@ -3485,7 +3485,8 @@ static void index_large(void) {
     }
     qsort(large_starts, large_count, sizeof(uintptr_t), compare_addresses);
     for (size_t i = 0; i < large_count; i++)
-        large_ends[i] = large_starts[i] + (uintptr_t)payload_bytes(header_of((void *)large_starts[i]));
+        /* The bytes it was allocated with, not its length's: another thread's new array may not have its length yet. */
+        large_ends[i] = large_starts[i] + (uintptr_t)table_find(&live, large_starts[i])->value;
 }
 
 /* The object starts of a nursery block, by walking it: once per collection, and a block still filling (objects are only
@@ -10271,15 +10272,30 @@ void __stdcall larva_crt_start(void) {
 #endif
 #pragma optimize("", on)
 
+/* Whether the address is in this thread's stack, below the caller's frames. The main thread's top is only set with the first
+   other thread, so it is asked for here: without it every value built on the stack would be looked for in the heap. */
+static int on_own_stack(uintptr_t address) {
+    LarvaThread *me = this_thread ? this_thread : &main_record;
+    if (!me->stack_high) {
+#ifdef _WIN32
+        ULONG_PTR low, high;
+        GetCurrentThreadStackLimits(&low, &high);
+        me->stack_high = (uintptr_t)high;
+#else
+        me->stack_high = this_stack_high();
+#endif
+    }
+    return address >= (uintptr_t)&address && address < me->stack_high;
+}
+
+
 /*
  * The write barrier for a store through a reference or pointer (`&mut`, `*mut`), whose owner compiled code does not know:
  * `size` bytes of handles were stored at `slot`. Nothing to do when the slot is young (the nursery), on this thread's stack
  * or in memory that is not a gc object (heap cells and globals are scanned as roots). The owner of a pinned nursery object
- * comes from its retained block, of a small object from its chunk, of a borrowed one from this thread's pins, of a large one from the large-object index (rebuilt here when
- * the live table grew since it was last made; a major collection rebuilds it anyway).
+ * comes from its retained block, of a small object from its chunk, of a borrowed one from this thread's pins, of a large
+ * one from the large-object index (rebuilt here when a large object was made or freed since).
  */
-static size_t wb_indexed_used = (size_t)-1;
-
 LARVA_API void larva_gc_wb_at(void *slot, int64_t size) {
     uintptr_t address = (uintptr_t)slot;
     if (!slot)
@@ -10293,8 +10309,7 @@ LARVA_API void larva_gc_wb_at(void *slot, int64_t size) {
             larva_gc_wb(object, slot, size);
         return;
     }
-    LarvaThread *me = this_thread ? this_thread : &main_record;
-    if (address >= (uintptr_t)&address && address < me->stack_high)
+    if (on_own_stack(address))
         return;
     if (address >= small_low && address < small_high) {
         uintptr_t base = address & ~(uintptr_t)(CHUNK - 1);
@@ -10318,10 +10333,8 @@ LARVA_API void larva_gc_wb_at(void *slot, int64_t size) {
         return;
     }
     int locked = rt_enter();
-    if (live.used != wb_indexed_used) {
+    if (large_index_stale)
         index_large();
-        wb_indexed_used = live.used;
-    }
     if (large_count > 0 && address >= large_starts[0]) {
         size_t low = 0, high = large_count;
         while (high - low > 1) {
