@@ -8,6 +8,8 @@ workflow), never on the user's machine, and writes:
 
     python -I tools/html-data/generate.py fetch <folder>        downloads the newest sources into <folder>
     python -I tools/html-data/generate.py build <folder> [out]  writes the data from them (out: Larva.Views/Data)
+    python -I tools/html-data/generate.py diff <old> <new>      what changed between two html.json, in Markdown; exit
+                                                                code 10 when more than the sources' versions changed
 
 The sources (fetch takes the newest of each):
     WHATWG HTML, its indices (elements, categories, attributes and their values, event handlers, events): CC BY 4.0
@@ -532,9 +534,88 @@ def notice(sources):
     return "\n".join(lines)
 
 
+# ── diff ─────────────────────────────────────────────────────────────────────
+
+def changes(old, new):
+    """What changed from one html.json to another, as Markdown lines (none: only what nobody reads changed)."""
+    lines = []
+
+    def section(title, items):
+        if items:
+            lines.append(f"### {title}")
+            lines.extend(f"- {item}" for item in items)
+            lines.append("")
+
+    def status(compat):
+        compat = compat or {}
+        words = [w for w in ("deprecated", "experimental") if compat.get(w)]
+        words.append(f"Baseline {compat['baseline']}" if compat.get("baseline") else "not Baseline")
+        return ", ".join(words)
+
+    def compared(kind, before, after, describe):
+        out = []
+        for name in sorted(set(after) - set(before)):
+            out.append(f"{kind} `{name}` added" + (f" ({describe(after[name])})" if describe(after[name]) else ""))
+        for name in sorted(set(before) - set(after)):
+            out.append(f"{kind} `{name}` removed")
+        return out
+
+    versions = [f"{s['name']}: {b.get(s['name'], '—')} → {s['version']}" for s in new["sources"]
+                for b in [{x["name"]: x["version"] for x in old["sources"]}] if b.get(s["name"]) != s["version"]]
+    section("Sources", versions)
+
+    current = lambda e: {n: v for n, v in e.items() if not v.get("obsolete")}
+    items = compared("element", current(old["elements"]), current(new["elements"]), lambda e: e.get("description", ""))
+    for name in sorted(set(old["elements"]) & set(new["elements"])):
+        before, after = old["elements"][name], new["elements"][name]
+        if before.get("obsolete") != after.get("obsolete") and name in current(old["elements"]):
+            items.append(f"`{name}` is obsolete now")
+        if status(before.get("compat")) != status(after.get("compat")):
+            items.append(f"`{name}`: {status(before.get('compat'))} → {status(after.get('compat'))}")
+        if before.get("aria") != after.get("aria"):
+            items.append(f"`{name}`: its ARIA semantics changed")
+        for attribute in sorted(set(before.get("attributeCompat", {})) | set(after.get("attributeCompat", {}))):
+            a, b = before.get("attributeCompat", {}).get(attribute), after.get("attributeCompat", {}).get(attribute)
+            if a is not None and b is not None and status(a) != status(b):
+                items.append(f"`{name} {attribute}`: {status(a)} → {status(b)}")
+    section("Elements", items)
+
+    key = lambda a: f"{a['name']} on {', '.join(a['elements'])}"
+    before = {key(a): a for a in old["attributes"]}
+    after = {key(a): a for a in new["attributes"]}
+    items = compared("attribute", before, after, lambda a: a["value"]["text"])
+    for name in sorted(set(before) & set(after)):
+        a, b = before[name]["value"], after[name]["value"]
+        if a.get("values") != b.get("values"):
+            gained = [v for v in b.get("values", []) if v not in a.get("values", [])]
+            lost = [v for v in a.get("values", []) if v not in b.get("values", [])]
+            items.append(f"`{name}`: " + "; ".join(filter(None, [
+                "gains " + ", ".join(f'"{v}"' for v in gained) if gained else "",
+                "loses " + ", ".join(f'"{v}"' for v in lost) if lost else ""])))
+        elif a != b:
+            items.append(f"`{name}`: {a['text']} → {b['text']}")
+    for name in sorted(set(old["global"]) & set(new["global"])):
+        if status(old["global"][name]) != status(new["global"][name]):
+            items.append(f"global `{name}`: {status(old['global'][name])} → {status(new['global'][name])}")
+    items += compared("global", old["global"], new["global"], lambda c: "")
+    items += compared("handler", old["handlers"], new["handlers"], lambda h: "")
+    section("Attributes", items)
+
+    section("Events", compared("event", old["events"], new["events"], lambda e: ", ".join(sorted({x["interface"] for x in e}))))
+    return lines
+
+
 def main(args):
     if len(args) >= 2 and args[0] == "fetch":
         fetch(args[1])
+    elif len(args) == 3 and args[0] == "diff":
+        with open(args[1], encoding="utf-8") as old, open(args[2], encoding="utf-8") as new:
+            before, after = json.load(old), json.load(new)
+        lines = changes(before, after)
+        sys.stdout.reconfigure(encoding="utf-8")
+        print("\n".join(lines) if lines else "Nothing changed but what the data does not show (its order or its wording).")
+        drop = lambda data: {k: v for k, v in data.items() if k != "sources"}
+        return 10 if drop(before) != drop(after) else 0
     elif len(args) >= 2 and args[0] == "build":
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         build(args[1], args[2] if len(args) > 2 else os.path.join(root, "Larva.Views", "Data"))

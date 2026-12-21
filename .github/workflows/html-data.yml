@@ -1,0 +1,85 @@
+# Weave's HTML data kept up to date (roadmap W6): every week the data is generated again from its sources
+# (tools/html-data: WHATWG HTML, ARIA in HTML, webref, MDN's browser-compat-data, web-features). When more than the
+# sources' versions changed, a pull request to prod brings the new Larva.Views/Data and says what changed: elements,
+# attributes and events added or removed, keywords gained or lost, and changes of status (deprecated, Baseline).
+# Its branch, html-data/update, is made again each time, so the pull request always holds the newest data.
+#
+# A push made with GitHub's own token starts no workflow, so `ci` is started on the branch by hand here. With the
+# HTML_DATA_TOKEN secret (a token that can push and open pull requests), the push starts it as any other.
+# The repository must let GitHub Actions open pull requests (Settings → Actions → General → Workflow permissions).
+name: html-data
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: html-data
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BRANCH: html-data/update
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: prod
+          token: ${{ secrets.HTML_DATA_TOKEN || github.token }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: The sources
+        run: python -I tools/html-data/generate.py fetch "$RUNNER_TEMP/html-sources"
+      - name: The data
+        id: data
+        run: |
+          cp Larva.Views/Data/html.json "$RUNNER_TEMP/old.json"
+          python -I tools/html-data/generate.py build "$RUNNER_TEMP/html-sources"
+          set +e
+          python -I tools/html-data/generate.py diff "$RUNNER_TEMP/old.json" Larva.Views/Data/html.json > "$RUNNER_TEMP/changes.md"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/changes.md"
+          case $code in
+            0) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+            10) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit $code ;;
+          esac
+      - name: The pull request
+        if: steps.data.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HTML_DATA_TOKEN || github.token }}
+          OWN_TOKEN: ${{ secrets.HTML_DATA_TOKEN == '' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add Larva.Views/Data
+          git commit -q -m "HTML data: what its sources say on $(date -u +%Y-%m-%d)"
+          git push --force origin "$BRANCH"
+          {
+            echo "Weave's HTML data generated again from its sources (\`tools/html-data\`, the weekly \`html-data\` workflow)."
+            echo
+            cat "$RUNNER_TEMP/changes.md"
+            echo
+            echo "The tests of \`Larva.Views\` read this data: \`ci\` checks it still says what they expect."
+          } > "$RUNNER_TEMP/body.md"
+          number=$(gh pr list --head "$BRANCH" --base prod --state open --json number -q '.[0].number')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base prod --head "$BRANCH" --title "HTML data: what its sources say now" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          if [ "$OWN_TOKEN" = "true" ]; then
+            gh workflow run ci --ref "$BRANCH"
+          fi
