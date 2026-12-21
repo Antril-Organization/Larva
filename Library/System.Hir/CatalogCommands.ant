@@ -1,0 +1,87 @@
+// `larva types`, `larva show` and `larva search` over a catalog, through one language's view: the same text whether the
+// view is Larva's own (HIR) or a language's.
+
+import System;
+import System.Text;
+import System.Collections;
+
+into namespace System.Hir.Services
+{
+	public static class CatalogCommands
+	{
+		public:
+			/// The command of `larva types --json`: the same types as `CatalogJson` writes them.
+			const str TypesJson = "types.json";
+
+			/// The command's output written to `output`, problems to `error`: its exit code.
+			Run(str command, HirCatalog catalog, LanguageView view, List<str> words, DecompileOptions options, StringBuilder output, StringBuilder error) : i32
+			{
+				str? first = words.Count > 0 ? words[0] : null;
+				if (command == "types")
+				{
+					Types(catalog, view, first, output);
+					return 0;
+				}
+				if (command == TypesJson)
+				{
+					output.Append(CatalogJson.Write(catalog, view, first, options.NonPublic)).Append("\n");
+					return 0;
+				}
+				if (command == "show")
+				{
+					if (words.Count == 0)
+					{
+						error.Append("larva show: which type? (larva show System.Collections.List)\n");
+						return 2;
+					}
+					loop (str name in words)
+					{
+						if (catalog.Find(name) is CatalogType type)
+							output.Append(view.Decompile(type, options)).Append("\n");
+						else if (catalog.IsNamespace(name))
+							output.Append(view.Listing(catalog, name)).Append("\n");
+						else
+						{
+							error.Append("larva show: no type `" + name + "`\n");
+							List<SearchHit> hits = catalog.Search(name.Substring(name.LastIndexOf('.') + 1), 5, false, false);
+							if (hits.Count > 0)
+							{
+								List<str> names = new List<str>();
+								loop (SearchHit h in hits)
+									names.Add(h.FullName);
+								error.Append("  did you mean: " + str.Join(", ", names) + "\n");
+							}
+							return 1;
+						}
+					}
+					return 0;
+				}
+				str query = str.Join(" ", words);
+				loop (SearchHit hit in catalog.Search(query, 40))
+				{
+					if (hit.Member is CatalogMember member)
+						output.Append(hit.Type.FullName + "." + view.Signature(member, null) + "\n");
+					else
+						output.Append(hit.Type.Namespace + ": " + view.Header(hit.Type) + "\n");
+				}
+				return 0;
+			}
+
+		private:
+			Types(HirCatalog catalog, LanguageView view, str? ns, StringBuilder output)
+			{
+				if (ns is str only)
+				{
+					output.Append(view.Listing(catalog, only));
+					return;
+				}
+				loop (str name in catalog.Namespaces)
+				{
+					if (catalog.TypesIn(name).Count == 0)
+						continue;
+					output.Append(view.Listing(catalog, name));
+					output.Append("\n");
+				}
+			}
+	}
+}
