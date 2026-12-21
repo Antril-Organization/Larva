@@ -4,17 +4,25 @@
 #   Windows   LarvaSetup-<version>-win-x64.exe and Larva-<version>-win-x64.zip   (tools/build-installer.ps1)
 #   Linux     Larva-<version>-linux-x64.tar.gz                                    (tools/build-installer.sh)
 #   macOS     Larva-<version>-osx-arm64.tar.gz                                    (tools/build-installer.sh)
+# and with them, from the same commits (tools/release-extras.sh):
+#   larva-<x.y.z>.vsix, antril-<x.y.z>.vsix    the VS Code extensions (<x.y.z>: the version without its pre-release)
+#   Nest-<x.y.z>.hive, Nest.Tool-<x.y.z>.hive  Nest and its tool (`larva nest`) as Hive packages; a stable release also
+#                                              publishes them to antril.org/hive when HIVE_TOKEN_ANTRIL_ORG is set
+#   SHA256SUMS                                 the SHA-256 of every file; with the key, SHA256SUMS.sig (ECDSA P-256,
+#                                              SHA-256) and signing-key.pub, the public key it is checked with:
+#                                              openssl dgst -sha256 -verify signing-key.pub -signature SHA256SUMS.sig SHA256SUMS
 #
 # What is published, after every push to prod whose `ci` passed:
 #   a beta of the version the VERSION file says: v<version>-beta.<n>, a pre-release (never the one /download offers);
 #   and, when that version went up, the stable release of the version before it: v<version>, built again from the
-#   commits of its last beta (Larva's and Antril's), and marked as GitHub's latest.
+#   commits of its last beta (Larva's, Antril's and Nest's), and marked as GitHub's latest.
 # A version that already has its stable release gets no more betas. By hand (Actions → installers → Run workflow):
 # the same, or with `stable` the stable release of the current version (from its last beta) before the version goes up.
 #
 # The language packs shipped are built from their own repositories first (Antril: tools/publish-pack), next to Larva.
 # Each build also tries its installer (in a registry file or a home of its own) before it is published.
-# The language packs are signed with the LARVA_SIGNING_KEY secret (a PEM file's text) when it is set.
+# The language packs, Nest's packages and SHA256SUMS are signed with the LARVA_SIGNING_KEY secret (a PEM file's text)
+# when it is set.
 name: installers
 
 on:
@@ -61,13 +69,14 @@ jobs:
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft == false) | .tag_name')
           antril=$(git ls-remote https://github.com/Antril-Organization/Antril refs/heads/prod | cut -f1)
+          nest=$(git ls-remote https://github.com/Antril-Organization/Nest refs/heads/prod | cut -f1)
           has() { grep -qxF "$1" <<<"$tags"; }
           betas() { { grep -F "v$1-beta." <<<"$tags" | grep -E '^v[0-9.]+-beta\.[0-9]+$' || true; } | sort -V; }
           older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
           releases='[]'
           add() {
-            releases=$(jq -c --arg v "$1" --argjson p "$2" --arg l "$3" --arg a "$4" --arg n "$5" \
-              '. + [{version: $v, tag: ("v" + $v), prerelease: $p, larva: $l, antril: $a, notes: $n}]' <<<"$releases")
+            releases=$(jq -c --arg v "$1" --argjson p "$2" --arg l "$3" --arg a "$4" --arg s "$5" --arg n "$6" \
+              '. + [{version: $v, tag: ("v" + $v), prerelease: $p, larva: $l, antril: $a, nest: $s, notes: $n}]' <<<"$releases")
           }
 
           # The stable release: of the version before the current one (its betas there, it not), or of the current one by hand.
@@ -87,11 +96,15 @@ jobs:
               echo "::warning::$stable has no beta to make stable"
             else
               larva=$(git rev-list -n 1 "$last")
-              from=$(gh release view "$last" --repo "$GITHUB_REPOSITORY" --json body -q .body | sed -n 's/^Antril: \([0-9a-f]\{40\}\).*/\1/p' | head -n 1)
-              add "$stable" false "$larva" "${from:-$antril}" "Larva $stable, the stable release: what ${last#v} was.
+              body=$(gh release view "$last" --repo "$GITHUB_REPOSITORY" --json body -q .body)
+              from=$(sed -n 's/^Antril: \([0-9a-f]\{40\}\).*/\1/p' <<<"$body" | head -n 1)
+              # Betas published before Nest went into releases do not say its commit: prod's, then.
+              with=$(sed -n 's/^Nest: \([0-9a-f]\{40\}\).*/\1/p' <<<"$body" | head -n 1)
+              add "$stable" false "$larva" "${from:-$antril}" "${with:-$nest}" "Larva $stable, the stable release: what ${last#v} was.
 
           Larva: $larva
-          Antril: ${from:-$antril}"
+          Antril: ${from:-$antril}
+          Nest: ${with:-$nest}"
             fi
           fi
 
@@ -114,10 +127,11 @@ jobs:
             else
               n=1
               [ -n "$last" ] && n=$(( ${last##*.} + 1 ))
-              add "$current-beta.$n" true "$sha" "$antril" "Beta $n of Larva $current: a pre-release, built from prod as it is.
+              add "$current-beta.$n" true "$sha" "$antril" "$nest" "Beta $n of Larva $current: a pre-release, built from prod as it is.
 
           Larva: $sha
-          Antril: $antril"
+          Antril: $antril
+          Nest: $nest"
             fi
           fi
 
@@ -194,9 +208,68 @@ jobs:
             Larva/artifacts/installer/*.tar.gz
           if-no-files-found: error
 
+  # The editor extensions and Nest's packages, built from the release's commits (tools/release-extras.sh).
+  extras:
+    needs: plan
+    if: needs.plan.outputs.releases != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
+    runs-on: ubuntu-latest
+    steps:
+      # Larva, Antril and Nest side by side, as the script expects them.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.release.larva }}
+          path: Larva
+      - uses: actions/checkout@v4
+        with:
+          repository: Antril-Organization/Antril
+          ref: ${{ matrix.release.antril }}
+          path: Antril
+      - uses: actions/checkout@v4
+        with:
+          repository: Antril-Organization/Nest
+          ref: ${{ matrix.release.nest }}
+          path: Nest
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Signing key
+        shell: bash
+        env:
+          KEY: ${{ secrets.LARVA_SIGNING_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            printf '%s\n' "$KEY" > "$RUNNER_TEMP/languages.pem"
+            echo "LARVA_SIGNING_KEY=$RUNNER_TEMP/languages.pem" >> "$GITHUB_ENV"
+          fi
+      # Nest is compiled by larva with Antril's pack, as a working copy runs them.
+      - name: larva and Antril's language pack
+        run: |
+          dotnet build Antril/src/Antril -c Debug
+          dotnet build Larva/Larva.Cli -c Debug
+      - name: The extensions and Nest's packages
+        env:
+          LARVA: ${{ github.workspace }}/Larva/Larva.Cli/bin/Debug/net10.0/larva
+          LARVA_LANGUAGES: ${{ github.workspace }}/Antril/artifacts/pack
+          # Hive's packages take no pre-release yet: only a stable release goes to the registry.
+          HIVE_PUBLISH: ${{ !matrix.release.prerelease && secrets.HIVE_TOKEN_ANTRIL_ORG != '' && 'antril.org/hive' || '' }}
+          HIVE_TOKEN_ANTRIL_ORG: ${{ secrets.HIVE_TOKEN_ANTRIL_ORG }}
+        run: sh Larva/tools/release-extras.sh "${{ matrix.release.version }}" extras
+      - uses: actions/upload-artifact@v4
+        with:
+          name: larva-${{ matrix.release.tag }}-extras
+          path: extras/*
+          if-no-files-found: error
+
   # A release is published only with every system's files.
   publish:
-    needs: [plan, build]
+    needs: [plan, build, extras]
     strategy:
       fail-fast: false
       matrix:
@@ -208,6 +281,23 @@ jobs:
           pattern: larva-${{ matrix.release.tag }}-*
           path: files
           merge-multiple: true
+      # What every file's SHA-256 is, signed with the key when there is one.
+      - name: SHA256SUMS
+        env:
+          KEY: ${{ secrets.LARVA_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          cd files
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          if [ -n "$KEY" ]; then
+            printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
+            openssl pkey -in "$RUNNER_TEMP/key.pem" -pubout -out signing-key.pub
+            openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" -out SHA256SUMS.sig SHA256SUMS
+            openssl dgst -sha256 -verify signing-key.pub -signature SHA256SUMS.sig SHA256SUMS
+            rm -f "$RUNNER_TEMP/key.pem"
+          fi
+          cat SHA256SUMS
       - name: Publish ${{ matrix.release.tag }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -226,7 +316,7 @@ jobs:
             jq -c --arg tag "$TAG" 'select(.tag_name == $tag)')
           if [ -n "$drafts" ]; then
             draft_ids=$(jq -er --arg title "Larva $VERSION" '
-              if .name == $title and ((.body // "") | test("\\nLarva: [0-9a-f]{40}\\nAntril: [0-9a-f]{40}$"))
+              if .name == $title and ((.body // "") | test("\\nLarva: [0-9a-f]{40}\\nAntril: [0-9a-f]{40}(\\nNest: [0-9a-f]{40})?$"))
               then .id
               else error("Existing draft does not match the installer workflow format")
               end' <<<"$drafts")
