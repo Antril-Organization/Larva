@@ -39,7 +39,7 @@ namespace Hive
                 throw new HiveException($"{project.Name} is a tool: tools are published compiled (remove `publish: source`)");
             if (project.Hive.Private)
                 throw new HiveException($"{project.Name} is private (`private: true` in HIVE)");
-            if (project.Version is not { } version)
+            if (project.FullVersion is not { } version)
                 throw new HiveException($"{project.Name} has no `version` in PROJ: packages are published by version");
             var name = NameOf(project);
             bool sources = project.Hive.PublishSources;
@@ -120,7 +120,7 @@ namespace Hive
                 resources.Add((byPath ? "embed" : resourceName, inPackage));
             }
 
-            string versionText = VersionRange.Format(version);
+            string versionText = version.ToString();
             var dependencies = project.Packages.Select(p => new HiveDependency(p.Id, p.Version?.ToString() ?? "")).ToArray();
             // Written apart under its own name (`package.queen`: its profile), then packed.
             string scratch = Path.Combine(Path.GetTempPath(), $"hive-{Guid.NewGuid():N}");

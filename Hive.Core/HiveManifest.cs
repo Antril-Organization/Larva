@@ -134,6 +134,7 @@ namespace Hive
     /// <summary>The JSON metadata of what Hive reads and writes (manifests, indexes, locks, trusted keys).</summary>
     [JsonSerializable(typeof(HiveManifest))]
     [JsonSerializable(typeof(HiveIndex))]
+    [JsonSerializable(typeof(HiveSearch))]
     [JsonSerializable(typeof(HiveLock))]
     [JsonSerializable(typeof(Dictionary<string, List<string>>))]
     internal sealed partial class HiveJson : JsonSerializerContext;

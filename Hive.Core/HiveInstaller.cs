@@ -72,7 +72,9 @@ namespace Hive
                     var (index, provider) = IndexOf(PackageReference.Parse(id)!);
                     string? locked = previous?.Find(id)?.Version;
                     var fitting = index.Versions
-                        .Where(v => VersionRange.Parse(v.Version) is { } parsed && list.All(r => r.Range is null || r.Range.Accepts(parsed.Version)))
+                        // A pre-release only when something asks for one: who wants any version does not.
+                        .Where(v => SemanticVersion.Parse(v.Version) is { } parsed && list.All(r => r.Range is null || r.Range.Accepts(parsed))
+                            && (!parsed.IsPreRelease || list.Any(r => r.Range is not null)))
                         .Where(v => !v.Yanked || v.Version == locked)
                         .ToList();
                     if (fitting.Count == 0)
@@ -82,7 +84,7 @@ namespace Hive
                             $" (published: {string.Join(", ", index.Versions.Select(v => v.Version + (v.Yanked ? " (yanked)" : "")))})");
                     }
                     next[id] = fitting.FirstOrDefault(v => v.Version == locked)
-                        ?? fitting.MaxBy(v => VersionRange.Parse(v.Version)!.Version, Comparer<uint[]>.Create(VersionRange.Compare))!;
+                        ?? fitting.MaxBy(v => SemanticVersion.Parse(v.Version)!)!;
                 }
                 if (next.Count == chosen.Count && next.All(n => chosen.TryGetValue(n.Key, out var same) && same.Version == n.Value.Version))
                     return chosen;
@@ -184,10 +186,11 @@ namespace Hive
             var found = new List<string>();
             foreach (var package in packages)
             {
-                var versions = cache.Versions(package).Where(v => package.Version is null || package.Version.Accepts(VersionRange.Parse(v)!.Version)).ToList();
+                var versions = cache.Versions(package).Where(v => package.Version is null || package.Version.Accepts(SemanticVersion.Parse(v)!)).ToList();
                 var pin = locked?.Find(package.Id);
                 string? pinned = pin?.Version;
-                string? version = pinned is not null && versions.Contains(pinned) ? pinned : versions.FirstOrDefault();
+                string? version = pinned is not null && versions.Contains(pinned) ? pinned
+                    : versions.FirstOrDefault(v => !SemanticVersion.Parse(v)!.IsPreRelease) ?? versions.FirstOrDefault();
                 if (version is null || cache.Project(package, version) is not { } path)
                 {
                     diagnostics.Add(new QueenDiagnostic("QN108", $"package {package} is not installed: run `larva hive install`{(pinned is not null ? " (or `larva hive restore`)" : "")}",

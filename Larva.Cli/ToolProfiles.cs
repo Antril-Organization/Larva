@@ -56,7 +56,7 @@ internal static class ToolProfiles
                 if (PackageReference.Parse(value.Display) is not { } tool)
                     continue;
                 Add(store, tool, pins?.Find(tool.Id)?.Version
-                    ?? store.Versions(tool).FirstOrDefault(v => tool.Version is null || tool.Version.Accepts(VersionRange.Parse(v)!.Version)));
+                    ?? store.Versions(tool).FirstOrDefault(v => tool.Version is null || tool.Version.Accepts(SemanticVersion.Parse(v)!)));
             }
         }
         foreach (var tool in ToolCommand.LoadGlobal())
