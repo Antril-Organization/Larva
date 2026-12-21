@@ -1,0 +1,241 @@
+// A walk over a body: every statement, expression and pattern, parts after their parent. A pass derives from it and
+// overrides what it looks at, calling the base to go on into the parts.
+
+import System;
+
+into namespace System.Hir
+{
+	public base class HirWalker
+	{
+		VisitAll(Expr[] expressions)
+		{
+			loop (Expr e in expressions)
+				Visit(e);
+		}
+
+		public:
+			virtual Visit(Stmt? s)
+			{
+				switch (s)
+				{
+					BlockStmt block =>
+					{
+						loop (Stmt statement in block.Statements)
+							Visit(statement);
+					}
+					LocalStmt local => Visit(local.Value);
+					ExprStmt e => Visit(e.Expression);
+					IfStmt i =>
+					{
+						Visit(i.Condition);
+						Visit(i.Then);
+						Visit(i.Else);
+					}
+					WhileStmt w =>
+					{
+						Visit(w.Condition);
+						Visit(w.Body);
+					}
+					DoWhileStmt d =>
+					{
+						Visit(d.Body);
+						Visit(d.Condition);
+					}
+					ForStmt f =>
+					{
+						loop (Stmt initializer in f.Initializers)
+							Visit(initializer);
+						Visit(f.Condition);
+						VisitAll(f.Steps);
+						Visit(f.Body);
+					}
+					ForeachStmt f =>
+					{
+						Visit(f.Collection);
+						Visit(f.Body);
+					}
+					SwitchStmt sw =>
+					{
+						Visit(sw.Value);
+						loop (SwitchSection section in sw.Sections)
+						{
+							loop (Pattern pattern in section.Patterns)
+								Visit(pattern);
+							Visit(section.Guard);
+							Visit(section.Body);
+						}
+					}
+					ReturnStmt r => Visit(r.Value);
+					ThrowStmt t => Visit(t.Value);
+					TryStmt t =>
+					{
+						Visit(t.Body);
+						loop (CatchClause clause in t.Catches)
+						{
+							Visit(clause.Filter);
+							Visit(clause.Body);
+						}
+						Visit(t.Finally);
+					}
+					UsingStmt u =>
+					{
+						Visit(u.Resource);
+						Visit(u.Body);
+					}
+					DeleteStmt d => Visit(d.Value);
+					RegionStmt r => Visit(r.Body);
+					UnsafeStmt u => Visit(u.Body);
+					YieldStmt y => Visit(y.Value);
+					CheckedStmt c => Visit(c.Body);
+				}
+			}
+
+			virtual Visit(Expr? e)
+			{
+				switch (e)
+				{
+					LambdaExpr lambda => Visit(lambda.Body);
+					FieldExpr f => Visit(f.Instance);
+					PropertyExpr p =>
+					{
+						Visit(p.Instance);
+						VisitAll(p.Indices);
+					}
+					ElementExpr x =>
+					{
+						Visit(x.Array);
+						VisitAll(x.Indices);
+					}
+					CallExpr call =>
+					{
+						Visit(call.Receiver);
+						VisitAll(call.Arguments);
+					}
+					InvokeExpr i =>
+					{
+						Visit(i.Function);
+						VisitAll(i.Arguments);
+					}
+					NewExpr n =>
+					{
+						VisitAll(n.Arguments);
+						loop (MemberInit init in n.Initializers)
+							Visit(init.Value);
+					}
+					NewArrayExpr n => VisitAll(n.Lengths);
+					ArrayLiteralExpr a => VisitAll(a.Items);
+					UnaryExpr u => Visit(u.Operand);
+					BinaryExpr bin =>
+					{
+						Visit(bin.Left);
+						Visit(bin.Right);
+					}
+					AssignExpr a =>
+					{
+						Visit(a.Target);
+						Visit(a.Value);
+					}
+					ConvertExpr cv => Visit(cv.Value);
+					IsExpr i =>
+					{
+						Visit(i.Value);
+						Visit(i.Pattern);
+					}
+					AsExpr a => Visit(a.Value);
+					SwitchExpr sw =>
+					{
+						Visit(sw.Value);
+						loop (SwitchArm arm in sw.Arms)
+						{
+							Visit(arm.Pattern);
+							Visit(arm.Guard);
+							Visit(arm.Value);
+						}
+					}
+					ConditionalExpr ce =>
+					{
+						Visit(ce.Condition);
+						Visit(ce.Then);
+						Visit(ce.Else);
+					}
+					CoalesceExpr co =>
+					{
+						Visit(co.Left);
+						Visit(co.Right);
+					}
+					ConditionalAccessExpr ca =>
+					{
+						Visit(ca.Receiver);
+						Visit(ca.Access);
+					}
+					MethodRefExpr m => Visit(m.Target);
+					AwaitExpr a => Visit(a.Task);
+					CheckedExpr c => Visit(c.Value);
+					ArrayLengthExpr a =>
+					{
+						Visit(a.Array);
+						Visit(a.Dimension);
+					}
+					WithExpr w =>
+					{
+						Visit(w.Value);
+						loop (MemberInit change in w.Changes)
+							Visit(change.Value);
+					}
+					RangeExpr r =>
+					{
+						Visit(r.Low);
+						Visit(r.High);
+					}
+					InterpolatedExpr i =>
+					{
+						loop (InterpolationPart part in i.Parts)
+							Visit(part.Value);
+					}
+					BorrowExpr bw => Visit(bw.Place);
+					AddressOfExpr ad => Visit(ad.Place);
+					DerefExpr d => Visit(d.Pointer);
+					BlockExpr block =>
+					{
+						loop (Stmt statement in block.Statements)
+							Visit(statement);
+						Visit(block.Value);
+					}
+				}
+			}
+
+			virtual Visit(Pattern? p)
+			{
+				switch (p)
+				{
+					BindingPattern bind => Visit(bind.Inner);
+					AndPattern a =>
+					{
+						Visit(a.Left);
+						Visit(a.Right);
+					}
+					OrPattern o =>
+					{
+						Visit(o.Left);
+						Visit(o.Right);
+					}
+					NotPattern n => Visit(n.Operand);
+					PropertyPattern pp =>
+					{
+						loop (PropertySubpattern member in pp.Members)
+							Visit(member.Pattern);
+					}
+					PositionalPattern pos =>
+					{
+						loop (Pattern item in pos.Items)
+							Visit(item);
+					}
+					ListPattern list =>
+					{
+						loop (Pattern item in list.Items)
+							Visit(item);
+					}
+				}
+			}
+	}
+}

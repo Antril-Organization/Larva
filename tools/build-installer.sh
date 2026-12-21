@@ -29,7 +29,7 @@ done
 cp -R "$root/artifacts/larva/languages" "$stage/languages"
 "$stage/larva" lib -o "$stage/System.Core.dll" --borrowcheck enforce "$root"/Library/System.Core/*.ant
 "$stage/larva" lib -o "$stage/System.Bindings.dll" "$root"/Library/System.Bindings/*.ant
-for library in System.Data System.Net.Mail System.Testing System.Text.Highlighting System.Text.Markdown System.Web.Server; do
+for library in System.Data System.Hir System.Net.Mail System.Testing System.Text.Highlighting System.Text.Markdown System.Web.Server; do
     "$stage/larva" lib -o "$stage/$library.dll" "$root/Library/$library"/*.ant
 done
 for template in "$root"/Templates/*/; do
@@ -52,6 +52,7 @@ larva              the toolchain: larva new, larva build, larva lsp (the editor'
 System.Core.dll    the standard library programs are built with (compiled)
 System.Bindings.dll  what binding profiles are written against (larva bind --profile Profile.<ext> [library] [headers])
 System.Data.dll    databases: connections, commands and rows (SQLite, PostgreSQL)
+System.Hir.dll     Larva HIR: assemblies read, written, printed and linked (.lva and library DLLs)
 System.Web.Server.dll  an HTTP and HTTPS server: routes, forms, cookies, sign in, static files, a proxy
 System.Text.Highlighting.dll  code in colors, by the grammars editors use
 System.Text.Markdown.dll  Markdown to HTML, the program's own or a visitor's

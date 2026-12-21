@@ -1,0 +1,814 @@
+// The bodies of HIR methods: statements, expressions and patterns. Everything is typed and resolved; lowering decides
+// how it runs: dispatch, closures, state machines, patterns, cleanup.
+
+import System;
+import System.Collections;
+
+into namespace System.Hir
+{
+	/// A local of a body: parameters are not locals (see `ParamExpr`); lambda parameters are.
+	public final class HirLocal
+	{
+		public:
+			str Name;
+			HirType Type;
+			bool Mutable;
+			new(str name, HirType type, bool mutable) { Name = name; Type = type; Mutable = mutable; }
+	}
+
+	/// A method body: its locals and a block. Everything is typed and resolved; lowering decides how it runs.
+	public final class HirBody
+	{
+		public:
+			HirLocal[] Locals;
+			BlockStmt Block;
+			new(HirLocal[] locals, BlockStmt block) { Locals = locals; Block = block; }
+	}
+
+	public final class SwitchSection
+	{
+		public:
+			Pattern[] Patterns;
+			Expr? Guard;
+			Stmt Body;
+			new(Pattern[] patterns, Expr? guard, Stmt body) { Patterns = patterns; Guard = guard; Body = body; }
+	}
+
+	/// Catches exceptions of `Type` (null: any), binding it to `Local` (-1: none) when `Filter` holds.
+	public final class CatchClause
+	{
+		public:
+			HirType? Type;
+			i32 Local;
+			Expr? Filter;
+			BlockStmt Body;
+			new(HirType? type, i32 local, Expr? filter, BlockStmt body)
+			{
+				Type = type;
+				Local = local;
+				Filter = filter;
+				Body = body;
+			}
+	}
+
+	/// A field (or, with `Kind` Property, a property) set to a value.
+	public final class MemberInit
+	{
+		public:
+			MemberToken Member;
+			Expr Value;
+			MemberKind Kind;
+			new(MemberToken member, Expr value, MemberKind kind) { Member = member; Value = value; Kind = kind; }
+	}
+
+	public final class SwitchArm
+	{
+		public:
+			Pattern Pattern;
+			Expr? Guard;
+			Expr Value;
+			new(Pattern pattern, Expr? guard, Expr value) { Pattern = pattern; Guard = guard; Value = value; }
+	}
+
+	public final class InterpolationPart
+	{
+		public:
+			Expr Value;
+			str? Format;
+			i32 Alignment;
+			new(Expr value, str? format, i32 alignment) { Value = value; Format = format; Alignment = alignment; }
+	}
+
+	public final class PropertySubpattern
+	{
+		public:
+			MemberToken Member;
+			Pattern Pattern;
+			MemberKind Kind;
+			new(MemberToken member, Pattern pattern, MemberKind kind)
+			{
+				Member = member;
+				Pattern = pattern;
+				Kind = kind;
+			}
+	}
+
+	// ── Statements ─────────────────────────────────────────
+
+	public base class Stmt
+	{
+		public:
+			SourceLocation At = SourceLocation.None;
+	}
+
+	public final class BlockStmt : Stmt
+	{
+		public:
+			Stmt[] Statements;
+			new(Stmt[] statements) { Statements = statements; }
+	}
+
+	/// Declares (makes live) a local, with its first value.
+	public final class LocalStmt : Stmt
+	{
+		public:
+			i32 Local;
+			Expr? Value;
+			new(i32 local, Expr? value) { Local = local; Value = value; }
+	}
+
+	public final class ExprStmt : Stmt
+	{
+		public:
+			Expr Expression;
+			new(Expr expression) { Expression = expression; }
+	}
+
+	public final class IfStmt : Stmt
+	{
+		public:
+			Expr Condition;
+			Stmt Then;
+			Stmt? Else;
+			new(Expr condition, Stmt then, Stmt? otherwise) { Condition = condition; Then = then; Else = otherwise; }
+	}
+
+	/// Loops carry a label (-1: none) that `BreakStmt` and `ContinueStmt` can name.
+	public final class WhileStmt : Stmt
+	{
+		public:
+			Expr Condition;
+			Stmt Body;
+			i32 Label;
+			new(Expr condition, Stmt body, i32 label) { Condition = condition; Body = body; Label = label; }
+	}
+
+	public final class DoWhileStmt : Stmt
+	{
+		public:
+			Stmt Body;
+			Expr Condition;
+			i32 Label;
+			new(Stmt body, Expr condition, i32 label) { Body = body; Condition = condition; Label = label; }
+	}
+
+	public final class ForStmt : Stmt
+	{
+		public:
+			Stmt[] Initializers;
+			Expr? Condition;
+			Expr[] Steps;
+			Stmt Body;
+			i32 Label;
+			new(Stmt[] initializers, Expr? condition, Expr[] steps, Stmt body, i32 label)
+			{
+				Initializers = initializers;
+				Condition = condition;
+				Steps = steps;
+				Body = body;
+				Label = label;
+			}
+	}
+
+	/// Each element of `Collection` into `Local`: arrays and ranges directly, anything else through the core enumerable contract.
+	public final class ForeachStmt : Stmt
+	{
+		public:
+			i32 Local;
+			Expr Collection;
+			Stmt Body;
+			i32 Label;
+			new(i32 local, Expr collection, Stmt body, i32 label)
+			{
+				Local = local;
+				Collection = collection;
+				Body = body;
+				Label = label;
+			}
+	}
+
+	/// The first section with a matching pattern (and a true guard) runs; none: nothing.
+	public final class SwitchStmt : Stmt
+	{
+		public:
+			Expr Value;
+			SwitchSection[] Sections;
+			i32 Label;
+			new(Expr value, SwitchSection[] sections, i32 label) { Value = value; Sections = sections; Label = label; }
+	}
+
+	/// Leaves the loop or switch labelled `Label` (-1: the innermost).
+	public final class BreakStmt : Stmt
+	{
+		public:
+			i32 Label;
+			new(i32 label) { Label = label; }
+	}
+
+	public final class ContinueStmt : Stmt
+	{
+		public:
+			i32 Label;
+			new(i32 label) { Label = label; }
+	}
+
+	public final class ReturnStmt : Stmt
+	{
+		public:
+			Expr? Value;
+			new(Expr? value) { Value = value; }
+	}
+
+	/// Throws `Value`; null rethrows the exception being handled.
+	public final class ThrowStmt : Stmt
+	{
+		public:
+			Expr? Value;
+			new(Expr? value) { Value = value; }
+	}
+
+	public final class TryStmt : Stmt
+	{
+		public:
+			BlockStmt Body;
+			CatchClause[] Catches;
+			BlockStmt? Finally;
+			new(BlockStmt body, CatchClause[] catches, BlockStmt? finallyBlock)
+			{
+				Body = body;
+				Catches = catches;
+				Finally = finallyBlock;
+			}
+	}
+
+	/// Runs `Body`, then disposes `Local` (initialized to the resource) on every way out.
+	public final class UsingStmt : Stmt
+	{
+		public:
+			i32 Local;
+			Expr Resource;
+			Stmt Body;
+			new(i32 local, Expr resource, Stmt body) { Local = local; Resource = resource; Body = body; }
+	}
+
+	/// Frees an object now (manual and arena modes).
+	public final class DeleteStmt : Stmt
+	{
+		public:
+			Expr Value;
+			new(Expr value) { Value = value; }
+	}
+
+	/// An arena region: objects made inside are freed together at its end.
+	public final class RegionStmt : Stmt
+	{
+		public:
+			BlockStmt Body;
+			new(BlockStmt body) { Body = body; }
+	}
+
+	public final class UnsafeStmt : Stmt
+	{
+		public:
+			BlockStmt Body;
+			new(BlockStmt body) { Body = body; }
+	}
+
+	/// Iterators: produces `Value`; null ends the sequence (`yield break`).
+	public final class YieldStmt : Stmt
+	{
+		public:
+			Expr? Value;
+			new(Expr? value) { Value = value; }
+	}
+
+	/// `checked { … }` / `unchecked { … }`: in Body, integer arithmetic and numeric conversions that overflow fail (Checked) or wrap.
+	public final class CheckedStmt : Stmt
+	{
+		public:
+			BlockStmt Body;
+			bool Checked;
+			new(BlockStmt body, bool isChecked) { Body = body; Checked = isChecked; }
+	}
+
+	// ── Expressions ────────────────────────────────────────
+
+	public base class Expr
+	{
+		public:
+			HirType Type;
+			new(HirType type) { Type = type; }
+	}
+
+	public enum UnaryOp : u8 { Negate, Plus, Not, BitNot, PreIncrement, PreDecrement, PostIncrement, PostDecrement }
+
+	public enum BinaryOp : u8
+	{
+		Add, Subtract, Multiply, Divide, Remainder, Power,
+		BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight,
+		Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
+		/// Short-circuit.
+		And, Or,
+	}
+
+	public enum ConversionKind : u8
+	{
+		/// Between primitives (widening, narrowing, int and float).
+		Numeric,
+		/// To a base class or interface.
+		Upcast,
+		/// To a derived class or another interface: checked, throws when it does not hold.
+		Downcast,
+		Box, Unbox,
+		/// A user conversion: `ConvertExpr.Method`.
+		User,
+		/// `T` to `T?`.
+		Wrap,
+		/// `T?` to `T`: throws on null.
+		Unwrap,
+		/// Between pointers, or pointers and integers.
+		Pointer,
+		/// An enum to or from its underlying type.
+		Enum,
+		/// A method group or lambda to a func type.
+		Function,
+	}
+
+	public final class LiteralExpr : Expr
+	{
+		public:
+			HirConstant Value;
+			new(HirConstant value, HirType type) : base(type) { Value = value; }
+	}
+
+	public final class LocalExpr : Expr
+	{
+		public:
+			i32 Local;
+			new(i32 local, HirType type) : base(type) { Local = local; }
+	}
+
+	public final class ParamExpr : Expr
+	{
+		public:
+			i32 Parameter;
+			new(i32 parameter, HirType type) : base(type) { Parameter = parameter; }
+	}
+
+	public final class ThisExpr : Expr
+	{
+		public:
+			new(HirType type) : base(type) { }
+	}
+
+	/// A field: of `Instance`, or static (`Instance` null). A static field of a generic type names the instantiation in `TypeArguments`; null inside the type itself.
+	public final class FieldExpr : Expr
+	{
+		public:
+			Expr? Instance;
+			MemberToken Field;
+			HirType[]? TypeArguments = null;
+			new(Expr? instance, MemberToken field, HirType type) : base(type) { Instance = instance; Field = field; }
+	}
+
+	/// A property or indexer: reading calls the getter, assigning calls the setter.
+	public final class PropertyExpr : Expr
+	{
+		public:
+			Expr? Instance;
+			MemberToken Property;
+			Expr[] Indices;
+			new(Expr? instance, MemberToken property, Expr[] indices, HirType type) : base(type)
+			{
+				Instance = instance;
+				Property = property;
+				Indices = indices;
+			}
+	}
+
+	public final class ElementExpr : Expr
+	{
+		public:
+			Expr Array;
+			Expr[] Indices;
+			new(Expr array, Expr[] indices, HirType type) : base(type) { Array = array; Indices = indices; }
+	}
+
+	/// A call. Virtual and interface methods dispatch on `Receiver` unless `NonVirtual` (`base.M()`); `Receiver` is null for static methods.
+	public final class CallExpr : Expr
+	{
+		public:
+			Expr? Receiver;
+			MemberToken Method;
+			HirType[] TypeArguments;
+			Expr[] Arguments;
+			bool NonVirtual = false;
+			new(Expr? receiver, MemberToken method, HirType[] typeArguments, Expr[] arguments, HirType type) : base(type)
+			{
+				Receiver = receiver;
+				Method = method;
+				TypeArguments = typeArguments;
+				Arguments = arguments;
+			}
+	}
+
+	/// Calls a function value.
+	public final class InvokeExpr : Expr
+	{
+		public:
+			Expr Function;
+			Expr[] Arguments;
+			new(Expr function, Expr[] arguments, HirType type) : base(type)
+			{
+				Function = function;
+				Arguments = arguments;
+			}
+	}
+
+	/// `new T(args) { member = value }`: `Constructor` null for a struct's zero value.
+	public final class NewExpr : Expr
+	{
+		public:
+			MemberToken? Constructor;
+			Expr[] Arguments;
+			MemberInit[] Initializers;
+			new(MemberToken? constructor, Expr[] arguments, MemberInit[] initializers, HirType type) : base(type)
+			{
+				Constructor = constructor;
+				Arguments = arguments;
+				Initializers = initializers;
+			}
+	}
+
+	/// `new T[n]`, `new T[a, b]`: one length per dimension.
+	public final class NewArrayExpr : Expr
+	{
+		public:
+			HirType Element;
+			Expr[] Lengths;
+			new(HirType element, Expr[] lengths, HirType type) : base(type) { Element = element; Lengths = lengths; }
+	}
+
+	public final class ArrayLiteralExpr : Expr
+	{
+		public:
+			HirType Element;
+			Expr[] Items;
+			new(HirType element, Expr[] items, HirType type) : base(type) { Element = element; Items = items; }
+	}
+
+	/// The bytes of the assembly's resource `Name`, as a new `u8[]`.
+	public final class ResourceExpr : Expr
+	{
+		public:
+			str Name;
+			new(str name, HirType type) : base(type) { Name = name; }
+	}
+
+	/// A built-in operator on primitives (user operators are calls of their methods).
+	public final class UnaryExpr : Expr
+	{
+		public:
+			UnaryOp Op;
+			Expr Operand;
+			new(UnaryOp op, Expr operand, HirType type) : base(type) { Op = op; Operand = operand; }
+	}
+
+	public final class BinaryExpr : Expr
+	{
+		public:
+			BinaryOp Op;
+			Expr Left;
+			Expr Right;
+			new(BinaryOp op, Expr left, Expr right, HirType type) : base(type) { Op = op; Left = left; Right = right; }
+	}
+
+	/// `Target = Value`, or `Target op= Value` when `Compound` is set (built-in operator).
+	public final class AssignExpr : Expr
+	{
+		public:
+			Expr Target;
+			Expr Value;
+			BinaryOp? Compound = null;
+			new(Expr target, Expr value, HirType type) : base(type) { Target = target; Value = value; }
+	}
+
+	public final class ConvertExpr : Expr
+	{
+		public:
+			Expr Value;
+			ConversionKind Kind;
+			MemberToken? Method = null;
+			new(Expr value, ConversionKind kind, HirType type) : base(type) { Value = value; Kind = kind; }
+	}
+
+	/// `Value is Pattern` (bool).
+	public final class IsExpr : Expr
+	{
+		public:
+			Expr Value;
+			Pattern Pattern;
+			new(Expr value, Pattern pattern, HirType type) : base(type) { Value = value; Pattern = pattern; }
+	}
+
+	/// `Value as T`: null when it is not one.
+	public final class AsExpr : Expr
+	{
+		public:
+			Expr Value;
+			new(Expr value, HirType type) : base(type) { Value = value; }
+	}
+
+	/// The first arm that matches; none throws.
+	public final class SwitchExpr : Expr
+	{
+		public:
+			Expr Value;
+			SwitchArm[] Arms;
+			new(Expr value, SwitchArm[] arms, HirType type) : base(type) { Value = value; Arms = arms; }
+	}
+
+	public final class ConditionalExpr : Expr
+	{
+		public:
+			Expr Condition;
+			Expr Then;
+			Expr Else;
+			new(Expr condition, Expr then, Expr otherwise, HirType type) : base(type)
+			{
+				Condition = condition;
+				Then = then;
+				Else = otherwise;
+			}
+	}
+
+	/// `Left ?? Right`.
+	public final class CoalesceExpr : Expr
+	{
+		public:
+			Expr Left;
+			Expr Right;
+			new(Expr left, Expr right, HirType type) : base(type) { Left = left; Right = right; }
+	}
+
+	/// `Receiver?.…`: null when `Receiver` is, else `Access`, in which `ReceiverExpr` is it.
+	public final class ConditionalAccessExpr : Expr
+	{
+		public:
+			Expr Receiver;
+			Expr Access;
+			new(Expr receiver, Expr access, HirType type) : base(type) { Receiver = receiver; Access = access; }
+	}
+
+	/// The non-null receiver inside `ConditionalAccessExpr.Access`.
+	public final class ReceiverExpr : Expr
+	{
+		public:
+			new(HirType type) : base(type) { }
+	}
+
+	/// A lambda: its parameters and the locals it declares are locals of the enclosing body.
+	public final class LambdaExpr : Expr
+	{
+		public:
+			i32[] Parameters;
+			Stmt Body;
+			bool Async = false;
+			new(i32[] parameters, Stmt body, HirType type) : base(type) { Parameters = parameters; Body = body; }
+	}
+
+	/// A method as a function value (bound to `Target` for instance methods).
+	public final class MethodRefExpr : Expr
+	{
+		public:
+			Expr? Target;
+			MemberToken Method;
+			HirType[] TypeArguments;
+			new(Expr? target, MemberToken method, HirType[] typeArguments, HirType type) : base(type)
+			{
+				Target = target;
+				Method = method;
+				TypeArguments = typeArguments;
+			}
+	}
+
+	public final class AwaitExpr : Expr
+	{
+		public:
+			Expr Task;
+			new(Expr task, HirType type) : base(type) { Task = task; }
+	}
+
+	/// `checked(e)` / `unchecked(e)`: as `CheckedStmt`, for one expression.
+	public final class CheckedExpr : Expr
+	{
+		public:
+			Expr Value;
+			bool Checked;
+			new(Expr value, bool isChecked, HirType type) : base(type) { Value = value; Checked = isChecked; }
+	}
+
+	public final class TypeOfExpr : Expr
+	{
+		public:
+			HirType Operand;
+			new(HirType operand, HirType type) : base(type) { Operand = operand; }
+	}
+
+	public final class SizeOfExpr : Expr
+	{
+		public:
+			HirType Operand;
+			new(HirType operand, HirType type) : base(type) { Operand = operand; }
+	}
+
+	/// How many elements an array has; with `Dimension`, the length of that dimension.
+	public final class ArrayLengthExpr : Expr
+	{
+		public:
+			Expr Array;
+			Expr? Dimension = null;
+			new(Expr array, HirType type) : base(type) { Array = array; }
+	}
+
+	public final class DefaultExpr : Expr
+	{
+		public:
+			new(HirType type) : base(type) { }
+	}
+
+	/// `Value with { member = value }`: a copy of a record with some members changed.
+	public final class WithExpr : Expr
+	{
+		public:
+			Expr Value;
+			MemberInit[] Changes;
+			new(Expr value, MemberInit[] changes, HirType type) : base(type) { Value = value; Changes = changes; }
+	}
+
+	/// `Low..High` (`..=` when inclusive); either end may be missing.
+	public final class RangeExpr : Expr
+	{
+		public:
+			Expr? Low;
+			Expr? High;
+			bool Inclusive;
+			new(Expr? low, Expr? high, bool inclusive, HirType type) : base(type)
+			{
+				Low = low;
+				High = high;
+				Inclusive = inclusive;
+			}
+	}
+
+	/// A string built from parts: literals and values, each with its format (null: the default).
+	public final class InterpolatedExpr : Expr
+	{
+		public:
+			InterpolationPart[] Parts;
+			new(InterpolationPart[] parts, HirType type) : base(type) { Parts = parts; }
+	}
+
+	/// `&x` / `&mut x`: a borrow.
+	public final class BorrowExpr : Expr
+	{
+		public:
+			Expr Place;
+			bool Mutable;
+			new(Expr place, bool mutable, HirType type) : base(type) { Place = place; Mutable = mutable; }
+	}
+
+	/// `&x` in unsafe code: an address (a pointer).
+	public final class AddressOfExpr : Expr
+	{
+		public:
+			Expr Place;
+			new(Expr place, HirType type) : base(type) { Place = place; }
+	}
+
+	/// `*p`: what a pointer or a reference points to.
+	public final class DerefExpr : Expr
+	{
+		public:
+			Expr Pointer;
+			new(Expr pointer, HirType type) : base(type) { Pointer = pointer; }
+	}
+
+	/// Statements, then a value: what frontends expand sugar into.
+	public final class BlockExpr : Expr
+	{
+		public:
+			Stmt[] Statements;
+			Expr Value;
+			new(Stmt[] statements, Expr value, HirType type) : base(type) { Statements = statements; Value = value; }
+	}
+
+	// ── Patterns ───────────────────────────────────────────
+
+	public base class Pattern
+	{
+	}
+
+	public final class DiscardPattern : Pattern
+	{
+		public:
+	}
+
+	public final class ConstantPattern : Pattern
+	{
+		public:
+			HirConstant Value;
+			new(HirConstant value) { Value = value; }
+	}
+
+	public final class RelationalPattern : Pattern
+	{
+		public:
+			BinaryOp Op;
+			HirConstant Value;
+			new(BinaryOp op, HirConstant value) { Op = op; Value = value; }
+	}
+
+	public final class RangePattern : Pattern
+	{
+		public:
+			HirConstant Low;
+			HirConstant High;
+			bool Inclusive;
+			new(HirConstant low, HirConstant high, bool inclusive) { Low = low; High = high; Inclusive = inclusive; }
+	}
+
+	/// The value is a `Type` (and not null).
+	public final class TypePattern : Pattern
+	{
+		public:
+			HirType Type;
+			new(HirType type) { Type = type; }
+	}
+
+	/// Binds the value (converted to the local's type) to `Local` when `Inner` matches (null: always).
+	public final class BindingPattern : Pattern
+	{
+		public:
+			i32 Local;
+			Pattern? Inner;
+			new(i32 local, Pattern? inner) { Local = local; Inner = inner; }
+	}
+
+	public final class AndPattern : Pattern
+	{
+		public:
+			Pattern Left;
+			Pattern Right;
+			new(Pattern left, Pattern right) { Left = left; Right = right; }
+	}
+
+	public final class OrPattern : Pattern
+	{
+		public:
+			Pattern Left;
+			Pattern Right;
+			new(Pattern left, Pattern right) { Left = left; Right = right; }
+	}
+
+	public final class NotPattern : Pattern
+	{
+		public:
+			Pattern Operand;
+			new(Pattern operand) { Operand = operand; }
+	}
+
+	/// `T { A: p, B: q }`: the value is a `Type` (null: as it is) whose members match.
+	public final class PropertyPattern : Pattern
+	{
+		public:
+			HirType? Type;
+			PropertySubpattern[] Members;
+			new(HirType? type, PropertySubpattern[] members) { Type = type; Members = members; }
+	}
+
+	/// `T(p, q)`: matched through the type's deconstruction (records: their positional members).
+	public final class PositionalPattern : Pattern
+	{
+		public:
+			HirType? Type;
+			MemberToken? Deconstructor;
+			Pattern[] Items;
+			new(HirType? type, MemberToken? deconstructor, Pattern[] items)
+			{
+				Type = type;
+				Deconstructor = deconstructor;
+				Items = items;
+			}
+	}
+
+	/// `[p, q, .. rest]`: `Slice` is where `..` stands among the items (-1: none), and `SliceLocal` takes what it covers (-1: nothing).
+	public final class ListPattern : Pattern
+	{
+		public:
+			Pattern[] Items;
+			i32 Slice;
+			i32 SliceLocal;
+			new(Pattern[] items, i32 slice, i32 sliceLocal) { Items = items; Slice = slice; SliceLocal = sliceLocal; }
+	}
+}

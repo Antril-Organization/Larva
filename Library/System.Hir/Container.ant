@@ -1,0 +1,139 @@
+// A Larva assembly as a .dll: a valid Windows PE image (x64, a DLL with no code and no entry point) whose one section,
+// `.lva`, holds the assembly's bytes (metadata and method bodies, as a .lva file has them). Libraries ship this way; the
+// readers take either form.
+
+import System;
+import System.IO;
+import System.Text;
+
+into namespace System.Hir
+{
+	public static class LvaContainer
+	{
+		const i32 FileAlignment = 0x200;
+		const i32 SectionAlignment = 0x1000;
+		const i32 PeOffset = 0x80;
+		const i32 OptionalHeaderSize = 240;
+		const i32 HeadersSize = 0x200;
+
+		Put(u8[] image, i32 at, u64 value, i32 bytes) { LittleEndian.Write(image, at, value, bytes); }
+
+		PutText(u8[] image, i32 at, str text)
+		{
+			u8[] bytes = Encoding.UTF8.GetBytes(text);
+			Array.Copy(bytes, 0, image, at, bytes.Length);
+		}
+
+		Align(i32 value, i32 alignment) : i32 => (value + alignment - 1) / alignment * alignment;
+
+		/// Whether `data` has the section's name (`.lva` and four zeros) at `at`.
+		IsSectionName(u8[] data, i32 at) : bool =>
+			data[at] == 46 && data[at + 1] == 108 && data[at + 2] == 118 && data[at + 3] == 97
+			&& data[at + 4] == 0 && data[at + 5] == 0 && data[at + 6] == 0 && data[at + 7] == 0;
+
+		/// Where the `.lva` section's bytes are in a PE image (headers read only): its offset and length, or null.
+		Section(u8[] data) : (i32, i32)?
+		{
+			if (data.Length < 0x40 || data[0] != 77 || data[1] != 90)
+				return null;
+			i32 pe = LittleEndian.ReadI32(data, 0x3C);
+			if (pe < 0 || pe > data.Length - 24 || data[pe] != 80 || data[pe + 1] != 69 || data[pe + 2] != 0 || data[pe + 3] != 0)
+				return null;
+			i32 sections = LittleEndian.ReadU16(data, pe + 6);
+			i32 table = pe + 24 + LittleEndian.ReadU16(data, pe + 20);
+			loop (i32 i = 0..sections)
+			{
+				i32 header = table + i * 40;
+				if (header + 40 > data.Length)
+					return null;
+				if (!IsSectionName(data, header))
+					continue;
+				// A header read alone has no body to check against: the section's place is enough there.
+				return (LittleEndian.ReadI32(data, header + 20), LittleEndian.ReadI32(data, header + 8));
+			}
+			return null;
+		}
+
+		public:
+			/// The assembly's bytes in a PE DLL.
+			ToDll(u8[] lva) : u8[]
+			{
+				i32 raw = Align(lva.Length, FileAlignment);
+				i32 imageSize = SectionAlignment + Align(Math.Max(lva.Length, 1), SectionAlignment);
+				u8[] image = new u8[HeadersSize + raw];
+
+				// DOS header: the magic and where the PE header is; a short stub message for DOS.
+				PutText(image, 0, "MZ");
+				Put(image, 0x02, 0x90, 2);   // bytes on the last page
+				Put(image, 0x04, 3, 2);      // pages
+				Put(image, 0x08, 4, 2);      // header paragraphs
+				Put(image, 0x0C, 0xFFFF, 2);
+				Put(image, 0x10, 0xB8, 2);
+				Put(image, 0x18, 0x40, 2);
+				Put(image, 0x3C, PeOffset, 4);
+				// mov dx, msg; mov ah, 9; int 21h; mov ax, 4C01h; int 21h
+				u8[] stub = [0x0E, 0x1F, 0xBA, 0x0E, 0x00, 0xB4, 0x09, 0xCD, 0x21, 0xB8, 0x01, 0x4C, 0xCD, 0x21];
+				Array.Copy(stub, 0, image, 0x40, stub.Length);
+				PutText(image, 0x4E, "This is a Larva library.\r\r\n$");
+
+				// PE signature and COFF header.
+				i32 pe = PeOffset;
+				PutText(image, pe, "PE");
+				Put(image, pe + 4, 0x8664, 2);              // x64
+				Put(image, pe + 6, 1, 2);                   // one section
+				Put(image, pe + 20, OptionalHeaderSize, 2);
+				Put(image, pe + 22, 0x2022, 2);             // executable image, large addresses, DLL
+
+				// Optional header (PE32+).
+				i32 optional = pe + 24;
+				Put(image, optional, 0x20B, 2);
+				image[optional + 2] = 14;                   // linker version
+				Put(image, optional + 8, (u64)raw, 4);      // initialized data
+				Put(image, optional + 24, 0x180000000, 8);  // image base
+				Put(image, optional + 32, SectionAlignment, 4);
+				Put(image, optional + 36, FileAlignment, 4);
+				Put(image, optional + 40, 6, 2);            // OS 6.0
+				Put(image, optional + 48, 6, 2);            // subsystem 6.0
+				Put(image, optional + 56, (u64)imageSize, 4);
+				Put(image, optional + 60, HeadersSize, 4);
+				Put(image, optional + 68, 2, 2);            // Windows GUI (no console)
+				Put(image, optional + 70, 0x0100, 2);       // NX compatible
+				Put(image, optional + 72, 0x100000, 8);     // stack reserve
+				Put(image, optional + 80, 0x1000, 8);       // stack commit
+				Put(image, optional + 88, 0x100000, 8);     // heap reserve
+				Put(image, optional + 96, 0x1000, 8);       // heap commit
+				Put(image, optional + 108, 16, 4);          // data directories (all empty)
+
+				// The section.
+				i32 section = optional + OptionalHeaderSize;
+				PutText(image, section, ".lva");
+				Put(image, section + 8, (u64)lva.Length, 4);   // virtual size: the assembly's exact length
+				Put(image, section + 12, SectionAlignment, 4); // virtual address
+				Put(image, section + 16, (u64)raw, 4);
+				Put(image, section + 20, HeadersSize, 4);
+				Put(image, section + 36, 0x40000040, 4);       // initialized data, readable
+
+				Array.Copy(lva, 0, image, HeadersSize, lva.Length);
+				return image;
+			}
+
+			/// The assembly's bytes: `data` itself for a .lva, its `.lva` section for a DLL.
+			Unwrap(u8[] data) : u8[]
+			{
+				(i32, i32)? place = Section(data);
+				if (!place.HasValue)
+					return data;
+				i32 offset = place.Value.Item1;
+				i32 length = place.Value.Item2;
+				if (offset < 0 || length < 0 || (i64)offset + length > data.Length)
+					throw new HirFormatException("a Larva library whose .lva section is cut short");
+				u8[] bytes = new u8[length];
+				Array.Copy(data, offset, bytes, 0, length);
+				return bytes;
+			}
+
+			/// Whether the bytes are a Larva assembly: a .lva, or a DLL with a `.lva` section.
+			IsAssembly(u8[] data) : bool =>
+				(data.Length >= 3 && data[0] == 76 && data[1] == 86 && data[2] == 65) || Section(data).HasValue;
+	}
+}
