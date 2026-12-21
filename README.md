@@ -93,7 +93,7 @@ flowchart LR
 | `larva test` | Builds and runs the project's tests (`[Test]`, in its sources and in `Name.test.ant`). |
 | `larva build` | Builds the current project or the files given: native, `--release` for an optimized program, `--target wasm` or `wasm-llvm`, `--check`, `--dll`, `-O0`…`-O3`. |
 | `larva lib -o <Name.dll> <files>` | Compiles a library against the standard library. |
-| `larva hive <command>` | Manages packages: `add`, `install`, `restore`, `pack`, `publish`, `verify`, `info`, `list`, `trust`, `key`. |
+| `larva hive <command>` | Manages packages: `add`, `install`, `restore`, `pack`, `publish`, `verify`, `search`, `info`, `update`, `remove`, `yank`, `list`, `trust`, `key`. |
 | `larva bind <lib> <api.bind>` | Generates bindings for a native library. `--list <lib>` shows the library's exports. |
 | `larva types` · `show` · `search` | Browse the types of the standard library or any `.dll`, in any installed language or as HIR. |
 | `larva languages` | Lists the installed language packs and checks their signatures. |
@@ -167,7 +167,7 @@ A chunk a template declares `many` (`chunk ENDPOINT many:`) may be written any n
 | --- | --- |
 | Windows x64 | Supported: the installer (wizard or silent), native builds with the MSVC linker, WebAssembly and the VM. |
 | Linux x64 | Supported: `install.sh` installs for your user; native programs are built with LLVM and linked by `cc`, and the tests run on Linux in CI. From Windows, `larva build --target linux-x64` builds Linux programs through WSL. larva's LLVM needs `libz3-4` and `libxml2` (`libxml2.so.2`). |
-| macOS arm64 | Preview: `install.sh` installs for your user, and macOS programs go through the same builder as Linux, but this platform is not tested yet. |
+| macOS arm64 | Supported: `install.sh` installs for your user, macOS programs go through the same builder as Linux, and CI builds and runs programs there. larva's LLVM needs z3 (`brew install z3`). |
 
 ### Several versions side by side
 

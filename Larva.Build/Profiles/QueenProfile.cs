@@ -200,10 +200,11 @@ namespace Larva.Build.Profiles
         }
     }
 
-    /// <summary><c>v1.0</c>, <c>v2.3.11</c> (a plain number such as <c>1.2</c> is one too).</summary>
+    /// <summary><c>v1.0</c>, <c>v2.3.11</c>, <c>v1.0.0-rc.1</c> (a plain number such as <c>1.2</c> is one too).</summary>
     public sealed record VersionType : ValueType
     {
-        public override bool Accepts(QueenValue value) => value is QueenVersion || value is QueenNumber n && QueenParser.ParseTerms(n.Raw) is not null;
+        public override bool Accepts(QueenValue value) => value is QueenVersion || value is QueenNumber n && QueenParser.ParseTerms(n.Raw) is not null
+            || value is QueenText text && SemanticVersion.Parse(text.Value) is { IsPreRelease: true };
         public override string Describe() => "a version (`v1.0`, `v2.3.11`)";
     }
 

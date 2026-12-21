@@ -48,6 +48,9 @@ namespace Larva.Build
         public string Name { get; private set; } = "";
         public ProjectKind Kind { get; private set; } = ProjectKind.Exe;
         public uint[]? Version { get; private set; }
+
+        /// <summary>The whole version, with what it is when it is a pre-release (<c>v1.0.0-rc.1</c>).</summary>
+        public SemanticVersion? FullVersion { get; private set; }
         public string? Author { get; private set; }
         public string? Description { get; private set; }
 
@@ -595,12 +598,14 @@ namespace Larva.Build
                 Command = Name.ToLowerInvariant();
             if (proj["version"] is { } version)
             {
-                Version = version.Value switch
+                FullVersion = version.Value switch
                 {
-                    QueenVersion v => v.Terms,
-                    QueenNumber n when QueenParser.ParseTerms(n.Raw) is { } terms => terms,
+                    QueenVersion v => new SemanticVersion(v.Terms),
+                    QueenNumber n when QueenParser.ParseTerms(n.Raw) is { } terms => new SemanticVersion(terms),
+                    QueenText text => SemanticVersion.Parse(text.Value),
                     _ => null,
                 };
+                Version = FullVersion?.Terms;
             }
             Author = proj["author"]?.Value.Display;
             Description = proj["description"]?.Value.Display;

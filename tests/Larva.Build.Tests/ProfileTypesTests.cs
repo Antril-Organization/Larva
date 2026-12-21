@@ -92,7 +92,7 @@ public sealed class ProfileTypesTests
     public void A_version_is_written_with_v_or_as_a_plain_number()
     {
         var type = new VersionType();
-        Takes(type, "v1.0", "v2.3.11", "1.2", "3");
+        Takes(type, "v1.0", "v2.3.11", "1.2", "3", "v1.0.0-rc.1", "1.0.0-rc.1");
         Refuses(type, "-1", "+1", "one", "true");
         Assert.Equal("a version (`v1.0`, `v2.3.11`)", type.Describe());
     }
