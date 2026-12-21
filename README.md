@@ -217,7 +217,10 @@ dotnet Larva.Cli/bin/Debug/net10.0/larva.dll languages
 - compile the standard library;
 - package everything into `LarvaSetup-<version>-win-x64.exe`, a `.zip`, or a `.tar.gz`.
 
-The [`installers`](.github/workflows/installers.yml) workflow builds all three on their own systems for every `v*` tag.
+The [`installers`](.github/workflows/installers.yml) workflow builds all three on their own systems and publishes them
+as a GitHub release after every push to `prod` whose CI passed: a beta of the version in `VERSION`, and the stable
+release of the version before when it goes up. With them go the VS Code extensions, Nest's Hive packages
+([`tools/release-extras.sh`](tools/release-extras.sh)) and `SHA256SUMS`, signed with the release key.
 
 ## Repository layout
 
