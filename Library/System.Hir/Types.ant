@@ -1,0 +1,311 @@
+// The types of Larva HIR: the built-in value types, the tokens that name types and members, and the type shapes
+// (named, array, nullable, function…). Two types are equal when they are the same shape of the same parts.
+
+import System;
+import System.Collections;
+
+into namespace System.Hir
+{
+	/// The built-in value types. `str` and `any` are not here: they are classes of the core library, named like any other type.
+	public enum Primitive : u8
+	{
+		Void, Bool, Char,
+		I8, I16, I32, I64, I128, I256,
+		U8, U16, U32, U64, U128, U256,
+		F16, F32, F64, F128, F256,
+	}
+
+	/// What a primitive is: integer or float, signed, how wide, and its keyword.
+	public static class Primitives
+	{
+		public:
+			IsInteger(Primitive p) : bool => (u8)p >= (u8)Primitive.I8 && (u8)p <= (u8)Primitive.U256;
+			IsSigned(Primitive p) : bool => (u8)p >= (u8)Primitive.I8 && (u8)p <= (u8)Primitive.I256;
+			IsFloat(Primitive p) : bool => (u8)p >= (u8)Primitive.F16;
+
+			/// Width in bits (0 for void; 1 for bool; 32 for char, a Unicode scalar).
+			Bits(Primitive p) : i32 => p switch
+			{
+				Primitive.Void => 0,
+				Primitive.Bool => 1,
+				Primitive.Char => 32,
+				Primitive.I8 or Primitive.U8 => 8,
+				Primitive.I16 or Primitive.U16 or Primitive.F16 => 16,
+				Primitive.I32 or Primitive.U32 or Primitive.F32 => 32,
+				Primitive.I64 or Primitive.U64 or Primitive.F64 => 64,
+				Primitive.I128 or Primitive.U128 or Primitive.F128 => 128,
+				_ => 256,
+			};
+
+			/// The keyword the HIR text format uses.
+			Keyword(Primitive p) : str => p.ToString().ToLower();
+	}
+
+	/// A type definition: a definition means one of this assembly's `Types`, else an entry of its `TypeRefs` (a type of
+	/// another assembly, by name).
+	public record value TypeToken
+	{
+		public:
+			i32 Value;
+			new(i32 Value);
+
+			static Def(i32 index) : TypeToken => new TypeToken(index);
+			static Ref(i32 index) : TypeToken => new TypeToken(~index);
+			bool IsDefinition { get => Value >= 0; }
+			i32 Index { get => Value >= 0 ? Value : ~Value; }
+	}
+
+	/// A member (field, method, property, event): `Type` and `Member` index a definition of this assembly
+	/// (`Types[Type].Methods[Member]`…); with `Type == -1`, `Member` indexes `MemberRefs`.
+	public record value MemberToken
+	{
+		public:
+			i32 Type;
+			i32 Member;
+			new(i32 Type, i32 Member);
+
+			static Def(i32 type, i32 member) : MemberToken => new MemberToken(type, member);
+			static Ref(i32 index) : MemberToken => new MemberToken(-1, index);
+			bool IsDefinition { get => Type >= 0; }
+	}
+
+	/// A HIR type. Equality is structural (arrays compared element by element).
+	public base class HirType : IHashable<HirType>
+	{
+		public:
+			Equals(HirType other) : bool;
+
+			static HirType Void { get => new PrimitiveType(Primitive.Void); }
+			static HirType Bool { get => new PrimitiveType(Primitive.Bool); }
+			static HirType I32 { get => new PrimitiveType(Primitive.I32); }
+			static HirType I64 { get => new PrimitiveType(Primitive.I64); }
+
+			static Of(Primitive p) : HirType => new PrimitiveType(p);
+			static Named(TypeToken type, HirType[] arguments) : NamedType => new NamedType(type, arguments);
+
+			/// Whether two lists of types are the same, type by type.
+			static Same(HirType[] a, HirType[] b) : bool
+			{
+				if (a.Length != b.Length)
+					return false;
+				loop (i32 i = 0..a.Length)
+					if (!a[i].Equals(b[i]))
+						return false;
+				return true;
+			}
+
+			static Same(HirType? a, HirType? b) : bool
+			{
+				if (a is HirType x)
+					return b is HirType y && x.Equals(y);
+				return b is null;
+			}
+
+			static HashOf(HirType[] items) : u64
+			{
+				u64 hash = 17;
+				loop (HirType item in items)
+					hash = hash * 31 + item.Hash();
+				return hash;
+			}
+	}
+
+	public final class PrimitiveType : HirType
+	{
+		public:
+			Primitive Kind;
+			new(Primitive kind) { Kind = kind; }
+			override Equals(HirType other) : bool => other is PrimitiveType p && p.Kind == Kind;
+			override Hash() : u64 => 1 + (u64)Kind;
+	}
+
+	/// A class, struct, interface, enum or named func type, with its type arguments.
+	public final class NamedType : HirType
+	{
+		public:
+			TypeToken Type;
+			HirType[] Arguments;
+			new(TypeToken type, HirType[] arguments) { Type = type; Arguments = arguments; }
+			override Equals(HirType other) : bool => other is NamedType n && n.Type == Type && Same(n.Arguments, Arguments);
+			override Hash() : u64 => 2 + (u64)Type.Value * 7919 + HashOf(Arguments);
+	}
+
+	/// `T[]` (rank 1) or `T[,]`… up to rank 8. Jagged arrays are arrays of arrays.
+	public final class ArrayType : HirType
+	{
+		public:
+			HirType Element;
+			i32 Rank;
+			new(HirType element, i32 rank) { Element = element; Rank = rank; }
+			override Equals(HirType other) : bool => other is ArrayType a && a.Rank == Rank && a.Element.Equals(Element);
+			override Hash() : u64 => 3 + Element.Hash() * 31 + (u64)Rank;
+	}
+
+	/// An inline array of `Count` elements (`fixed u8[4]`), or of `Count * sizeof(SizeOf)` elements when `SizeOf` is
+	/// given (`fixed u8[sizeof(T)]`: the length is known once `T` is).
+	public final class InlineArrayType : HirType
+	{
+		public:
+			HirType Element;
+			i32 Count;
+			HirType? SizeOf;
+			new(HirType element, i32 count, HirType? sizeOf) { Element = element; Count = count; SizeOf = sizeOf; }
+			override Equals(HirType other) : bool =>
+				other is InlineArrayType i && i.Count == Count && i.Element.Equals(Element) && Same(i.SizeOf, SizeOf);
+			override Hash() : u64 => 4 + Element.Hash() * 31 + (u64)Count;
+	}
+
+	/// `T?`.
+	public final class NullableType : HirType
+	{
+		public:
+			HirType Inner;
+			new(HirType inner) { Inner = inner; }
+			override Equals(HirType other) : bool => other is NullableType n && n.Inner.Equals(Inner);
+			override Hash() : u64 => 5 + Inner.Hash() * 31;
+	}
+
+	/// `&T` / `&mut T`: a borrow, checked by the borrow checker.
+	public final class ReferenceType : HirType
+	{
+		public:
+			HirType Target;
+			bool Mutable;
+			new(HirType target, bool mutable) { Target = target; Mutable = mutable; }
+			override Equals(HirType other) : bool => other is ReferenceType r && r.Mutable == Mutable && r.Target.Equals(Target);
+			override Hash() : u64 => 6 + Target.Hash() * 31 + (Mutable ? 1 : 0);
+	}
+
+	/// `T*`: a raw pointer (unsafe code).
+	public final class PointerType : HirType
+	{
+		public:
+			HirType Target;
+			bool Mutable;
+			new(HirType target, bool mutable) { Target = target; Mutable = mutable; }
+			override Equals(HirType other) : bool => other is PointerType p && p.Mutable == Mutable && p.Target.Equals(Target);
+			override Hash() : u64 => 7 + Target.Hash() * 31 + (Mutable ? 1 : 0);
+	}
+
+	/// `func<A, B> : R`: a function value (a closure, a method of an object, a static function).
+	public final class FuncType : HirType
+	{
+		public:
+			HirType[] Parameters;
+			HirType Result;
+			new(HirType[] parameters, HirType result) { Parameters = parameters; Result = result; }
+			override Equals(HirType other) : bool => other is FuncType f && f.Result.Equals(Result) && Same(f.Parameters, Parameters);
+			override Hash() : u64 => 8 + Result.Hash() * 31 + HashOf(Parameters);
+	}
+
+	/// `func*<A, B> : R`: the address of a C function.
+	public final class NativeFuncType : HirType
+	{
+		public:
+			HirType[] Parameters;
+			HirType Result;
+			new(HirType[] parameters, HirType result) { Parameters = parameters; Result = result; }
+			override Equals(HirType other) : bool => other is NativeFuncType f && f.Result.Equals(Result) && Same(f.Parameters, Parameters);
+			override Hash() : u64 => 9 + Result.Hash() * 31 + HashOf(Parameters);
+	}
+
+	public enum GenericOwner : u8 { Type, Method }
+
+	/// Type parameter `Index` of the enclosing type (outer types' first) or of the method.
+	public final class GenericParamType : HirType
+	{
+		public:
+			GenericOwner Owner;
+			i32 Index;
+			new(GenericOwner owner, i32 index) { Owner = owner; Index = index; }
+			override Equals(HirType other) : bool => other is GenericParamType g && g.Owner == Owner && g.Index == Index;
+			override Hash() : u64 => 10 + (u64)Owner * 31 + (u64)Index;
+	}
+
+	/// `T...`: a variadic parameter's pack, expanded once per type argument it stands for.
+	public final class PackExpansionType : HirType
+	{
+		public:
+			HirType Pattern;
+			new(HirType pattern) { Pattern = pattern; }
+			override Equals(HirType other) : bool => other is PackExpansionType e && e.Pattern.Equals(Pattern);
+			override Hash() : u64 => 11 + Pattern.Hash() * 31;
+	}
+
+	/// Type substitution and what a type mentions.
+	public static class HirTypes
+	{
+		public:
+			/// `type` with the type's parameters replaced by `typeArguments` and the method's by `methodArguments` (a parameter
+			/// past the arguments given stays).
+			Substitute(HirType type, HirType[] typeArguments, HirType[] methodArguments) : HirType
+			{
+				if (typeArguments.Length == 0 && methodArguments.Length == 0)
+					return type;
+				return Replace(type, typeArguments, methodArguments);
+			}
+
+			Substitute(HirType type, HirType[] typeArguments) : HirType => Substitute(type, typeArguments, []);
+
+			/// Whether `type` mentions a type parameter.
+			IsGeneric(HirType type) : bool
+			{
+				switch (type)
+				{
+					GenericParamType => return true;
+					NamedType n =>
+					{
+						loop (HirType a in n.Arguments)
+							if (IsGeneric(a))
+								return true;
+						return false;
+					}
+					ArrayType a => return IsGeneric(a.Element);
+					NullableType n => return IsGeneric(n.Inner);
+					ReferenceType r => return IsGeneric(r.Target);
+					PointerType p => return IsGeneric(p.Target);
+					InlineArrayType i => return IsGeneric(i.Element) || (i.SizeOf is HirType s && IsGeneric(s));
+					FuncType f =>
+					{
+						loop (HirType p in f.Parameters)
+							if (IsGeneric(p))
+								return true;
+						return IsGeneric(f.Result);
+					}
+				}
+				return false;
+			}
+
+		private:
+			Replace(HirType type, HirType[] types, HirType[] methods) : HirType
+			{
+				switch (type)
+				{
+					GenericParamType g when g.Owner == GenericOwner.Type && g.Index < types.Length => return types[g.Index];
+					GenericParamType g when g.Owner == GenericOwner.Method && g.Index < methods.Length => return methods[g.Index];
+					NamedType n when n.Arguments.Length > 0 => return new NamedType(n.Type, ReplaceAll(n.Arguments, types, methods));
+					ArrayType a => return new ArrayType(Replace(a.Element, types, methods), a.Rank);
+					NullableType n => return new NullableType(Replace(n.Inner, types, methods));
+					ReferenceType r => return new ReferenceType(Replace(r.Target, types, methods), r.Mutable);
+					PointerType p => return new PointerType(Replace(p.Target, types, methods), p.Mutable);
+					InlineArrayType i =>
+					{
+						HirType? size = null;
+						if (i.SizeOf is HirType s)
+							size = Replace(s, types, methods);
+						return new InlineArrayType(Replace(i.Element, types, methods), i.Count, size);
+					}
+					FuncType f => return new FuncType(ReplaceAll(f.Parameters, types, methods), Replace(f.Result, types, methods));
+				}
+				return type;
+			}
+
+			ReplaceAll(HirType[] list, HirType[] types, HirType[] methods) : HirType[]
+			{
+				List<HirType> replaced = new List<HirType>();
+				loop (HirType item in list)
+					replaced.Add(Replace(item, types, methods));
+				return replaced.ToArray();
+			}
+	}
+}

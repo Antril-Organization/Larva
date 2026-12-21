@@ -231,7 +231,7 @@ The [`installers`](.github/workflows/installers.yml) workflow builds all three o
 | `Larva.Cli` | The `larva` command. |
 | `Larva.Launcher` | The `larva` launcher: runs the installed version a command, a project or the default asks for; `larva versions`. |
 | `Larva.Setup` | The Windows installer. `tools/installer/install.sh` installs on Linux and macOS. |
-| `Library` | The standard library: `System.Core`, and those a build links when a source names them (`System.Bindings`, `System.Data`, `System.Net.Mail`, `System.Testing`, `System.Text.Highlighting`, `System.Text.Markdown`, `System.Web.Server`). |
+| `Library` | The standard library: `System.Core`, and those a build links when a source names them (`System.Bindings`, `System.Data`, `System.Hir`, `System.Net.Mail`, `System.Testing`, `System.Text.Highlighting`, `System.Text.Markdown`, `System.Web.Server`). |
 | `Templates` | The templates of `larva new`. |
 | `tests` | xUnit v3 test projects. |
 | `benchmarks` | The public benchmarks: the same programs in Antril and in other languages, and what times them. |

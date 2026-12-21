@@ -1,0 +1,1056 @@
+// The .lva format's versions and tags, and the reader of what LvaWriter writes. The bodies stay in the file's bytes
+// until a method's body is used.
+
+import System;
+import System.Collections;
+import System.IO;
+
+into namespace System.Hir
+{
+	/// The .lva file: `LVA` + a format version, a string table, a type table (every distinct type once, its parts before
+	/// it), the metadata, then the method bodies. Bodies are read only when asked for, so referencing a large library costs
+	/// only its metadata.
+	///
+	/// The version is three numbers: the major one, the minor one the file was written by, and the least minor one that
+	/// reads it. Every Larva reads the files of its major version whose third number it reaches, also those of a later Larva:
+	/// a minor version only adds (a section at the end of the metadata, or data at the end of a section there is), and what
+	/// changes or takes out something there is needs a new major version.
+	public static class LvaFormat
+	{
+		public:
+			/// The major version this Larva writes.
+			const i32 Version = 6;
+
+			/// The minor version this Larva writes, and the last it reads of its major one.
+			const i32 Minor = 0;
+
+			/// The oldest major version still read (its files: no minor version, and the language's data as the only, unnamed, section).
+			const i32 Oldest = 5;
+
+			/// The section with `LanguageData`.
+			const str LanguageSection = "language";
+
+			/// Whether the bytes start with `LVA`.
+			HasMagic(u8[] data) : bool => data.Length >= 3 && data[0] == 76 && data[1] == 86 && data[2] == 65;
+
+			/// Why this Larva does not read the assembly that starts with these bytes (a .lva's, unwrapped), or null when it does.
+			Refusal(u8[] data) : str?
+			{
+				if (!HasMagic(data))
+					return "not a Larva HIR assembly (.lva)";
+				ByteSource s = new ByteSource(data, 3, data.Length);
+				return Header(s).Item1;
+			}
+
+			/// Reads the version past the magic: why it is not read here (or null), and the major version.
+			Header(ByteSource s) : (str?, i32)
+			{
+				i32 version = s.UInt();
+				if (version < Oldest || version > Version)
+					return ("format version " + version + "; this Larva reads versions " + Oldest + " to " + Version + (version > Version ? ": update Larva" : ""), version);
+				if (version == Oldest)
+					return (null, version);
+				i32 minor = s.UInt();
+				i32 needs = s.UInt();
+				if (needs > Minor)
+					return ("format version " + version + "." + minor + ", which needs a Larva that reads " + version + "." + needs
+						+ "; this one reads up to " + Version + "." + Minor + ": update Larva", version);
+				return (null, version);
+			}
+
+			Write(HirAssembly assembly) : u8[] => new LvaWriter(assembly).Write();
+
+			/// Saved as a .lva, or as a library DLL when the path ends in `.dll` (`LvaContainer`).
+			Save(HirAssembly assembly, str path)
+			{
+				u8[] bytes = Write(assembly);
+				File.WriteAllBytes(path, path.ToLower().EndsWith(".dll") ? LvaContainer.ToDll(bytes) : bytes);
+			}
+
+			/// Reads an assembly; method bodies are decoded the first time each one is used.
+			Read(u8[] data) : HirAssembly => LvaReader.Read(data, null);
+
+			Load(str path) : HirAssembly => Read(File.ReadAllBytes(path));
+	}
+
+	public enum TypeTag : u8 { Primitive, Named, Array, InlineArray, Nullable, Reference, Pointer, Func, NativeFunc, GenericParam, Pack }
+
+	public enum ConstantTag : u8 { Integer, Float, Bool, Char, String, Null, Type, Enum, Array, EnumText }
+
+	public enum StmtTag : u8
+	{
+		Block, Local, Expr, If, While, DoWhile, For, Foreach, Switch, Break, Continue, Return, Throw, Try, Using, Delete,
+		Region, Unsafe, Yield, Checked,
+	}
+
+	public enum ExprTag : u8
+	{
+		Literal, Local, Param, This, Field, Property, Element, Call, Invoke, New, NewArray, ArrayLiteral, Unary, Binary,
+		Assign, Convert, Is, As, Switch, Conditional, Coalesce, ConditionalAccess, Receiver, Lambda, MethodRef, Await,
+		TypeOf, SizeOf, Default, With, Range, Interpolated, Borrow, AddressOf, Deref, Block, ArrayLength, Checked, Resource,
+	}
+
+	public enum PatternTag : u8 { Discard, Constant, Relational, Range, Type, Binding, And, Or, Not, Property, Positional, List }
+
+	/// How tokens read from one assembly become tokens of another (linking): its types and members as they are numbered
+	/// in the assembly being made, and its source files after the files of the assemblies before it. A mapped read keeps
+	/// no type or member references: they are what the map resolves.
+	public final class TokenMap
+	{
+		public:
+			func<TypeToken> : TypeToken Type;
+			func<MemberToken> : MemberToken Member;
+			i32 FileOffset;
+
+			new(func<TypeToken> : TypeToken type, func<MemberToken> : MemberToken member, i32 fileOffset)
+			{
+				Type = type;
+				Member = member;
+				FileOffset = fileOffset;
+			}
+	}
+
+	/// Reads what `LvaWriter` writes. The bodies stay in the file's bytes until a method's body is used.
+	public final class LvaReader
+	{
+		u8[] data;
+		TokenMap? map;
+		List<str> strings = new List<str>();
+		List<HirType> types = new List<HirType>();
+		i32 bodiesStart = 0;
+
+		new(u8[] data, TokenMap? map)
+		{
+			this.data = data;
+			this.map = map;
+		}
+
+		Assembly() : HirAssembly
+		{
+			if (!LvaFormat.HasMagic(data))
+				throw new HirFormatException("not a Larva HIR assembly (.lva)");
+			ByteSource s = new ByteSource(data, 3, data.Length);
+			(str?, i32) header = LvaFormat.Header(s);
+			if (header.Item1 is str refusal)
+				throw new HirFormatException(refusal);
+			i32 version = header.Item2;
+			i32 count = s.Count();
+			loop (i32 i = 0..count)
+				strings.Add(s.Utf8());
+			count = s.Count();
+			loop (i32 i = 0..count)
+				types.Add(TypeEntry(s));
+			i32 metaLength = s.Count();
+			i32 metaStart = s.Position;
+			s.Position += metaLength;
+			s.Count(); // the bodies' length
+			bodiesStart = s.Position;
+			i32 end = metaStart + metaLength;
+			ByteSource m = new ByteSource(data, metaStart, end);
+			HirAssembly assembly = Metadata(m);
+			// The sections, when the metadata goes on past the types.
+			if (version == LvaFormat.Oldest)
+			{
+				if (m.Position < end)
+					LanguageData(m, assembly);
+				return assembly;
+			}
+			loop (m.Position < end)
+			{
+				str name = Str(m);
+				i32 length = m.Count();
+				i32 next = m.Position + length;
+				if (name == LvaFormat.LanguageSection)
+					LanguageData(new ByteSource(data, m.Position, next), assembly);
+				m.Position = next;
+			}
+			return assembly;
+		}
+
+		LanguageData(ByteSource m, HirAssembly assembly)
+		{
+			i32 count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(m);
+				assembly.LanguageData.Add(new HirResource(name, m.Raw(m.UInt())));
+			}
+		}
+
+		TypeEntry(ByteSource s) : HirType
+		{
+			TypeTag tag = (TypeTag)s.Byte();
+			switch (tag)
+			{
+				TypeTag.Primitive => return HirType.Of((Primitive)s.Byte());
+				TypeTag.Named =>
+				{
+					TypeToken token = MapType(new TypeToken((i32)s.Int()));
+					return new NamedType(token, Types(s));
+				}
+				TypeTag.Array =>
+				{
+					HirType element = Type(s);
+					return new ArrayType(element, s.UInt());
+				}
+				TypeTag.InlineArray =>
+				{
+					HirType element = Type(s);
+					i32 count = s.UInt();
+					HirType? size = null;
+					if (s.Bool())
+						size = Type(s);
+					return new InlineArrayType(element, count, size);
+				}
+				TypeTag.Nullable => return new NullableType(Type(s));
+				TypeTag.Reference =>
+				{
+					HirType target = Type(s);
+					return new ReferenceType(target, s.Bool());
+				}
+				TypeTag.Pointer =>
+				{
+					HirType target = Type(s);
+					return new PointerType(target, s.Bool());
+				}
+				TypeTag.Func =>
+				{
+					HirType[] parameters = Types(s);
+					return new FuncType(parameters, Type(s));
+				}
+				TypeTag.NativeFunc =>
+				{
+					HirType[] parameters = Types(s);
+					return new NativeFuncType(parameters, Type(s));
+				}
+				TypeTag.GenericParam =>
+				{
+					GenericOwner owner = (GenericOwner)s.Byte();
+					return new GenericParamType(owner, s.UInt());
+				}
+				TypeTag.Pack => return new PackExpansionType(Type(s));
+			}
+			throw new HirFormatException("unknown type tag " + (u8)tag);
+		}
+
+		// ── Tables ─────────────────────────────────────────
+
+		Str(ByteSource s) : str
+		{
+			i32 i = s.UInt();
+			if (i >= strings.Count)
+				throw new HirFormatException("string index out of range");
+			return strings[i];
+		}
+
+		OptStr(ByteSource s) : str?
+		{
+			i32 i = s.UInt();
+			if (i == 0)
+				return null;
+			if (i - 1 >= strings.Count)
+				throw new HirFormatException("string index out of range");
+			return strings[i - 1];
+		}
+
+		Type(ByteSource s) : HirType
+		{
+			i32 i = s.UInt();
+			if (i >= types.Count)
+				throw new HirFormatException("type index out of range");
+			return types[i];
+		}
+
+		OptType(ByteSource s) : HirType?
+		{
+			i32 i = s.UInt();
+			if (i == 0)
+				return null;
+			if (i - 1 >= types.Count)
+				throw new HirFormatException("type index out of range");
+			return types[i - 1];
+		}
+
+		Types(ByteSource s) : HirType[]
+		{
+			i32 count = s.Count();
+			List<HirType> list = new List<HirType>();
+			loop (i32 i = 0..count)
+				list.Add(Type(s));
+			return list.ToArray();
+		}
+
+		Ints(ByteSource s) : i32[]
+		{
+			i32[] values = new i32[s.Count()];
+			loop (i32 i = 0..values.Length)
+				values[i] = (i32)s.Int();
+			return values;
+		}
+
+		MapType(TypeToken token) : TypeToken
+		{
+			if (map is TokenMap m)
+				return m.Type(token);
+			return token;
+		}
+
+		Member(ByteSource s) : MemberToken
+		{
+			i32 type = (i32)s.Int();
+			MemberToken token = new MemberToken(type, s.UInt());
+			if (map is TokenMap m)
+				return m.Member(token);
+			return token;
+		}
+
+		OptMember(ByteSource s) : MemberToken?
+		{
+			if (s.Bool())
+				return Member(s);
+			return null;
+		}
+
+		Location(ByteSource s) : SourceLocation
+		{
+			i32 file = s.UInt() - 1;
+			if (file < 0)
+				return SourceLocation.None;
+			i32 offset = 0;
+			if (map is TokenMap m)
+				offset = m.FileOffset;
+			i32 line = s.UInt();
+			return new SourceLocation(file + offset, line, s.UInt());
+		}
+
+		// ── Metadata ───────────────────────────────────────
+
+		Metadata(ByteSource m) : HirAssembly
+		{
+			HirAssembly assembly = new HirAssembly();
+			assembly.Name = Str(m);
+			assembly.Version = Ints(m);
+			i32 count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(m);
+				assembly.References.Add(new AssemblyRef(name, Ints(m)));
+			}
+			count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				i32 owner = m.UInt();
+				str ns = Str(m);
+				str name = Str(m);
+				TypeRef reference = new TypeRef(owner, ns, name, m.UInt());
+				if (map == null)
+					assembly.TypeRefs.Add(reference);
+			}
+			count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				MemberKind kind = (MemberKind)m.Byte();
+				TypeToken parent = new TypeToken((i32)m.Int());
+				str name = Str(m);
+				i32 arity = m.UInt();
+				HirType[] parameters = Types(m);
+				MemberRef reference = new MemberRef(kind, parent, name, arity, parameters, Type(m));
+				if (map == null)
+					assembly.MemberRefs.Add(reference);
+			}
+			count = m.Count();
+			loop (i32 i = 0..count)
+				assembly.Files.Add(Str(m));
+			loop (HirAttribute a in Attributes(m))
+				assembly.Attributes.Add(a);
+			count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(m);
+				assembly.Resources.Add(new HirResource(name, m.Raw(m.UInt())));
+			}
+			assembly.EntryPoint = OptMember(m);
+			count = m.Count();
+			loop (i32 i = 0..count)
+				assembly.Types.Add(TypeDefinition(m));
+			return assembly;
+		}
+
+		Attributes(ByteSource m) : HirAttribute[]
+		{
+			i32 count = m.Count();
+			List<HirAttribute> list = new List<HirAttribute>();
+			loop (i32 i = 0..count)
+			{
+				MemberToken constructor = Member(m);
+				i32 arguments = m.Count();
+				List<HirConstant> values = new List<HirConstant>();
+				loop (i32 a = 0..arguments)
+					values.Add(Constant(m));
+				HirAttribute attribute = new HirAttribute(constructor, values.ToArray());
+				i32 nameds = m.Count();
+				List<NamedArgument> named = new List<NamedArgument>();
+				loop (i32 n = 0..nameds)
+				{
+					str name = Str(m);
+					named.Add(new NamedArgument(name, Constant(m)));
+				}
+				attribute.Named = named.ToArray();
+				list.Add(attribute);
+			}
+			return list.ToArray();
+		}
+
+		Generics(ByteSource m, List<GenericParam> target)
+		{
+			i32 count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(m);
+				GenericParam g = new GenericParam(name, m.Bool());
+				g.Kinds = (ConstraintKinds)(u16)m.UInt();
+				g.Types = Types(m);
+				g.OneOf = Types(m);
+				i32 operators = m.Count();
+				List<OperatorRequirement> requirements = new List<OperatorRequirement>();
+				loop (i32 o = 0..operators)
+				{
+					str symbol = Str(m);
+					HirType[] operands = Types(m);
+					requirements.Add(new OperatorRequirement(symbol, operands, Type(m)));
+				}
+				g.Operators = requirements.ToArray();
+				g.ConvertsTo = Types(m);
+				g.ConvertsFrom = Types(m);
+				i32 constructors = m.Count();
+				loop (i32 c = 0..constructors)
+					g.Constructors.Add(Types(m));
+				g.FixedSize = m.UInt();
+				g.Default = OptType(m);
+				target.Add(g);
+			}
+		}
+
+		TypeDefinition(ByteSource m) : TypeDef
+		{
+			TypeDef type = new TypeDef();
+			type.Namespace = Str(m);
+			type.Name = Str(m);
+			type.Kind = (TypeKind)m.Byte();
+			type.Flags = (TypeFlags)(u16)m.UInt();
+			type.Access = (Access)m.Byte();
+			i32 outer = (i32)m.Int();
+			type.DeclaringType = outer >= 0 ? MapType(TypeToken.Def(outer)).Index : -1;
+			Generics(m, type.Generics);
+			type.Base = OptType(m);
+			loop (HirType i in Types(m))
+				type.Interfaces.Add(i);
+			type.Underlying = OptType(m);
+			i32 count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(m);
+				FieldDef field = new FieldDef(name, Type(m));
+				field.Flags = (FieldFlags)m.Byte();
+				field.Access = (Access)m.Byte();
+				field.Value = OptConstant(m);
+				field.Attributes = Attributes(m);
+				field.Location = Location(m);
+				field.Doc = OptStr(m);
+				type.Fields.Add(field);
+			}
+			count = m.Count();
+			loop (i32 i = 0..count)
+				type.Methods.Add(Method(m));
+			count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(m);
+				PropertyDef property = new PropertyDef(name, Type(m));
+				property.Indices = Types(m);
+				property.Getter = (i32)m.Int();
+				property.Setter = (i32)m.Int();
+				property.Flags = (MemberFlags)m.Byte();
+				property.Access = (Access)m.Byte();
+				property.Attributes = Attributes(m);
+				property.Location = Location(m);
+				property.Doc = OptStr(m);
+				type.Properties.Add(property);
+			}
+			count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(m);
+				EventDef e = new EventDef(name, Type(m));
+				e.Adder = (i32)m.Int();
+				e.Remover = (i32)m.Int();
+				e.Flags = (MemberFlags)m.Byte();
+				e.Access = (Access)m.Byte();
+				e.Attributes = Attributes(m);
+				type.Events.Add(e);
+			}
+			count = m.Count();
+			loop (i32 i = 0..count)
+			{
+				str symbol = Str(m);
+				Fixity fixity = (Fixity)m.Byte();
+				OperatorDef op = new OperatorDef(symbol, fixity, m.UInt());
+				op.Precedence = (i32)m.Int();
+				op.Associativity = (Associativity)m.Byte();
+				type.Operators.Add(op);
+			}
+			loop (HirAttribute a in Attributes(m))
+				type.Attributes.Add(a);
+			type.Location = Location(m);
+			type.Doc = OptStr(m);
+			return type;
+		}
+
+		Method(ByteSource m) : MethodDef
+		{
+			str name = Str(m);
+			MethodKind kind = (MethodKind)m.Byte();
+			MethodFlags flags = (MethodFlags)(u16)m.UInt();
+			Access access = (Access)m.Byte();
+			List<GenericParam> generics = new List<GenericParam>();
+			Generics(m, generics);
+			i32 count = m.Count();
+			List<Parameter> parameters = new List<Parameter>();
+			loop (i32 i = 0..count)
+			{
+				str parameterName = Str(m);
+				Parameter parameter = new Parameter(parameterName, Type(m));
+				parameter.Flags = (ParameterFlags)m.Byte();
+				parameter.Default = OptConstant(m);
+				parameter.Attributes = Attributes(m);
+				parameters.Add(parameter);
+			}
+			MethodDef method = new MethodDef(name, Type(m), parameters);
+			method.Kind = kind;
+			method.Flags = flags;
+			method.Access = access;
+			method.ExternName = OptStr(m);
+			method.Library = OptStr(m);
+			method.Generics = generics;
+			loop (HirAttribute a in Attributes(m))
+				method.Attributes.Add(a);
+			method.Location = Location(m);
+			method.Doc = OptStr(m);
+			i32 length = m.UInt() - 1; // the writer stores the length + 1 (0: no body)
+			if (length >= 0)
+			{
+				i64 start = (i64)bodiesStart + m.UInt();
+				if (start + length > data.Length)
+					throw new HirFormatException("method body of `" + name + "` out of range");
+				i32 from = (i32)start;
+				i32 to = (i32)(start + length);
+				method.LoadBodyLater(() => Body(new ByteSource(data, from, to)));
+			}
+			return method;
+		}
+
+		OptConstant(ByteSource m) : HirConstant?
+		{
+			if (m.Bool())
+				return Constant(m);
+			return null;
+		}
+
+		Constant(ByteSource m) : HirConstant
+		{
+			ConstantTag tag = (ConstantTag)m.Byte();
+			switch (tag)
+			{
+				ConstantTag.Integer =>
+				{
+					Primitive type = (Primitive)m.Byte();
+					return new IntegerConstant(m.Big(), type);
+				}
+				ConstantTag.Float =>
+				{
+					Primitive type = (Primitive)m.Byte();
+					return new FloatConstant(m.Big(), type);
+				}
+				ConstantTag.Bool => return new BoolConstant(m.Bool());
+				ConstantTag.Char => return new CharConstant(m.UInt());
+				ConstantTag.String => return new StringConstant(Str(m));
+				ConstantTag.Null => return new NullConstant();
+				ConstantTag.Type => return new TypeConstant(Type(m));
+				ConstantTag.Enum =>
+				{
+					HirType type = Type(m);
+					return new EnumConstant(type, m.Big(), null);
+				}
+				ConstantTag.EnumText =>
+				{
+					HirType type = Type(m);
+					BigInteger value = m.Big();
+					return new EnumConstant(type, value, Str(m));
+				}
+				ConstantTag.Array =>
+				{
+					HirType element = Type(m);
+					i32 count = m.Count();
+					List<HirConstant> items = new List<HirConstant>();
+					loop (i32 i = 0..count)
+						items.Add(Constant(m));
+					return new ArrayConstant(element, items.ToArray());
+				}
+			}
+			throw new HirFormatException("unknown constant tag " + (u8)tag);
+		}
+
+		// ── Bodies ─────────────────────────────────────────
+
+		Body(ByteSource b) : HirBody
+		{
+			i32 count = b.Count();
+			List<HirLocal> locals = new List<HirLocal>();
+			loop (i32 i = 0..count)
+			{
+				str name = Str(b);
+				HirType type = Type(b);
+				locals.Add(new HirLocal(name, type, b.Bool()));
+			}
+			return new HirBody(locals.ToArray(), Block(b));
+		}
+
+		Statements(ByteSource b) : Stmt[]
+		{
+			i32 count = b.Count();
+			List<Stmt> list = new List<Stmt>();
+			loop (i32 i = 0..count)
+				list.Add(Statement(b));
+			return list.ToArray();
+		}
+
+		OptStatement(ByteSource b) : Stmt?
+		{
+			if (b.Bool())
+				return Statement(b);
+			return null;
+		}
+
+		Block(ByteSource b) : BlockStmt
+		{
+			if (Statement(b) is BlockStmt block)
+				return block;
+			throw new HirFormatException("expected a block");
+		}
+
+		OptBlock(ByteSource b) : BlockStmt?
+		{
+			if (b.Bool())
+				return Block(b);
+			return null;
+		}
+
+		Statement(ByteSource b) : Stmt
+		{
+			StmtTag tag = (StmtTag)b.Byte();
+			Stmt statement = StatementOf(tag, b);
+			SourceLocation at = Location(b);
+			if (at.IsKnown)
+				statement.At = at;
+			return statement;
+		}
+
+		StatementOf(StmtTag tag, ByteSource b) : Stmt
+		{
+			switch (tag)
+			{
+				StmtTag.Block => return new BlockStmt(Statements(b));
+				StmtTag.Local =>
+				{
+					i32 local = b.UInt();
+					return new LocalStmt(local, OptExpr(b));
+				}
+				StmtTag.Expr => return new ExprStmt(Expr(b));
+				StmtTag.If =>
+				{
+					Expr condition = Expr(b);
+					Stmt then = Statement(b);
+					return new IfStmt(condition, then, OptStatement(b));
+				}
+				StmtTag.While =>
+				{
+					Expr condition = Expr(b);
+					Stmt body = Statement(b);
+					return new WhileStmt(condition, body, (i32)b.Int());
+				}
+				StmtTag.DoWhile =>
+				{
+					Stmt body = Statement(b);
+					Expr condition = Expr(b);
+					return new DoWhileStmt(body, condition, (i32)b.Int());
+				}
+				StmtTag.For =>
+				{
+					Stmt[] initializers = Statements(b);
+					Expr? condition = OptExpr(b);
+					Expr[] steps = Exprs(b);
+					Stmt body = Statement(b);
+					return new ForStmt(initializers, condition, steps, body, (i32)b.Int());
+				}
+				StmtTag.Foreach =>
+				{
+					i32 local = b.UInt();
+					Expr collection = Expr(b);
+					Stmt body = Statement(b);
+					return new ForeachStmt(local, collection, body, (i32)b.Int());
+				}
+				StmtTag.Switch =>
+				{
+					Expr value = Expr(b);
+					i32 count = b.Count();
+					List<SwitchSection> sections = new List<SwitchSection>();
+					loop (i32 i = 0..count)
+					{
+						Pattern[] patterns = Patterns(b);
+						Expr? guard = OptExpr(b);
+						sections.Add(new SwitchSection(patterns, guard, Statement(b)));
+					}
+					return new SwitchStmt(value, sections.ToArray(), (i32)b.Int());
+				}
+				StmtTag.Break => return new BreakStmt((i32)b.Int());
+				StmtTag.Continue => return new ContinueStmt((i32)b.Int());
+				StmtTag.Return => return new ReturnStmt(OptExpr(b));
+				StmtTag.Throw => return new ThrowStmt(OptExpr(b));
+				StmtTag.Try =>
+				{
+					BlockStmt body = Block(b);
+					i32 count = b.Count();
+					List<CatchClause> catches = new List<CatchClause>();
+					loop (i32 i = 0..count)
+					{
+						HirType? type = OptType(b);
+						i32 local = (i32)b.Int();
+						Expr? filter = OptExpr(b);
+						catches.Add(new CatchClause(type, local, filter, Block(b)));
+					}
+					return new TryStmt(body, catches.ToArray(), OptBlock(b));
+				}
+				StmtTag.Using =>
+				{
+					i32 local = b.UInt();
+					Expr resource = Expr(b);
+					return new UsingStmt(local, resource, Statement(b));
+				}
+				StmtTag.Delete => return new DeleteStmt(Expr(b));
+				StmtTag.Region => return new RegionStmt(Block(b));
+				StmtTag.Unsafe => return new UnsafeStmt(Block(b));
+				StmtTag.Yield => return new YieldStmt(OptExpr(b));
+				StmtTag.Checked =>
+				{
+					BlockStmt body = Block(b);
+					return new CheckedStmt(body, b.Bool());
+				}
+			}
+			throw new HirFormatException("unknown statement tag " + (u8)tag);
+		}
+
+		Exprs(ByteSource b) : Expr[]
+		{
+			i32 count = b.Count();
+			List<Expr> list = new List<Expr>();
+			loop (i32 i = 0..count)
+				list.Add(Expr(b));
+			return list.ToArray();
+		}
+
+		OptExpr(ByteSource b) : Expr?
+		{
+			if (b.Bool())
+				return Expr(b);
+			return null;
+		}
+
+		Inits(ByteSource b) : MemberInit[]
+		{
+			i32 count = b.Count();
+			List<MemberInit> list = new List<MemberInit>();
+			loop (i32 i = 0..count)
+			{
+				MemberToken member = Member(b);
+				MemberKind kind = (MemberKind)b.Byte();
+				list.Add(new MemberInit(member, Expr(b), kind));
+			}
+			return list.ToArray();
+		}
+
+		Expr(ByteSource b) : Expr
+		{
+			ExprTag tag = (ExprTag)b.Byte();
+			HirType type = Type(b);
+			switch (tag)
+			{
+				ExprTag.Literal => return new LiteralExpr(Constant(b), type);
+				ExprTag.Local => return new LocalExpr(b.UInt(), type);
+				ExprTag.Param => return new ParamExpr(b.UInt(), type);
+				ExprTag.This => return new ThisExpr(type);
+				ExprTag.Receiver => return new ReceiverExpr(type);
+				ExprTag.Default => return new DefaultExpr(type);
+				ExprTag.Field =>
+				{
+					Expr? instance = OptExpr(b);
+					MemberToken member = Member(b);
+					FieldExpr field = new FieldExpr(instance, member, type);
+					if (b.Bool())
+						field.TypeArguments = Types(b);
+					return field;
+				}
+				ExprTag.Property =>
+				{
+					Expr? instance = OptExpr(b);
+					MemberToken member = Member(b);
+					return new PropertyExpr(instance, member, Exprs(b), type);
+				}
+				ExprTag.Element =>
+				{
+					Expr array = Expr(b);
+					return new ElementExpr(array, Exprs(b), type);
+				}
+				ExprTag.Call =>
+				{
+					Expr? receiver = OptExpr(b);
+					MemberToken method = Member(b);
+					HirType[] arguments = Types(b);
+					CallExpr call = new CallExpr(receiver, method, arguments, Exprs(b), type);
+					call.NonVirtual = b.Bool();
+					return call;
+				}
+				ExprTag.Invoke =>
+				{
+					Expr function = Expr(b);
+					return new InvokeExpr(function, Exprs(b), type);
+				}
+				ExprTag.New =>
+				{
+					MemberToken? constructor = OptMember(b);
+					Expr[] arguments = Exprs(b);
+					return new NewExpr(constructor, arguments, Inits(b), type);
+				}
+				ExprTag.NewArray =>
+				{
+					HirType element = Type(b);
+					return new NewArrayExpr(element, Exprs(b), type);
+				}
+				ExprTag.ArrayLiteral =>
+				{
+					HirType element = Type(b);
+					return new ArrayLiteralExpr(element, Exprs(b), type);
+				}
+				ExprTag.Unary =>
+				{
+					UnaryOp op = (UnaryOp)b.Byte();
+					return new UnaryExpr(op, Expr(b), type);
+				}
+				ExprTag.Binary =>
+				{
+					BinaryOp op = (BinaryOp)b.Byte();
+					Expr left = Expr(b);
+					return new BinaryExpr(op, left, Expr(b), type);
+				}
+				ExprTag.Assign =>
+				{
+					Expr target = Expr(b);
+					Expr value = Expr(b);
+					AssignExpr assign = new AssignExpr(target, value, type);
+					u8 op = b.Byte();
+					if (op != 0)
+						assign.Compound = (BinaryOp)(op - 1);
+					return assign;
+				}
+				ExprTag.Convert =>
+				{
+					Expr value = Expr(b);
+					ConvertExpr convert = new ConvertExpr(value, (ConversionKind)b.Byte(), type);
+					convert.Method = OptMember(b);
+					return convert;
+				}
+				ExprTag.Is =>
+				{
+					Expr value = Expr(b);
+					return new IsExpr(value, Pattern(b), type);
+				}
+				ExprTag.As => return new AsExpr(Expr(b), type);
+				ExprTag.Switch =>
+				{
+					Expr value = Expr(b);
+					i32 count = b.Count();
+					List<SwitchArm> arms = new List<SwitchArm>();
+					loop (i32 i = 0..count)
+					{
+						Pattern pattern = Pattern(b);
+						Expr? guard = OptExpr(b);
+						arms.Add(new SwitchArm(pattern, guard, Expr(b)));
+					}
+					return new SwitchExpr(value, arms.ToArray(), type);
+				}
+				ExprTag.Conditional =>
+				{
+					Expr condition = Expr(b);
+					Expr then = Expr(b);
+					return new ConditionalExpr(condition, then, Expr(b), type);
+				}
+				ExprTag.Coalesce =>
+				{
+					Expr left = Expr(b);
+					return new CoalesceExpr(left, Expr(b), type);
+				}
+				ExprTag.ConditionalAccess =>
+				{
+					Expr receiver = Expr(b);
+					return new ConditionalAccessExpr(receiver, Expr(b), type);
+				}
+				ExprTag.Lambda =>
+				{
+					i32[] parameters = new i32[b.Count()];
+					loop (i32 i = 0..parameters.Length)
+						parameters[i] = b.UInt();
+					LambdaExpr lambda = new LambdaExpr(parameters, Statement(b), type);
+					lambda.Async = b.Bool();
+					return lambda;
+				}
+				ExprTag.MethodRef =>
+				{
+					Expr? target = OptExpr(b);
+					MemberToken method = Member(b);
+					return new MethodRefExpr(target, method, Types(b), type);
+				}
+				ExprTag.Await => return new AwaitExpr(Expr(b), type);
+				ExprTag.TypeOf => return new TypeOfExpr(Type(b), type);
+				ExprTag.SizeOf => return new SizeOfExpr(Type(b), type);
+				ExprTag.ArrayLength =>
+				{
+					Expr array = Expr(b);
+					ArrayLengthExpr length = new ArrayLengthExpr(array, type);
+					length.Dimension = OptExpr(b);
+					return length;
+				}
+				ExprTag.With =>
+				{
+					Expr value = Expr(b);
+					return new WithExpr(value, Inits(b), type);
+				}
+				ExprTag.Range =>
+				{
+					Expr? low = OptExpr(b);
+					Expr? high = OptExpr(b);
+					return new RangeExpr(low, high, b.Bool(), type);
+				}
+				ExprTag.Interpolated =>
+				{
+					i32 count = b.Count();
+					List<InterpolationPart> parts = new List<InterpolationPart>();
+					loop (i32 i = 0..count)
+					{
+						Expr value = Expr(b);
+						str? format = OptStr(b);
+						parts.Add(new InterpolationPart(value, format, (i32)b.Int()));
+					}
+					return new InterpolatedExpr(parts.ToArray(), type);
+				}
+				ExprTag.Borrow =>
+				{
+					Expr place = Expr(b);
+					return new BorrowExpr(place, b.Bool(), type);
+				}
+				ExprTag.AddressOf => return new AddressOfExpr(Expr(b), type);
+				ExprTag.Deref => return new DerefExpr(Expr(b), type);
+				ExprTag.Block =>
+				{
+					Stmt[] statements = Statements(b);
+					return new BlockExpr(statements, Expr(b), type);
+				}
+				ExprTag.Resource => return new ResourceExpr(Str(b), type);
+				ExprTag.Checked =>
+				{
+					Expr value = Expr(b);
+					return new CheckedExpr(value, b.Bool(), type);
+				}
+			}
+			throw new HirFormatException("unknown expression tag " + (u8)tag);
+		}
+
+		Patterns(ByteSource b) : Pattern[]
+		{
+			i32 count = b.Count();
+			List<Pattern> list = new List<Pattern>();
+			loop (i32 i = 0..count)
+				list.Add(Pattern(b));
+			return list.ToArray();
+		}
+
+		Pattern(ByteSource b) : Pattern
+		{
+			PatternTag tag = (PatternTag)b.Byte();
+			switch (tag)
+			{
+				PatternTag.Discard => return new DiscardPattern();
+				PatternTag.Constant => return new ConstantPattern(Constant(b));
+				PatternTag.Relational =>
+				{
+					BinaryOp op = (BinaryOp)b.Byte();
+					return new RelationalPattern(op, Constant(b));
+				}
+				PatternTag.Range =>
+				{
+					HirConstant low = Constant(b);
+					HirConstant high = Constant(b);
+					return new RangePattern(low, high, b.Bool());
+				}
+				PatternTag.Type => return new TypePattern(Type(b));
+				PatternTag.Binding =>
+				{
+					i32 local = b.UInt();
+					Pattern? inner = null;
+					if (b.Bool())
+						inner = Pattern(b);
+					return new BindingPattern(local, inner);
+				}
+				PatternTag.And =>
+				{
+					Pattern left = Pattern(b);
+					return new AndPattern(left, Pattern(b));
+				}
+				PatternTag.Or =>
+				{
+					Pattern left = Pattern(b);
+					return new OrPattern(left, Pattern(b));
+				}
+				PatternTag.Not => return new NotPattern(Pattern(b));
+				PatternTag.Property =>
+				{
+					HirType? type = OptType(b);
+					i32 count = b.Count();
+					List<PropertySubpattern> members = new List<PropertySubpattern>();
+					loop (i32 i = 0..count)
+					{
+						MemberToken member = Member(b);
+						MemberKind kind = (MemberKind)b.Byte();
+						members.Add(new PropertySubpattern(member, Pattern(b), kind));
+					}
+					return new PropertyPattern(type, members.ToArray());
+				}
+				PatternTag.Positional =>
+				{
+					HirType? type = OptType(b);
+					MemberToken? deconstructor = OptMember(b);
+					return new PositionalPattern(type, deconstructor, Patterns(b));
+				}
+				PatternTag.List =>
+				{
+					Pattern[] items = Patterns(b);
+					i32 slice = (i32)b.Int();
+					return new ListPattern(items, slice, (i32)b.Int());
+				}
+			}
+			throw new HirFormatException("unknown pattern tag " + (u8)tag);
+		}
+
+		public:
+			/// Reads an assembly (a .lva, or a library DLL); with a map, its tokens become those of the assembly being made.
+			static Read(u8[] data, TokenMap? map) : HirAssembly => new LvaReader(LvaContainer.Unwrap(data), map).Assembly();
+	}
+}

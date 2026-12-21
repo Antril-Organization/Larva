@@ -39,7 +39,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $sources = (Get-ChildItem "$root/Library/System.Data/*.ant").FullName
 & "$stage/larva.exe" lib -o "$stage/System.Data.dll" @sources  # databases: connections, commands, rows (SQLite, PostgreSQL)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-foreach ($library in @("System.Net.Mail", "System.Testing", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server")) {  # what a web site uses, and tests
+foreach ($library in @("System.Hir", "System.Net.Mail", "System.Testing", "System.Text.Highlighting", "System.Text.Markdown", "System.Web.Server")) {  # Larva HIR, what a web site uses, and tests
     $sources = @((Get-ChildItem "$root/Library/$library/*.ant").FullName)  # a list, even of one file
     & "$stage/larva.exe" lib -o "$stage/$library.dll" @sources
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -58,6 +58,7 @@ larva.exe          the toolchain: larva new, larva build, larva lsp (the editor'
 System.Core.dll    the standard library programs are built with (compiled)
 System.Bindings.dll  what binding profiles are written against (larva bind --profile Profile.<ext> [library] [headers])
 System.Data.dll    databases: connections, commands and rows (SQLite through sqlite3.dll, PostgreSQL)
+System.Hir.dll     Larva HIR: assemblies read, written, printed and linked (.lva and library DLLs)
 System.Web.Server.dll     an HTTP and HTTPS server: routes, forms, cookies, sign in, static files, a proxy
 System.Text.Highlighting.dll  code in colors, by the grammars editors use
 System.Text.Markdown.dll  Markdown to HTML, the program's own or a visitor's

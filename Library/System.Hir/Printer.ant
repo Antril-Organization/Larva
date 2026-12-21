@@ -1,0 +1,718 @@
+// HIR as text, for people and tests. With `types`, every expression shows its type (`x:i32`), so two assemblies print
+// the same exactly when they are the same.
+
+import System;
+import System.Collections;
+import System.Text;
+import System.Security.Cryptography;
+
+into namespace System.Hir
+{
+	public final class HirPrinter
+	{
+		HirAssembly assembly;
+		bool types;
+		StringBuilder text = new StringBuilder();
+		i32 indent = 0;
+
+		new(HirAssembly assembly, bool types)
+		{
+			this.assembly = assembly;
+			this.types = types;
+		}
+
+		Line(str line)
+		{
+			text.Append(" ".Repeat(indent * 4)).Append(line).Append("\n");
+		}
+
+		Assembly()
+		{
+			Line("assembly " + assembly.Name + " v" + Version(assembly.Version));
+			loop (AssemblyRef reference in assembly.References)
+				Line("reference " + reference.Name + (reference.Version.Length > 0 ? " v" + Version(reference.Version) : ""));
+			loop (i32 i = 0..assembly.TypeRefs.Count)
+			{
+				TypeRef r = assembly.TypeRefs[i];
+				Line("typeref TR" + i + " = [" + assembly.References[r.Assembly].Name + "]" + Qualified(r.Namespace, r.Name) + "`" + r.Arity);
+			}
+			loop (i32 i = 0..assembly.MemberRefs.Count)
+			{
+				MemberRef m = assembly.MemberRefs[i];
+				Line("memberref MR" + i + " = " + Lower(m.Kind.ToString()) + " " + TypeName(m.Parent) + "::" + m.Name + "`" + m.GenericArity
+					+ "(" + TypeList(m.Parameters) + ") : " + Type(m.Result));
+			}
+			loop (i32 i = 0..assembly.Files.Count)
+				Line("file " + i + " " + Quote(assembly.Files[i]));
+			loop (HirAttribute attribute in assembly.Attributes)
+				Line(Attribute(attribute));
+			loop (HirResource resource in assembly.Resources)
+				Line("resource " + Quote(resource.Name) + " " + resource.Data.Length + " bytes " + Convert.ToHexString(SHA256.HashData(resource.Data)).Substring(0, 16));
+			if (assembly.EntryPoint is MemberToken entry)
+				Line("entry " + Member(entry, MemberKind.Method));
+			loop (i32 t = 0..assembly.Types.Count)
+				TypeDefinition(t);
+		}
+
+		static Version(i32[] version) : str
+		{
+			List<str> parts = new List<str>();
+			loop (i32 v in version)
+				parts.Add(v.ToString());
+			return str.Join(".", parts);
+		}
+
+		static Qualified(str ns, str name) : str => ns.Length == 0 ? name : ns + "." + name;
+
+		static Lower(str name) : str => name.ToLower();
+
+		TypeDefinition(i32 index)
+		{
+			TypeDef type = assembly.Types[index];
+			Line("");
+			loop (HirAttribute attribute in type.Attributes)
+				Line(Attribute(attribute));
+			StringBuilder head = new StringBuilder();
+			head.Append(Lower(type.Access.ToString())).Append(" ");
+			head.Append(TypeFlagWords(type.Flags));
+			head.Append(Lower(type.Kind.ToString())).Append(" ").Append(type.FullName).Append(Generics(type.Generics));
+			if (type.DeclaringType >= 0)
+				head.Append(" in ").Append(assembly.Types[type.DeclaringType].FullName);
+			List<str> supers = new List<str>();
+			if (type.Base is HirType b)
+				supers.Add(Type(b));
+			loop (HirType i in type.Interfaces)
+				supers.Add(Type(i));
+			if (type.Underlying is HirType u)
+				supers.Add(Type(u));
+			if (supers.Count > 0)
+				head.Append(" : ").Append(str.Join(", ", supers));
+			head.Append(Location(type.Location));
+			Line(head.ToString());
+			Line("{");
+			indent++;
+			loop (FieldDef field in type.Fields)
+			{
+				loop (HirAttribute attribute in field.Attributes)
+					Line(Attribute(attribute));
+				Line("field " + Lower(field.Access.ToString()) + " " + FieldFlagWords(field.Flags) + Type(field.Type) + " " + field.Name
+					+ (field.Value is HirConstant v ? " = " + Constant(v) : ""));
+			}
+			loop (PropertyDef property in type.Properties)
+			{
+				loop (HirAttribute attribute in property.Attributes)
+					Line(Attribute(attribute));
+				str indices = property.Indices.Length > 0 ? "[" + TypeList(property.Indices) + "]" : "";
+				Line("property " + Lower(property.Access.ToString()) + " " + MemberFlagWords(property.Flags) + Type(property.Type) + " "
+					+ property.Name + indices + " get #" + property.Getter + " set #" + property.Setter);
+			}
+			loop (EventDef e in type.Events)
+			{
+				loop (HirAttribute attribute in e.Attributes)
+					Line(Attribute(attribute));
+				Line("event " + Lower(e.Access.ToString()) + " " + MemberFlagWords(e.Flags) + Type(e.Type) + " " + e.Name
+					+ " add #" + e.Adder + " remove #" + e.Remover);
+			}
+			loop (OperatorDef op in type.Operators)
+				Line("operator " + Lower(op.Fixity.ToString()) + " " + Quote(op.Symbol) + " precedence " + op.Precedence + " "
+					+ Lower(op.Associativity.ToString()) + " #" + op.Method);
+			loop (i32 m = 0..type.Methods.Count)
+				Method(m, type.Methods[m]);
+			indent--;
+			Line("}");
+		}
+
+		// The words of a set of flags, in the order the enum declares them, each followed by a space.
+
+		static TypeFlagWords(TypeFlags flags) : str
+		{
+			StringBuilder words = new StringBuilder();
+			loop (TypeFlags flag in [TypeFlags.Abstract, TypeFlags.Final, TypeFlags.Static, TypeFlags.Record, TypeFlags.Unsafe,
+				TypeFlags.Generated, TypeFlags.Primitive, TypeFlags.Extension])
+				if (flags.HasFlag(flag))
+					words.Append(Lower(flag.ToString())).Append(" ");
+			return words.ToString();
+		}
+
+		static FieldFlagWords(FieldFlags flags) : str
+		{
+			StringBuilder words = new StringBuilder();
+			loop (FieldFlags flag in [FieldFlags.Static, FieldFlags.Readonly, FieldFlags.Const, FieldFlags.ThreadStatic,
+				FieldFlags.Generated, FieldFlags.InPlace])
+				if (flags.HasFlag(flag))
+					words.Append(Lower(flag.ToString())).Append(" ");
+			return words.ToString();
+		}
+
+		static MethodFlagWords(MethodFlags flags) : str
+		{
+			StringBuilder words = new StringBuilder();
+			loop (MethodFlags flag in [MethodFlags.Static, MethodFlags.Virtual, MethodFlags.Override, MethodFlags.Abstract,
+				MethodFlags.Final, MethodFlags.Async, MethodFlags.Iterator, MethodFlags.Unsafe, MethodFlags.Extern, MethodFlags.Import,
+				MethodFlags.Export, MethodFlags.Generated, MethodFlags.Implicit, MethodFlags.Inline, MethodFlags.NoInline, MethodFlags.Cold])
+				if (flags.HasFlag(flag))
+					words.Append(Lower(flag.ToString())).Append(" ");
+			return words.ToString();
+		}
+
+		static MemberFlagWords(MemberFlags flags) : str
+		{
+			StringBuilder words = new StringBuilder();
+			loop (MemberFlags flag in [MemberFlags.Static, MemberFlags.Virtual, MemberFlags.Override, MemberFlags.Abstract])
+				if (flags.HasFlag(flag))
+					words.Append(Lower(flag.ToString())).Append(" ");
+			return words.ToString();
+		}
+
+		static ParameterFlagWords(ParameterFlags flags) : str
+		{
+			StringBuilder words = new StringBuilder();
+			loop (ParameterFlags flag in [ParameterFlags.Params, ParameterFlags.Optional])
+				if (flags.HasFlag(flag))
+					words.Append(Lower(flag.ToString())).Append(" ");
+			return words.ToString();
+		}
+
+		static ConstraintWords(ConstraintKinds kinds) : str
+		{
+			StringBuilder words = new StringBuilder();
+			loop (ConstraintKinds kind in [ConstraintKinds.Value, ConstraintKinds.Plain, ConstraintKinds.Copy, ConstraintKinds.Unmanaged,
+				ConstraintKinds.Managed, ConstraintKinds.FixedSize, ConstraintKinds.Numeric, ConstraintKinds.Integer,
+				ConstraintKinds.SignedInteger, ConstraintKinds.UnsignedInteger, ConstraintKinds.Float, ConstraintKinds.New,
+				ConstraintKinds.Enum, ConstraintKinds.Bitflags, ConstraintKinds.Object])
+				if (kinds.HasFlag(kind))
+					words.Append(Lower(kind.ToString())).Append(" ");
+			return words.ToString();
+		}
+
+		Method(i32 index, MethodDef method)
+		{
+			loop (HirAttribute attribute in method.Attributes)
+				Line(Attribute(attribute));
+			StringBuilder head = new StringBuilder();
+			head.Append("#" + index + " " + (method.Kind == MethodKind.Normal ? "" : Lower(method.Kind.ToString()) + " ")
+				+ Lower(method.Access.ToString()) + " " + MethodFlagWords(method.Flags) + method.Name + Generics(method.Generics) + "(");
+			loop (i32 p = 0..method.Parameters.Count)
+			{
+				Parameter parameter = method.Parameters[p];
+				if (p > 0)
+					head.Append(", ");
+				loop (HirAttribute attribute in parameter.Attributes)
+					head.Append(Attribute(attribute)).Append(" ");
+				head.Append(ParameterFlagWords(parameter.Flags)).Append(Type(parameter.Type)).Append(" ").Append(parameter.Name);
+				if (parameter.Default is HirConstant d)
+					head.Append(" = ").Append(Constant(d));
+			}
+			head.Append(") : ").Append(Type(method.Result));
+			if (method.ExternName is str name)
+				head.Append(" extern ").Append(Quote(name));
+			if (method.Library is str library)
+				head.Append(" from ").Append(Quote(library));
+			head.Append(Location(method.Location));
+			Line(head.ToString());
+			if (method.Body is not HirBody body)
+				return;
+			Line("{");
+			indent++;
+			loop (i32 l = 0..body.Locals.Length)
+				Line("local $" + l + " " + (body.Locals[l].Mutable ? "mut " : "") + Type(body.Locals[l].Type) + " " + body.Locals[l].Name);
+			loop (Stmt statement in body.Block.Statements)
+				Statement(statement);
+			indent--;
+			Line("}");
+		}
+
+		Location(SourceLocation at) : str => at.IsKnown ? " @" + at.File + ":" + at.Line + ":" + at.Column : "";
+
+		Generics(List<GenericParam> generics) : str
+		{
+			if (generics.Count == 0)
+				return "";
+			List<str> parts = new List<str>();
+			loop (GenericParam g in generics)
+				parts.Add(Generic(g));
+			return "<" + str.Join(", ", parts) + ">";
+		}
+
+		Generic(GenericParam g) : str
+		{
+			List<str> parts = new List<str>();
+			if (g.Kinds != ConstraintKinds.None)
+				parts.Add(ConstraintWords(g.Kinds).Trim());
+			loop (HirType t in g.Types)
+				parts.Add(Type(t));
+			if (g.OneOf.Length > 0)
+				parts.Add("[" + TypeList(g.OneOf) + "]");
+			loop (OperatorRequirement o in g.Operators)
+				parts.Add("operator " + Quote(o.Symbol) + "(" + TypeList(o.Operands) + ") : " + Type(o.Result));
+			loop (HirType t in g.ConvertsTo)
+				parts.Add("as " + Type(t));
+			loop (HirType[] c in g.Constructors)
+				parts.Add("new(" + TypeList(c) + ")");
+			if (g.FixedSize > 0)
+				parts.Add("fixed(" + g.FixedSize + ")");
+			str result = g.Name + (g.Variadic ? "..." : "");
+			if (parts.Count > 0)
+				result = result + " : " + str.Join(" + ", parts);
+			if (g.Default is HirType d)
+				result = result + " = " + Type(d);
+			return result;
+		}
+
+		Attribute(HirAttribute attribute) : str
+		{
+			List<str> args = new List<str>();
+			loop (HirConstant c in attribute.Arguments)
+				args.Add(Constant(c));
+			loop (NamedArgument n in attribute.Named)
+				args.Add(n.Name + " = " + Constant(n.Value));
+			return "[" + Member(attribute.Constructor, MemberKind.Method) + "(" + str.Join(", ", args) + ")]";
+		}
+
+		static Quote(str value) : str
+		{
+			StringBuilder quoted = new StringBuilder();
+			quoted.Append("\"");
+			i32 run = 0;
+			loop (i32 i = 0..value.Length)
+			{
+				u8 c = value[i];
+				str? escape = c switch
+				{
+					34 => "\\\"",
+					92 => "\\\\",
+					10 => "\\n",
+					13 => "\\r",
+					9 => "\\t",
+					< 32 => "\\u" + ((i32)c).ToString("x4"),
+					_ => null,
+				};
+				if (escape is str e)
+				{
+					quoted.Append(value.Substring(run, i - run)).Append(e);
+					run = i + 1;
+				}
+			}
+			quoted.Append(value.Substring(run, value.Length - run));
+			return quoted.Append("\"").ToString();
+		}
+
+		// ── Names ──────────────────────────────────────────
+
+		TypeName(TypeToken token) : str
+		{
+			if (token.IsDefinition)
+				return token.Index < assembly.Types.Count ? assembly.Types[token.Index].FullName : "T" + token.Index + "?";
+			TypeRef r = assembly.TypeRefs[token.Index];
+			return "[" + assembly.References[r.Assembly].Name + "]" + Qualified(r.Namespace, r.Name);
+		}
+
+		/// A member by name: methods also by index (`Name#3`: overloads share a name), references by their entry.
+		Member(MemberToken token, MemberKind kind) : str
+		{
+			if (!token.IsDefinition)
+			{
+				if (token.Member >= assembly.MemberRefs.Count)
+					return "MR" + token.Member + "?";
+				MemberRef r = assembly.MemberRefs[token.Member];
+				return TypeName(r.Parent) + "::" + r.Name + "~" + token.Member;
+			}
+			str owner = TypeName(TypeToken.Def(token.Type));
+			str? name = null;
+			if (token.Type < assembly.Types.Count)
+			{
+				TypeDef type = assembly.Types[token.Type];
+				i32 m = token.Member;
+				switch (kind)
+				{
+					MemberKind.Field => if (m >= 0 && m < type.Fields.Count) name = type.Fields[m].Name;
+					MemberKind.Property => if (m >= 0 && m < type.Properties.Count) name = type.Properties[m].Name;
+					MemberKind.Event => if (m >= 0 && m < type.Events.Count) name = type.Events[m].Name;
+					_ => if (m >= 0 && m < type.Methods.Count) name = type.Methods[m].Name + "#" + m;
+				}
+			}
+			return owner + "::" + (name ?? "?" + token.Member);
+		}
+
+		TypeList(HirType[] list) : str
+		{
+			List<str> names = new List<str>();
+			loop (HirType t in list)
+				names.Add(Type(t));
+			return str.Join(", ", names);
+		}
+
+		Type(HirType type) : str
+		{
+			switch (type)
+			{
+				PrimitiveType p => return Primitives.Keyword(p.Kind);
+				NamedType n => return TypeName(n.Type) + (n.Arguments.Length > 0 ? "<" + TypeList(n.Arguments) + ">" : "");
+				ArrayType a => return Type(a.Element) + "[" + ",".Repeat(a.Rank - 1) + "]";
+				InlineArrayType i =>
+				{
+					if (i.SizeOf is HirType size)
+						return "fixed " + Type(i.Element) + "[" + (i.Count == 1 ? "" : i.Count + " * ") + "sizeof(" + Type(size) + ")]";
+					return "fixed " + Type(i.Element) + "[" + i.Count + "]";
+				}
+				NullableType n => return Type(n.Inner) + "?";
+				ReferenceType r => return (r.Mutable ? "&mut " : "&") + Type(r.Target);
+				PointerType p => return Type(p.Target) + (p.Mutable ? "*" : " const*");
+				FuncType f => return "func<" + TypeList(f.Parameters) + "> : " + Type(f.Result);
+				NativeFuncType f => return "func*<" + TypeList(f.Parameters) + "> : " + Type(f.Result);
+				GenericParamType g => return (g.Owner == GenericOwner.Type ? "!" : "!!") + g.Index;
+				PackExpansionType e => return Type(e.Pattern) + "...";
+			}
+			return "?";
+		}
+
+		/// A non-negative number in hexadecimal, with a leading 0 when the first digit is 8 or more (so that it never reads as negative).
+		static Hex(BigInteger value) : str
+		{
+			str digits = value.ToString(16);
+			return digits[0] >= 56 ? "0" + digits : digits;
+		}
+
+		Constant(HirConstant constant) : str
+		{
+			switch (constant)
+			{
+				IntegerConstant i => return i.Value.ToString() + Primitives.Keyword(i.Type);
+				FloatConstant f => return "0x" + Hex(f.Bits) + Primitives.Keyword(f.Type);
+				BoolConstant b => return b.Value ? "true" : "false";
+				CharConstant c => return "'\\u" + c.Value.ToString("x") + "'";
+				StringConstant s => return Quote(s.Value);
+				NullConstant => return "null";
+				TypeConstant t => return "typeof(" + Type(t.Type) + ")";
+				EnumConstant e => return Type(e.Type) + "(" + e.Value.ToString() + (e.Text is str text ? " \"" + text + "\"" : "") + ")";
+				ArrayConstant a =>
+				{
+					List<str> items = new List<str>();
+					loop (HirConstant item in a.Items)
+						items.Add(Constant(item));
+					return Type(a.Element) + "[" + str.Join(", ", items) + "]";
+				}
+			}
+			return "?";
+		}
+
+		// ── Statements ─────────────────────────────────────
+
+		Statement(Stmt statement)
+		{
+			str at = Location(statement.At);
+			switch (statement)
+			{
+				BlockStmt block =>
+				{
+					Line("{" + at);
+					Body(block.Statements);
+					Line("}");
+				}
+				LocalStmt local => Line("let $" + local.Local + (local.Value is Expr v ? " = " + Expr(v) : "") + at);
+				ExprStmt e => Line(Expr(e.Expression) + at);
+				IfStmt s =>
+				{
+					Line("if " + Expr(s.Condition) + at);
+					Nested(s.Then);
+					if (s.Else is Stmt otherwise)
+					{
+						Line("else");
+						Nested(otherwise);
+					}
+				}
+				WhileStmt s =>
+				{
+					Line(Label(s.Label) + "while " + Expr(s.Condition) + at);
+					Nested(s.Body);
+				}
+				DoWhileStmt s =>
+				{
+					Line(Label(s.Label) + "do" + at);
+					Nested(s.Body);
+					Line("while " + Expr(s.Condition));
+				}
+				ForStmt s =>
+				{
+					Line(Label(s.Label) + "for" + at);
+					indent++;
+					loop (Stmt init in s.Initializers)
+						Statement(init);
+					indent--;
+					Line("cond " + (s.Condition is Expr c ? Expr(c) : "-") + "; step " + List(s.Steps));
+					Nested(s.Body);
+				}
+				ForeachStmt s =>
+				{
+					Line(Label(s.Label) + "foreach $" + s.Local + " in " + Expr(s.Collection) + at);
+					Nested(s.Body);
+				}
+				SwitchStmt s =>
+				{
+					Line(Label(s.Label) + "switch " + Expr(s.Value) + at);
+					loop (SwitchSection section in s.Sections)
+					{
+						List<str> patterns = new List<str>();
+						loop (Pattern p in section.Patterns)
+							patterns.Add(Pattern(p));
+						Line("case " + str.Join(" | ", patterns) + (section.Guard is Expr g ? " when " + Expr(g) : ""));
+						Nested(section.Body);
+					}
+				}
+				BreakStmt s => Line("break" + (s.Label >= 0 ? " L" + s.Label : "") + at);
+				ContinueStmt s => Line("continue" + (s.Label >= 0 ? " L" + s.Label : "") + at);
+				ReturnStmt s => Line("return" + (s.Value is Expr rv ? " " + Expr(rv) : "") + at);
+				ThrowStmt s => Line("throw" + (s.Value is Expr tv ? " " + Expr(tv) : "") + at);
+				TryStmt s =>
+				{
+					Line("try" + at);
+					Nested(s.Body);
+					loop (CatchClause clause in s.Catches)
+					{
+						Line("catch " + (clause.Type is HirType ct ? Type(ct) : "any") + (clause.Local >= 0 ? " $" + clause.Local : "")
+							+ (clause.Filter is Expr f ? " when " + Expr(f) : ""));
+						Nested(clause.Body);
+					}
+					if (s.Finally is BlockStmt fin)
+					{
+						Line("finally");
+						Nested(fin);
+					}
+				}
+				UsingStmt s =>
+				{
+					Line("using $" + s.Local + " = " + Expr(s.Resource) + at);
+					Nested(s.Body);
+				}
+				DeleteStmt s => Line("delete " + Expr(s.Value) + at);
+				RegionStmt s =>
+				{
+					Line("region" + at);
+					Nested(s.Body);
+				}
+				UnsafeStmt s =>
+				{
+					Line("unsafe" + at);
+					Nested(s.Body);
+				}
+				CheckedStmt s =>
+				{
+					Line((s.Checked ? "checked" : "unchecked") + at);
+					Nested(s.Body);
+				}
+				YieldStmt s => Line((s.Value is Expr yv ? "yield " + Expr(yv) : "yield break") + at);
+			}
+		}
+
+		static Label(i32 label) : str => label >= 0 ? "L" + label + ": " : "";
+
+		Body(Stmt[] statements)
+		{
+			indent++;
+			loop (Stmt statement in statements)
+				Statement(statement);
+			indent--;
+		}
+
+		Nested(Stmt statement)
+		{
+			if (statement is BlockStmt block && !block.At.IsKnown)
+			{
+				Line("{");
+				Body(block.Statements);
+				Line("}");
+			}
+			else
+			{
+				indent++;
+				Statement(statement);
+				indent--;
+			}
+		}
+
+		// ── Expressions ────────────────────────────────────
+
+		Typed(str text, HirType type) : str => types ? text + ":" + Type(type) : text;
+
+		List(Expr[] expressions) : str
+		{
+			List<str> items = new List<str>();
+			loop (Expr e in expressions)
+				items.Add(Expr(e));
+			return str.Join(", ", items);
+		}
+
+		TypeArguments(HirType[] arguments) : str => arguments.Length == 0 ? "" : "<" + TypeList(arguments) + ">";
+
+		Expr(Expr e) : str => Typed(Untyped(e), e.Type);
+
+		Untyped(Expr e) : str
+		{
+			switch (e)
+			{
+				LiteralExpr l => return Constant(l.Value);
+				LocalExpr l => return "$" + l.Local;
+				ParamExpr p => return "%" + p.Parameter;
+				ThisExpr => return "this";
+				FieldExpr f => return (f.Instance is Expr i ? Expr(i) + "." : "") + Member(f.Field, MemberKind.Field);
+				PropertyExpr p => return (p.Instance is Expr i ? Expr(i) + "." : "") + Member(p.Property, MemberKind.Property)
+					+ (p.Indices.Length > 0 ? "[" + List(p.Indices) + "]" : "");
+				ElementExpr x => return Expr(x.Array) + "[" + List(x.Indices) + "]";
+				CallExpr c => return (c.NonVirtual ? "base " : "") + (c.Receiver is Expr r ? Expr(r) + "." : "") + Member(c.Method, MemberKind.Method)
+					+ TypeArguments(c.TypeArguments) + "(" + List(c.Arguments) + ")";
+				InvokeExpr i => return "invoke " + Expr(i.Function) + "(" + List(i.Arguments) + ")";
+				NewExpr n => return "new " + Type(n.Type) + (n.Constructor is MemberToken k ? " " + Member(k, MemberKind.Method) : "")
+					+ "(" + List(n.Arguments) + ")" + Inits(n.Initializers);
+				NewArrayExpr n => return "new " + Type(n.Element) + "[" + List(n.Lengths) + "]";
+				ArrayLiteralExpr a => return Type(a.Element) + "[" + List(a.Items) + "]";
+				UnaryExpr u => return "(" + Unary(u.Op, Expr(u.Operand)) + ")";
+				BinaryExpr b => return "(" + Expr(b.Left) + " " + Binary(b.Op) + " " + Expr(b.Right) + ")";
+				AssignExpr a => return "(" + Expr(a.Target) + " " + (a.Compound is BinaryOp op ? Binary(op) : "") + "= " + Expr(a.Value) + ")";
+				ConvertExpr c => return Lower(c.Kind.ToString()) + "<" + Type(c.Type) + ">"
+					+ (c.Method is MemberToken m ? "[" + Member(m, MemberKind.Method) + "]" : "") + "(" + Expr(c.Value) + ")";
+				IsExpr i => return "(" + Expr(i.Value) + " is " + Pattern(i.Pattern) + ")";
+				AsExpr a => return "(" + Expr(a.Value) + " as " + Type(a.Type) + ")";
+				SwitchExpr s =>
+				{
+					List<str> arms = new List<str>();
+					loop (SwitchArm a in s.Arms)
+						arms.Add(Pattern(a.Pattern) + (a.Guard is Expr g ? " when " + Expr(g) : "") + " => " + Expr(a.Value));
+					return Expr(s.Value) + " switch { " + str.Join("; ", arms) + " }";
+				}
+				ConditionalExpr c => return "(" + Expr(c.Condition) + " ? " + Expr(c.Then) + " : " + Expr(c.Else) + ")";
+				CoalesceExpr c => return "(" + Expr(c.Left) + " ?? " + Expr(c.Right) + ")";
+				ConditionalAccessExpr c => return "(" + Expr(c.Receiver) + " ?-> " + Expr(c.Access) + ")";
+				ReceiverExpr => return "<receiver>";
+				LambdaExpr l =>
+				{
+					List<str> parameters = new List<str>();
+					loop (i32 p in l.Parameters)
+						parameters.Add("$" + p);
+					return (l.Async ? "async " : "") + "lambda(" + str.Join(", ", parameters) + ") " + Inline(l.Body);
+				}
+				MethodRefExpr m => return "&" + (m.Target is Expr t ? Expr(t) + "." : "") + Member(m.Method, MemberKind.Method) + TypeArguments(m.TypeArguments);
+				AwaitExpr a => return "await " + Expr(a.Task);
+				TypeOfExpr t => return "typeof(" + Type(t.Operand) + ")";
+				SizeOfExpr s => return "sizeof(" + Type(s.Operand) + ")";
+				ResourceExpr r => return "$resource(\"" + r.Name + "\")";
+				ArrayLengthExpr l => return l.Dimension is Expr d ? "len " + Expr(l.Array) + " dim " + Expr(d) : "len " + Expr(l.Array);
+				DefaultExpr => return "default";
+				WithExpr w => return "(" + Expr(w.Value) + " with" + Inits(w.Changes) + ")";
+				RangeExpr r => return "(" + (r.Low is Expr lo ? Expr(lo) : "") + (r.Inclusive ? "..=" : "..") + (r.High is Expr hi ? Expr(hi) : "") + ")";
+				InterpolatedExpr i =>
+				{
+					List<str> parts = new List<str>();
+					loop (InterpolationPart p in i.Parts)
+						parts.Add(Expr(p.Value) + (p.Alignment != 0 ? "," + p.Alignment : "") + (p.Format is str f ? ":" + Quote(f) : ""));
+					return "$(" + str.Join(", ", parts) + ")";
+				}
+				BorrowExpr b => return (b.Mutable ? "&mut " : "&") + Expr(b.Place);
+				AddressOfExpr a => return "addr " + Expr(a.Place);
+				DerefExpr d => return "*" + Expr(d.Pointer);
+				CheckedExpr c => return (c.Checked ? "checked" : "unchecked") + "(" + Expr(c.Value) + ")";
+				BlockExpr b =>
+				{
+					List<str> statements = new List<str>();
+					loop (Stmt s in b.Statements)
+						statements.Add(Inline(s));
+					return "{ " + str.Join(" ", statements) + " => " + Expr(b.Value) + " }";
+				}
+			}
+			return "?";
+		}
+
+		Inits(MemberInit[] inits) : str
+		{
+			if (inits.Length == 0)
+				return "";
+			List<str> items = new List<str>();
+			loop (MemberInit i in inits)
+				items.Add(Member(i.Member, i.Kind) + " = " + Expr(i.Value));
+			return " { " + str.Join(", ", items) + " }";
+		}
+
+		/// A statement on one line (lambda bodies, block expressions).
+		Inline(Stmt statement) : str
+		{
+			HirPrinter printer = new HirPrinter(assembly, types);
+			printer.Statement(statement);
+			List<str> lines = new List<str>();
+			loop (str line in printer.text.ToString().Split('\n'))
+				if (line.Length > 0)
+					lines.Add(line.Trim());
+			return str.Join(" ", lines);
+		}
+
+		static Unary(UnaryOp op, str operand) : str => op switch
+		{
+			UnaryOp.Negate => "-" + operand,
+			UnaryOp.Plus => "+" + operand,
+			UnaryOp.Not => "!" + operand,
+			UnaryOp.BitNot => "~" + operand,
+			UnaryOp.PreIncrement => "++" + operand,
+			UnaryOp.PreDecrement => "--" + operand,
+			UnaryOp.PostIncrement => operand + "++",
+			_ => operand + "--",
+		};
+
+		static Binary(BinaryOp op) : str => op switch
+		{
+			BinaryOp.Add => "+", BinaryOp.Subtract => "-", BinaryOp.Multiply => "*", BinaryOp.Divide => "/",
+			BinaryOp.Remainder => "%", BinaryOp.Power => "**",
+			BinaryOp.BitAnd => "&", BinaryOp.BitOr => "|", BinaryOp.BitXor => "^", BinaryOp.ShiftLeft => "<<", BinaryOp.ShiftRight => ">>",
+			BinaryOp.Equal => "==", BinaryOp.NotEqual => "!=", BinaryOp.Less => "<", BinaryOp.LessEqual => "<=",
+			BinaryOp.Greater => ">", BinaryOp.GreaterEqual => ">=",
+			BinaryOp.And => "&&", _ => "||",
+		};
+
+		Pattern(Pattern pattern) : str
+		{
+			switch (pattern)
+			{
+				DiscardPattern => return "_";
+				ConstantPattern c => return Constant(c.Value);
+				RelationalPattern r => return Binary(r.Op) + " " + Constant(r.Value);
+				RangePattern r => return Constant(r.Low) + (r.Inclusive ? "..=" : "..") + Constant(r.High);
+				TypePattern t => return Type(t.Type);
+				BindingPattern b => return "$" + b.Local + (b.Inner is Pattern i ? " @ " + Pattern(i) : "");
+				AndPattern a => return "(" + Pattern(a.Left) + " and " + Pattern(a.Right) + ")";
+				OrPattern o => return "(" + Pattern(o.Left) + " or " + Pattern(o.Right) + ")";
+				NotPattern n => return "not " + Pattern(n.Operand);
+				PropertyPattern p =>
+				{
+					List<str> members = new List<str>();
+					loop (PropertySubpattern m in p.Members)
+						members.Add(Member(m.Member, m.Kind) + ": " + Pattern(m.Pattern));
+					return (p.Type is HirType t ? Type(t) + " " : "") + "{ " + str.Join(", ", members) + " }";
+				}
+				PositionalPattern p =>
+				{
+					List<str> items = new List<str>();
+					loop (Pattern item in p.Items)
+						items.Add(Pattern(item));
+					return (p.Type is HirType t ? Type(t) : "") + (p.Deconstructor is MemberToken d ? "[" + Member(d, MemberKind.Method) + "]" : "")
+						+ "(" + str.Join(", ", items) + ")";
+				}
+				ListPattern l =>
+				{
+					List<str> items = new List<str>();
+					loop (i32 i = 0..l.Items.Length)
+						items.Add((i == l.Slice ? ".." + (l.SliceLocal >= 0 ? "$" + l.SliceLocal + " " : "") : "") + Pattern(l.Items[i]));
+					str rest = l.Slice == l.Items.Length ? ", .." + (l.SliceLocal >= 0 ? "$" + l.SliceLocal : "") : "";
+					return "[" + str.Join(", ", items) + rest + "]";
+				}
+			}
+			return "?";
+		}
+
+		public:
+			static Print(HirAssembly assembly, bool types) : str
+			{
+				HirPrinter printer = new HirPrinter(assembly, types);
+				printer.Assembly();
+				return printer.text.ToString();
+			}
+
+			static Print(HirType type, HirAssembly assembly) : str => new HirPrinter(assembly, false).Type(type);
+	}
+}

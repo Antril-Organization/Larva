@@ -1,0 +1,338 @@
+// Links Larva HIR assemblies (.lva) into one: the types of each, after those of the assemblies it references, with every
+// reference to another assembly's type or member made a reference to its definition. The result has no references
+// left, so lowering sees the whole program; method bodies stay unread until lowering asks for them (they are read
+// already linked).
+
+import System;
+import System.Collections;
+
+into namespace System.Hir
+{
+	/// What linking made: the program as one assembly (null when something did not resolve), and what went wrong.
+	public final class HirLinkResult
+	{
+		public:
+			HirAssembly? Assembly;
+			List<str> Errors;
+			new(HirAssembly? assembly, List<str> errors) { Assembly = assembly; Errors = errors; }
+			bool Success { get => Assembly is not null && Errors.Count == 0; }
+	}
+
+	/// How one input's tokens become the merged assembly's: its types moved by `Offset`, its type references found by name,
+	/// its member references resolved once.
+	final class LinkMap
+	{
+		public:
+			HirAssembly View;
+			i32 Offset;
+			Dictionary<str, i32> ByName;
+			List<str> Errors;
+			MemberToken[] Members = [];
+
+			new(HirAssembly view, i32 offset, Dictionary<str, i32> byName, List<str> errors)
+			{
+				View = view;
+				Offset = offset;
+				ByName = byName;
+				Errors = errors;
+			}
+
+			MapType(TypeToken token) : TypeToken
+			{
+				if (token.IsDefinition)
+					return new TypeToken(Offset + token.Index);
+				i32 index = ~token.Value;
+				if (index < 0 || index >= View.TypeRefs.Count)
+				{
+					Errors.Add(View.Name + ": type reference " + index + " is out of range");
+					return token;
+				}
+				TypeRef reference = View.TypeRefs[index];
+				str target = reference.Assembly < View.References.Count ? View.References[reference.Assembly].Name : "?";
+				if (ByName.TryGet(HirLinker.Key(target, reference.Namespace, reference.Name, reference.Arity)) is i32 found)
+					return new TypeToken(found);
+				Errors.Add(View.Name + ": `" + reference.Namespace + "." + reference.Name + "` is not in `" + target + "`");
+				return token;
+			}
+
+			MapMember(MemberToken token) : MemberToken
+			{
+				if (token.IsDefinition)
+					return MemberToken.Def(Offset + token.Type, token.Member);
+				if (token.Member < Members.Length)
+					return Members[token.Member];
+				throw new HirFormatException(View.Name + ": member reference " + token.Member + " is out of range");
+			}
+	}
+
+	/// The assemblies in an order where each comes after those it references.
+	final class LinkOrder
+	{
+		List<HirAssembly> views;
+		List<str> errors;
+		Dictionary<str, i32> index = new Dictionary<str, i32>();
+		u8[] state;
+
+		Visit(i32 a) : bool
+		{
+			if (state[a] == 2)
+				return true;
+			if (state[a] == 1)
+			{
+				errors.Add("`" + views[a].Name + "` references itself through other assemblies");
+				return false;
+			}
+			state[a] = 1;
+			loop (AssemblyRef reference in views[a].References)
+			{
+				if (index.TryGet(reference.Name) is not i32 target)
+				{
+					errors.Add("`" + views[a].Name + "` references `" + reference.Name + "`, which is not linked");
+					continue;
+				}
+				if (!Visit(target))
+					return false;
+			}
+			state[a] = 2;
+			Order.Add(a);
+			return true;
+		}
+
+		public:
+			List<i32> Order = new List<i32>();
+
+			new(List<HirAssembly> views, List<str> errors)
+			{
+				this.views = views;
+				this.errors = errors;
+				state = new u8[views.Count];
+			}
+
+			/// Whether an order was found (no names twice, no circles, nothing missing).
+			Find() : bool
+			{
+				loop (i32 a = 0..views.Count)
+				{
+					if (index.ContainsKey(views[a].Name))
+						errors.Add("two assemblies are named `" + views[a].Name + "` (a program and a library it uses, say): rename one (a project's PROJ name, or a library's assembly)");
+					else
+						index[views[a].Name] = a;
+				}
+				loop (i32 a = 0..views.Count)
+					if (!Visit(a))
+						return false;
+				return errors.Count == 0;
+			}
+	}
+
+	public static class HirLinker
+	{
+		Read(List<u8[]> inputs, List<str>? inputNames, i32 i, TokenMap? map) : HirAssembly
+		{
+			try
+			{
+				return LvaReader.Read(inputs[i], map);
+			}
+			catch (HirFormatException e)
+			{
+				str what = inputNames is List<str> names && i < names.Count ? names[i] : "input " + i;
+				throw new HirFormatException(what + ": " + e.Message);
+			}
+		}
+
+		/// A member reference of `view` as the definition it names in the merged assembly.
+		Resolve(LinkMap map, i32 index, HirAssembly merged) : MemberToken
+		{
+			HirAssembly view = map.View;
+			List<str> errors = map.Errors;
+			if (index >= view.MemberRefs.Count)
+			{
+				errors.Add(view.Name + ": member reference " + index + " is out of range");
+				return MemberToken.Def(0, 0);
+			}
+			MemberRef reference = view.MemberRefs[index];
+			TypeToken parent = map.MapType(reference.Parent);
+			if (!parent.IsDefinition || parent.Index >= merged.Types.Count)
+			{
+				errors.Add(view.Name + ": `" + reference.Name + "` belongs to a type that is not linked yet");
+				return MemberToken.Def(0, 0);
+			}
+			TypeDef type = merged.Types[parent.Index];
+			List<HirType> mapped = new List<HirType>();
+			loop (HirType p in reference.Parameters)
+				mapped.Add(MapTypes(p, map.MapType));
+			HirType[] parameters = mapped.ToArray();
+			HirType result = MapTypes(reference.Result, map.MapType);
+			i32 found = -1;
+			switch (reference.Kind)
+			{
+				MemberKind.Method =>
+				{
+					loop (i32 m = 0..type.Methods.Count)
+					{
+						MethodDef method = type.Methods[m];
+						if (method.Name == reference.Name && method.Generics.Count == reference.GenericArity
+							&& SameParameters(method.Parameters, parameters) && method.Result.Equals(result))
+						{
+							found = m;
+							break;
+						}
+					}
+				}
+				MemberKind.Field =>
+				{
+					loop (i32 f = 0..type.Fields.Count)
+						if (type.Fields[f].Name == reference.Name)
+						{
+							found = f;
+							break;
+						}
+				}
+				MemberKind.Property =>
+				{
+					loop (i32 p = 0..type.Properties.Count)
+						if (type.Properties[p].Name == reference.Name)
+						{
+							found = p;
+							break;
+						}
+				}
+				MemberKind.Event =>
+				{
+					loop (i32 e = 0..type.Events.Count)
+						if (type.Events[e].Name == reference.Name)
+						{
+							found = e;
+							break;
+						}
+				}
+			}
+			if (found < 0)
+			{
+				errors.Add(view.Name + ": `" + type.FullName + "` has no " + reference.Kind.ToString().ToLower() + " `" + reference.Name + "` with that signature");
+				return MemberToken.Def(parent.Index, 0);
+			}
+			return MemberToken.Def(parent.Index, found);
+		}
+
+		SameParameters(List<Parameter> parameters, HirType[] types) : bool
+		{
+			if (parameters.Count != types.Length)
+				return false;
+			loop (i32 i = 0..types.Length)
+				if (!parameters[i].Type.Equals(types[i]))
+					return false;
+			return true;
+		}
+
+		MapAll(HirType[] types, func<TypeToken> : TypeToken map) : HirType[]
+		{
+			List<HirType> mapped = new List<HirType>();
+			loop (HirType t in types)
+				mapped.Add(MapTypes(t, map));
+			return mapped.ToArray();
+		}
+
+		public:
+			/// How a type is found by name among the linked assemblies' types.
+			Key(str assembly, str ns, str name, i32 arity) : str => assembly + "\n" + ns + "\n" + name + "`" + arity;
+
+			/// Links `inputs` (the bytes of .lva files, in any order: each comes after the assemblies it references) into an
+			/// assembly named `name`. The entry point is the last one an input has.
+			Link(str name, List<u8[]> inputs) : HirLinkResult => Link(name, inputs, null);
+
+			/// `inputNames`: what to call each input (its file) in the message of a damaged one; null for its index.
+			Link(str name, List<u8[]> inputs, List<str>? inputNames) : HirLinkResult
+			{
+				List<str> errors = new List<str>();
+				// Pass 1: each assembly's own view (its references unresolved), to number the types of all of them.
+				List<HirAssembly> views = new List<HirAssembly>();
+				loop (i32 i = 0..inputs.Count)
+					views.Add(Read(inputs, inputNames, i, null));
+				LinkOrder ordering = new LinkOrder(views, errors);
+				if (!ordering.Find())
+					return new HirLinkResult(null, errors);
+				List<i32> order = ordering.Order;
+				i32[] offsets = new i32[views.Count];
+				i32[] fileOffsets = new i32[views.Count];
+				Dictionary<str, i32> byName = new Dictionary<str, i32>();
+				i32 typeCount = 0;
+				i32 fileCount = 0;
+				List<HirOrigin> origins = new List<HirOrigin>();
+				loop (i32 a in order)
+				{
+					offsets[a] = typeCount;
+					fileOffsets[a] = fileCount;
+					HirAssembly view = views[a];
+					HirOrigin origin = new HirOrigin(view.Name, typeCount, view.Types.Count);
+					origin.Version = view.Version;
+					origins.Add(origin);
+					loop (i32 t = 0..view.Types.Count)
+					{
+						TypeDef type = view.Types[t];
+						str key = Key(view.Name, type.Namespace, type.Name, type.Generics.Count);
+						if (byName.ContainsKey(key))
+							errors.Add(view.Name + ": `" + type.FullName + "` is defined twice");
+						else
+							byName[key] = typeCount + t;
+					}
+					typeCount += view.Types.Count;
+					fileCount += view.Files.Count;
+				}
+
+				HirAssembly merged = new HirAssembly();
+				merged.Name = name;
+				// Pass 2: each assembly read again with its tokens mapped into the merged numbering (references first).
+				loop (i32 a in order)
+				{
+					LinkMap map = new LinkMap(views[a], offsets[a], byName, errors);
+					// Every member reference resolved now (they name members of assemblies linked already): bodies are read
+					// later, and only look them up.
+					List<MemberToken> members = new List<MemberToken>();
+					loop (i32 m = 0..views[a].MemberRefs.Count)
+						members.Add(Resolve(map, m, merged));
+					map.Members = members.ToArray();
+					HirAssembly linked = Read(inputs, inputNames, a, new TokenMap(map.MapType, map.MapMember, fileOffsets[a]));
+					loop (TypeDef type in linked.Types)
+						merged.Types.Add(type);
+					loop (str file in linked.Files)
+						merged.Files.Add(file);
+					HirOrigin origin = origins[merged.Origins.Count];
+					origin.FirstAttribute = merged.Attributes.Count;
+					origin.AttributeCount = linked.Attributes.Count;
+					merged.Origins.Add(origin);
+					loop (HirAttribute attribute in linked.Attributes)
+						merged.Attributes.Add(attribute);
+					loop (HirResource resource in linked.Resources)
+						merged.Resources.Add(resource);
+					if (linked.EntryPoint is MemberToken entry)
+						merged.EntryPoint = entry;
+				}
+				return new HirLinkResult(errors.Count == 0 ? merged : null, errors);
+			}
+
+			/// `type` with the type tokens in it mapped.
+			MapTypes(HirType type, func<TypeToken> : TypeToken map) : HirType
+			{
+				switch (type)
+				{
+					NamedType n => return new NamedType(map(n.Type), MapAll(n.Arguments, map));
+					ArrayType a => return new ArrayType(MapTypes(a.Element, map), a.Rank);
+					InlineArrayType i =>
+					{
+						HirType? size = null;
+						if (i.SizeOf is HirType s)
+							size = MapTypes(s, map);
+						return new InlineArrayType(MapTypes(i.Element, map), i.Count, size);
+					}
+					NullableType n => return new NullableType(MapTypes(n.Inner, map));
+					ReferenceType r => return new ReferenceType(MapTypes(r.Target, map), r.Mutable);
+					PointerType p => return new PointerType(MapTypes(p.Target, map), p.Mutable);
+					FuncType f => return new FuncType(MapAll(f.Parameters, map), MapTypes(f.Result, map));
+					NativeFuncType f => return new NativeFuncType(MapAll(f.Parameters, map), MapTypes(f.Result, map));
+					PackExpansionType p => return new PackExpansionType(MapTypes(p.Pattern, map));
+				}
+				return type;
+			}
+	}
+}

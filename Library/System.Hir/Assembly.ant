@@ -1,0 +1,628 @@
+// A Larva HIR assembly (.lva) and what it declares: types, their members, attributes, resources, and the references to
+// the types and members of other assemblies.
+
+import System;
+import System.Collections;
+
+into namespace System.Hir
+{
+	/// A run of a linked assembly's types that came from one input assembly, with that assembly's version and its run of
+	/// the linked assembly's attributes.
+	public final class HirOrigin
+	{
+		public:
+			str Assembly;
+			i32 FirstType;
+			i32 TypeCount;
+			/// The input assembly's version (empty when not known).
+			i32[] Version = [];
+			/// Where the input assembly's attributes are in the linked assembly's `Attributes`.
+			i32 FirstAttribute;
+			i32 AttributeCount;
+
+			new(str assembly, i32 firstType, i32 typeCount) { Assembly = assembly; FirstType = firstType; TypeCount = typeCount; }
+	}
+
+	/// A Larva HIR assembly (`.lva`): the unit a frontend produces, a library is referenced by and a package carries. Its
+	/// types are definitions; types and members of other assemblies are named through `TypeRefs` and `MemberRefs`, resolved
+	/// when assemblies are loaded together.
+	public final class HirAssembly
+	{
+		public:
+			const str Extension = ".lva";
+
+			str Name = "";
+			i32[] Version = [1, 0];
+			List<AssemblyRef> References = new List<AssemblyRef>();
+			List<TypeRef> TypeRefs = new List<TypeRef>();
+			List<MemberRef> MemberRefs = new List<MemberRef>();
+			List<TypeDef> Types = new List<TypeDef>();
+			List<HirAttribute> Attributes = new List<HirAttribute>();
+			List<HirResource> Resources = new List<HirResource>();
+
+			/// What a language keeps with the assemblies it writes for its own compiler (templates expanded where they are
+			/// used, say), by name: read back when a program references the assembly, never linked into a program.
+			List<HirResource> LanguageData = new List<HirResource>();
+
+			/// Source files that `SourceLocation.File` indexes (debug information).
+			List<str> Files = new List<str>();
+
+			/// After linking: which input assembly each run of `Types` came from (in memory only).
+			List<HirOrigin> Origins = new List<HirOrigin>();
+
+			/// The program's entry (`Main`), for executables.
+			MemberToken? EntryPoint = null;
+
+			/// The input assembly type `type` came from, or null when not linked from inputs.
+			OriginOf(i32 type) : str?
+			{
+				loop (HirOrigin origin in Origins)
+					if (type >= origin.FirstType && type < origin.FirstType + origin.TypeCount)
+						return origin.Assembly;
+				return null;
+			}
+
+			Type(TypeToken token) : TypeDef
+			{
+				if (!token.IsDefinition)
+					throw new InvalidOperationException(token.ToString() + " is a reference");
+				return Types[token.Index];
+			}
+
+			Method(MemberToken token) : MethodDef
+			{
+				if (!token.IsDefinition)
+					throw new InvalidOperationException(token.ToString() + " is a reference");
+				return Types[token.Type].Methods[token.Member];
+			}
+
+			Field(MemberToken token) : FieldDef
+			{
+				if (!token.IsDefinition)
+					throw new InvalidOperationException(token.ToString() + " is a reference");
+				return Types[token.Type].Fields[token.Member];
+			}
+
+			/// Adds a type and returns its token.
+			Add(TypeDef type) : TypeToken
+			{
+				Types.Add(type);
+				return TypeToken.Def(Types.Count - 1);
+			}
+
+			/// A reference to `name` in `ns` of `assembly` (made once, then reused).
+			Reference(str assembly, str ns, str name, i32 arity) : TypeToken
+			{
+				i32 a = -1;
+				loop (i32 i = 0..References.Count)
+					if (References[i].Name == assembly)
+					{
+						a = i;
+						break;
+					}
+				if (a < 0)
+				{
+					References.Add(new AssemblyRef(assembly, []));
+					a = References.Count - 1;
+				}
+				TypeRef reference = new TypeRef(a, ns, name, arity);
+				loop (i32 i = 0..TypeRefs.Count)
+					if (TypeRefs[i].Equals(reference))
+						return TypeToken.Ref(i);
+				TypeRefs.Add(reference);
+				return TypeToken.Ref(TypeRefs.Count - 1);
+			}
+
+			Reference(MemberRef member) : MemberToken
+			{
+				loop (i32 i = 0..MemberRefs.Count)
+					if (MemberRefs[i].Equals(member))
+						return MemberToken.Ref(i);
+				MemberRefs.Add(member);
+				return MemberToken.Ref(MemberRefs.Count - 1);
+			}
+
+			override ToString() : str => HirPrinter.Print(this, false);
+	}
+
+	/// Whether two version lists (or other lists of numbers) are the same.
+	public static class Versions
+	{
+		public:
+			Same(i32[] a, i32[] b) : bool
+			{
+				if (a.Length != b.Length)
+					return false;
+				loop (i32 i = 0..a.Length)
+					if (a[i] != b[i])
+						return false;
+				return true;
+			}
+	}
+
+	/// Another assembly this one uses, with the version it was compiled against (empty: any).
+	public final class AssemblyRef : IHashable<AssemblyRef>
+	{
+		public:
+			str Name;
+			i32[] Version;
+			new(str name, i32[] version) { Name = name; Version = version; }
+			Equals(AssemblyRef other) : bool => Name == other.Name && Versions.Same(Version, other.Version);
+			override Hash() : u64 => Name.Hash();
+	}
+
+	/// A type of `References[Assembly]`, by namespace, name and generic arity.
+	public final class TypeRef : IHashable<TypeRef>
+	{
+		public:
+			i32 Assembly;
+			str Namespace;
+			str Name;
+			i32 Arity;
+			new(i32 assembly, str ns, str name, i32 arity) { Assembly = assembly; Namespace = ns; Name = name; Arity = arity; }
+			Equals(TypeRef other) : bool => Assembly == other.Assembly && Namespace == other.Namespace && Name == other.Name && Arity == other.Arity;
+			override Hash() : u64 => Name.Hash() * 31 + Namespace.Hash() + (u64)Assembly * 7 + (u64)Arity;
+	}
+
+	public enum MemberKind : u8 { Field, Method, Property, Event }
+
+	/// A member of another assembly's type, by name and signature (the signature tells overloads apart): for a field or a
+	/// property, `Result` is its type and `Parameters` its indices.
+	public final class MemberRef : IHashable<MemberRef>
+	{
+		public:
+			MemberKind Kind;
+			TypeToken Parent;
+			str Name;
+			i32 GenericArity;
+			HirType[] Parameters;
+			HirType Result;
+
+			new(MemberKind kind, TypeToken parent, str name, i32 genericArity, HirType[] parameters, HirType result)
+			{
+				Kind = kind;
+				Parent = parent;
+				Name = name;
+				GenericArity = genericArity;
+				Parameters = parameters;
+				Result = result;
+			}
+
+			Equals(MemberRef other) : bool => Kind == other.Kind && Parent == other.Parent && Name == other.Name
+				&& GenericArity == other.GenericArity && Result.Equals(other.Result) && HirType.Same(Parameters, other.Parameters);
+			override Hash() : u64 => Name.Hash() * 31 + (u64)Parent.Value * 7 + HirType.HashOf(Parameters);
+	}
+
+	public enum TypeKind : u8 { Class, Struct, Interface, Enum, Bitflags, Func }
+
+	public bitflag enum TypeFlags : u16
+	{
+		None = 0,
+		Abstract = 1,
+		Final = 2,
+		Static = 4,
+		Record = 8,
+		Unsafe = 16,
+		/// A type a frontend made (closures, reflection tables): hidden from reflection and completion.
+		Generated = 32,
+		/// A value type that gives a primitive its members (`Int32` for `i32`): `Underlying` is the primitive.
+		Primitive = 64,
+		/// An extension block (`ext(i32 x) { … }`): a generated class whose static methods extend the type in `Underlying`.
+		Extension = 128,
+	}
+
+	/// Who can see a declaration (public, internal, private…).
+	public enum Access : u8 { Public, Internal, Friendly, Inherited, Private, File }
+
+	public final class TypeDef
+	{
+		public:
+			str Namespace = "";
+			str Name = "";
+			TypeKind Kind = TypeKind.Class;
+			TypeFlags Flags = TypeFlags.None;
+			Access Access = System.Hir.Access.Public;
+
+			/// The type this one is nested in (an index into `Types`), or -1.
+			i32 DeclaringType = -1;
+
+			/// Type parameters, the declaring types' first (a nested type of a generic type repeats them).
+			List<GenericParam> Generics = new List<GenericParam>();
+
+			/// The base class (classes), or null for the root.
+			HirType? Base = null;
+
+			List<HirType> Interfaces = new List<HirType>();
+
+			/// Enums: the integer type of their values.
+			HirType? Underlying = null;
+
+			List<FieldDef> Fields = new List<FieldDef>();
+			List<MethodDef> Methods = new List<MethodDef>();
+			List<PropertyDef> Properties = new List<PropertyDef>();
+			List<EventDef> Events = new List<EventDef>();
+			List<OperatorDef> Operators = new List<OperatorDef>();
+			List<HirAttribute> Attributes = new List<HirAttribute>();
+			SourceLocation Location = SourceLocation.None;
+
+			/// The documentation the source wrote for it (null: none).
+			str? Doc = null;
+
+			str FullName { get => Namespace.Length == 0 ? Name : Namespace + "." + Name; }
+
+			AddField(FieldDef field) : i32 { Fields.Add(field); return Fields.Count - 1; }
+			AddMethod(MethodDef method) : i32 { Methods.Add(method); return Methods.Count - 1; }
+
+			override ToString() : str => FullName;
+	}
+
+	public bitflag enum ConstraintKinds : u16
+	{
+		None = 0,
+		Value = 1, Plain = 2, Copy = 4, Unmanaged = 8, Managed = 16, FixedSize = 32,
+		Numeric = 64, Integer = 128, SignedInteger = 256, UnsignedInteger = 512, Float = 1024,
+		/// `new()`: has a public constructor without parameters.
+		New = 2048,
+		/// `enum`: an enum (of any base); `bitflag enum`: a bitflag enum (bitwise operators).
+		Enum = 4096, Bitflags = 8192,
+		/// A class (an object, held by a handle): its `Types` name a class it derives from.
+		Object = 16384,
+	}
+
+	public final class GenericParam
+	{
+		public:
+			str Name;
+			bool Variadic;
+			ConstraintKinds Kinds = ConstraintKinds.None;
+
+			/// Base class and interfaces the argument must have.
+			HirType[] Types = [];
+
+			/// `T : [u8, u16]`: the argument is one of these (empty: no list).
+			HirType[] OneOf = [];
+
+			/// Operators the argument must support, as `symbol(operands) : result` in terms of the parameter.
+			OperatorRequirement[] Operators = [];
+
+			/// Types the argument converts to.
+			HirType[] ConvertsTo = [];
+
+			/// Types that convert to the argument.
+			HirType[] ConvertsFrom = [];
+
+			/// `T : new(i32, str)`: constructors the argument must have, by their exact parameter types (one entry each).
+			List<HirType[]> Constructors = new List<HirType[]>();
+
+			/// `T : fixed(N)`: the argument's size in bytes (the sum of its fields); 0 when not asked.
+			i32 FixedSize = 0;
+
+			HirType? Default = null;
+
+			new(str name, bool variadic) { Name = name; Variadic = variadic; }
+	}
+
+	public final class OperatorRequirement
+	{
+		public:
+			str Symbol;
+			HirType[] Operands;
+			HirType Result;
+			new(str symbol, HirType[] operands, HirType result) { Symbol = symbol; Operands = operands; Result = result; }
+	}
+
+	public bitflag enum FieldFlags : u8
+	{
+		None = 0, Static = 1, Readonly = 2,
+		/// A compile-time constant: `Value`, no storage.
+		Const = 4,
+		/// Thread-local static.
+		ThreadStatic = 8,
+		/// A field a frontend made (the storage of `get; set;`): hidden from reflection and completion.
+		Generated = 16,
+		/// An array kept in the object (`fixed T[] units;`, the last field of a final class).
+		InPlace = 32,
+	}
+
+	public final class FieldDef
+	{
+		public:
+			str Name;
+			HirType Type;
+			FieldFlags Flags = FieldFlags.None;
+			Access Access = System.Hir.Access.Public;
+			HirConstant? Value = null;
+			HirAttribute[] Attributes = [];
+			SourceLocation Location = SourceLocation.None;
+
+			/// The documentation the source wrote for it (null: none).
+			str? Doc = null;
+
+			new(str name, HirType type) { Name = name; Type = type; }
+	}
+
+	public enum MethodKind : u8 { Normal, Constructor, StaticConstructor, Finalizer, Getter, Setter, Adder, Remover, Operator, Conversion }
+
+	public bitflag enum MethodFlags : u16
+	{
+		None = 0,
+		Static = 1, Virtual = 2, Override = 4, Abstract = 8, Final = 16,
+		Async = 32, Iterator = 64, Unsafe = 128,
+		/// The body is a runtime service: `ExternName`.
+		Extern = 256,
+		/// Imported from a C library (`[Import]`): called with the C convention.
+		Import = 512,
+		/// Exported to C (`[Export]`).
+		Export = 1024,
+		Generated = 2048,
+		/// Conversions: implicit (else explicit).
+		Implicit = 4096,
+		/// Inlined wherever it is called (`[Inline]`).
+		Inline = 8192,
+		/// Never inlined (`[NoInline]`).
+		NoInline = 16384,
+		/// Rarely run (once, or on failures): compiled for size.
+		Cold = 32768,
+	}
+
+	public bitflag enum ParameterFlags : u8
+	{
+		None = 0,
+		/// The last parameter takes any number of arguments as an array.
+		Params = 1,
+		/// Has `Default`.
+		Optional = 2,
+	}
+
+	public final class Parameter
+	{
+		public:
+			str Name;
+			HirType Type;
+			ParameterFlags Flags = ParameterFlags.None;
+			HirConstant? Default = null;
+			HirAttribute[] Attributes = [];
+
+			new(str name, HirType type) { Name = name; Type = type; }
+	}
+
+	public final class MethodDef
+	{
+		HirBody? body = null;
+		BodyLoader? pending = null;
+
+		public:
+			str Name;
+			MethodKind Kind = MethodKind.Normal;
+			MethodFlags Flags = MethodFlags.None;
+			Access Access = System.Hir.Access.Public;
+			List<GenericParam> Generics = new List<GenericParam>();
+			List<Parameter> Parameters;
+			HirType Result;
+
+			/// `Extern`: the runtime service; `Import`: the C symbol.
+			str? ExternName = null;
+
+			/// `Import`: the library (`user32.dll`, `libc.so.6`).
+			str? Library = null;
+
+			List<HirAttribute> Attributes = new List<HirAttribute>();
+			SourceLocation Location = SourceLocation.None;
+
+			/// The documentation the source wrote for it (null: none).
+			str? Doc = null;
+
+			new(str name, HirType result, List<Parameter> parameters)
+			{
+				Name = name;
+				Result = result;
+				Parameters = parameters;
+			}
+
+			bool IsStatic { get => Flags.HasFlag(MethodFlags.Static); }
+
+			/// The body (null for abstract, extern and imported methods). Read from a file when first asked for.
+			HirBody? Body
+			{
+				get
+				{
+					if (pending is BodyLoader loader)
+					{
+						body = loader.Load();
+						pending = null;
+					}
+					return body;
+				}
+				set
+				{
+					body = value;
+					pending = null;
+				}
+			}
+
+			/// Whether the body is still in the file (not decoded yet).
+			bool BodyPending { get => pending is not null; }
+
+			LoadBodyLater(func : HirBody load) { pending = new BodyLoader(load); }
+
+			override ToString() : str => Name;
+	}
+
+	/// How a method's body is read when it is first asked for.
+	public final class BodyLoader
+	{
+		public:
+			func : HirBody Load;
+			new(func : HirBody load) { Load = load; }
+	}
+
+	public bitflag enum MemberFlags : u8 { None = 0, Static = 1, Virtual = 2, Override = 4, Abstract = 8 }
+
+	/// A property (or an indexer, with `Indices`): its accessors are methods of the same type.
+	public final class PropertyDef
+	{
+		public:
+			str Name;
+			HirType Type;
+			HirType[] Indices = [];
+			i32 Getter = -1;
+			i32 Setter = -1;
+			MemberFlags Flags = MemberFlags.None;
+			Access Access = System.Hir.Access.Public;
+			HirAttribute[] Attributes = [];
+			SourceLocation Location = SourceLocation.None;
+
+			/// The documentation the source wrote for it (null: none).
+			str? Doc = null;
+
+			new(str name, HirType type) { Name = name; Type = type; }
+	}
+
+	public final class EventDef
+	{
+		public:
+			str Name;
+			HirType Type;
+			i32 Adder = -1;
+			i32 Remover = -1;
+			MemberFlags Flags = MemberFlags.None;
+			Access Access = System.Hir.Access.Public;
+			HirAttribute[] Attributes = [];
+
+			new(str name, HirType type) { Name = name; Type = type; }
+	}
+
+	public enum Fixity : u8 { Prefix, Postfix, Binary }
+
+	public enum Associativity : u8 { Left, Right, None }
+
+	/// An operator the type declares: its symbol (built-in or one of the program's own), how it parses, and the method that
+	/// implements it. Frontends read these to parse code that uses the operator.
+	public final class OperatorDef
+	{
+		public:
+			str Symbol;
+			Fixity Fixity;
+			i32 Method;
+			i32 Precedence = 0;
+			Associativity Associativity = System.Hir.Associativity.Left;
+
+			new(str symbol, Fixity fixity, i32 method) { Symbol = symbol; Fixity = fixity; Method = method; }
+	}
+
+	/// A named argument of an attribute: a field or a property, and its value.
+	public final class NamedArgument
+	{
+		public:
+			str Name;
+			HirConstant Value;
+			new(str name, HirConstant value) { Name = name; Value = value; }
+	}
+
+	/// An attribute: its constructor, positional arguments and named ones (fields or properties).
+	public final class HirAttribute
+	{
+		public:
+			MemberToken Constructor;
+			HirConstant[] Arguments;
+			NamedArgument[] Named = [];
+
+			new(MemberToken constructor, HirConstant[] arguments) { Constructor = constructor; Arguments = arguments; }
+	}
+
+	public final class HirResource
+	{
+		public:
+			str Name;
+			u8[] Data;
+			new(str name, u8[] data) { Name = name; Data = data; }
+	}
+
+	/// Where a declaration or statement is: `File` indexes `Files` (-1: unknown).
+	public record value SourceLocation
+	{
+		public:
+			i32 File;
+			i32 Line;
+			i32 Column;
+			new(i32 File, i32 Line, i32 Column);
+
+			static SourceLocation None { get => new SourceLocation(-1, 0, 0); }
+			bool IsKnown { get => File >= 0 && Line > 0; }
+	}
+
+	/// A compile-time constant (field values, defaults, attribute arguments, literals).
+	public base class HirConstant
+	{
+		public:
+			static Int(i64 value, Primitive type) : HirConstant => new IntegerConstant(new BigInteger(value), type);
+	}
+
+	public final class IntegerConstant : HirConstant
+	{
+		public:
+			BigInteger Value;
+			Primitive Type;
+			new(BigInteger value, Primitive type) { Value = value; Type = type; }
+	}
+
+	/// A float, as its IEEE bit pattern in `Type`'s width.
+	public final class FloatConstant : HirConstant
+	{
+		public:
+			BigInteger Bits;
+			Primitive Type;
+			new(BigInteger bits, Primitive type) { Bits = bits; Type = type; }
+	}
+
+	public final class BoolConstant : HirConstant
+	{
+		public:
+			bool Value;
+			new(bool value) { Value = value; }
+	}
+
+	public final class CharConstant : HirConstant
+	{
+		public:
+			i32 Value;
+			new(i32 value) { Value = value; }
+	}
+
+	public final class StringConstant : HirConstant
+	{
+		public:
+			str Value;
+			new(str value) { Value = value; }
+	}
+
+	public final class NullConstant : HirConstant
+	{
+	}
+
+	public final class TypeConstant : HirConstant
+	{
+		public:
+			HirType Type;
+			new(HirType type) { Type = type; }
+	}
+
+	/// A member of an enum type, by value. An enum whose base is a string (`enum Word : str`) holds its members' texts in
+	/// `Text`; its values are the members' places (0, 1, …), and that is what a `Word` is at run time.
+	public final class EnumConstant : HirConstant
+	{
+		public:
+			HirType Type;
+			BigInteger Value;
+			str? Text;
+			new(HirType type, BigInteger value, str? text) { Type = type; Value = value; Text = text; }
+	}
+
+	public final class ArrayConstant : HirConstant
+	{
+		public:
+			HirType Element;
+			HirConstant[] Items;
+			new(HirType element, HirConstant[] items) { Element = element; Items = items; }
+	}
+}
