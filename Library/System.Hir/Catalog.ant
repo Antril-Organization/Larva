@@ -1,0 +1,1469 @@
+// The types of a set of HIR assemblies, by namespace, with their members: what every language built on Larva shows,
+// searches and completes. Language-neutral: a LanguageView writes what it holds in a language's syntax.
+
+import System;
+import System.Collections;
+
+into namespace System.Hir.Services
+{
+	/// A place in a source file (line and column from 1); what "go to definition" opens.
+	public final class SourceSpot
+	{
+		public:
+			str File;
+			i32 Line;
+			i32 Column;
+			new(str file, i32 line, i32 column) { File = file; Line = line; Column = column; }
+			override ToString() : str => File + "(" + Line + "," + Column + ")";
+	}
+
+	/// One assembly in a catalog: its HIR and where its types start in the catalog's list.
+	public final class CatalogAssembly
+	{
+		public:
+			HirCatalog Catalog;
+			HirAssembly Hir;
+			i32 Index;
+
+			/// The catalog types of `Hir`'s definitions, in their order.
+			List<CatalogType> Types = new List<CatalogType>();
+
+			new(HirCatalog catalog, HirAssembly hir, i32 index) { Catalog = catalog; Hir = hir; Index = index; }
+
+			str Name { get => Hir.Name; }
+
+			Spot(SourceLocation location) : SourceSpot?
+			{
+				if (location.File >= 0 && location.File < Hir.Files.Count)
+					return new SourceSpot(Hir.Files[location.File], location.Line, location.Column);
+				return null;
+			}
+
+			override ToString() : str => Name;
+	}
+
+	/// The types a value of a type also is (its bases and interfaces), found once when first asked for.
+	final class KindSet
+	{
+		public:
+			HashSet<i32>? Ids = null;
+	}
+
+	/// The types of a set of HIR assemblies (a program and the libraries it references, or one linked assembly), by
+	/// namespace, with their members.
+	public final class HirCatalog
+	{
+		List<CatalogAssembly> assemblies = new List<CatalogAssembly>();
+		List<CatalogType> all = new List<CatalogType>();
+		Dictionary<str, CatalogType> byIdentity = new Dictionary<str, CatalogType>();
+		Dictionary<str, CatalogType> byName = new Dictionary<str, CatalogType>();
+		Dictionary<str, List<CatalogType>> byNamespace = new Dictionary<str, List<CatalogType>>();
+		Dictionary<i32, CatalogType> primitives = new Dictionary<i32, CatalogType>();
+		List<str> namespaces = new List<str>();
+
+		static Identity(str assembly, str ns, str name, i32 arity) : str => assembly + "\n" + ns + "\n" + name + "`" + arity;
+
+		static NameKey(str ns, str name, i32 arity) : str => ns + "\n" + name + "`" + arity;
+
+		Add(HirAssembly hir)
+		{
+			CatalogAssembly assembly = new CatalogAssembly(this, hir, assemblies.Count);
+			assemblies.Add(assembly);
+			loop (i32 t = 0..hir.Types.Count)
+			{
+				TypeDef def = hir.Types[t];
+				CatalogType type = new CatalogType(assembly, t, def, all.Count);
+				assembly.Types.Add(type);
+				all.Add(type);
+				str identity = Identity(hir.Name, def.Namespace, def.Name, def.Generics.Count);
+				if (!byIdentity.ContainsKey(identity))
+					byIdentity.Set(identity, type);
+				str key = NameKey(def.Namespace, def.Name, def.Generics.Count);
+				if (!byName.ContainsKey(key))
+					byName.Set(key, type);
+				if (def.Flags.HasFlag(TypeFlags.Primitive) && def.Underlying is PrimitiveType p && !primitives.ContainsKey((i32)p.Kind))
+					primitives.Set((i32)p.Kind, type);
+			}
+		}
+
+		Seal()
+		{
+			SortedSet<str> names = new SortedSet<str>();
+			loop (CatalogType type in all)
+			{
+				if (type.IsHidden)
+					continue;
+				List<CatalogType> list = new List<CatalogType>();
+				if (byNamespace.TryGet(type.Namespace) is List<CatalogType> found)
+					list = found;
+				else
+					byNamespace.Set(type.Namespace, list);
+				list.Add(type);
+				str ns = type.Namespace;
+				loop (ns.Length > 0)
+				{
+					names.Add(ns);
+					ns = Parent(ns);
+				}
+			}
+			loop (List<CatalogType> list in byNamespace.Values())
+				Ordering.Sort(list, (CatalogType a, CatalogType b) => ByName(a, b));
+			loop (str name in names)
+				namespaces.Add(name);
+			loop (CatalogType type in all)
+				type.Seal();
+		}
+
+		static ByName(CatalogType a, CatalogType b) : i32
+		{
+			i32 c = Ordering.Compare(a.Name, b.Name);
+			if (c != 0)
+				return c;
+			return a.Arity < b.Arity ? -1 : a.Arity > b.Arity ? 1 : 0;
+		}
+
+		static Parent(str ns) : str
+		{
+			i32 dot = ns.LastIndexOf('.');
+			return dot > 0 ? ns.Substring(0, dot) : "";
+		}
+
+		public:
+			/// The token global types give a type no assembly of the catalog has.
+			static TypeToken Unknown { get => TypeToken.Def(2147483647 - 2); }
+
+			/// A catalog of `assemblies` (their references to each other resolved by name).
+			static Create(List<HirAssembly> assemblies) : HirCatalog
+			{
+				HirCatalog catalog = new HirCatalog();
+				loop (HirAssembly assembly in assemblies)
+					catalog.Add(assembly);
+				catalog.Seal();
+				return catalog;
+			}
+
+			List<CatalogAssembly> Assemblies { get => assemblies; }
+
+			/// Every type (hidden ones too: closures and other types a frontend made).
+			List<CatalogType> AllTypes { get => all; }
+
+			/// The namespaces that have visible types, and their parents, in order.
+			List<str> Namespaces { get => namespaces; }
+
+			Assembly(str name) : CatalogAssembly?
+			{
+				loop (CatalogAssembly a in assemblies)
+					if (a.Name == name)
+						return a;
+				return null;
+			}
+
+			/// The visible types of namespace `ns` (not of the namespaces inside it), by name.
+			TypesIn(str ns) : List<CatalogType>
+			{
+				if (byNamespace.TryGet(ns) is List<CatalogType> list)
+					return list;
+				return new List<CatalogType>();
+			}
+
+			/// The extension blocks declared in a namespace (hidden from `TypesIn`).
+			ExtensionsIn(str ns) : List<CatalogType>
+			{
+				List<CatalogType> found = new List<CatalogType>();
+				loop (CatalogType t in all)
+					if (t.IsExtension && t.Namespace == ns)
+						found.Add(t);
+				return found;
+			}
+
+			/// The extension blocks whose methods a value of `type` (global) has: those on the type itself (any arguments),
+			/// and generic ones (`ext<T : bitflag enum>(T flags)`) whose constraint it meets.
+			ExtensionsOf(HirType type) : List<CatalogType>
+			{
+				HirType target = type is NullableType n ? n.Inner : type;
+				CatalogType? hit = TypeOf(target);
+				KindSet kinds = new KindSet();
+				List<CatalogType> found = new List<CatalogType>();
+				loop (CatalogType extension in all)
+				{
+					if (!extension.IsExtension)
+						continue;
+					HirType? extendedOrNull = extension.Extended;
+					if (extendedOrNull is not HirType extended)
+						continue;
+					if (extended is GenericParamType)
+					{
+						GenericParam? generic = extension.Definition.Generics.Count > 0 ? extension.Definition.Generics[0] : null;
+						ConstraintKinds constraint = ConstraintKinds.None;
+						if (generic is GenericParam g)
+							constraint = g.Kinds;
+						bool meets;
+						if (constraint.HasFlag(ConstraintKinds.Bitflags))
+							meets = hit is CatalogType h1 && h1.Definition.Kind == TypeKind.Bitflags;
+						else if (constraint.HasFlag(ConstraintKinds.Enum))
+							meets = hit is CatalogType h2 && h2.IsEnum;
+						else if (constraint.HasFlag(ConstraintKinds.Object))
+							meets = hit is CatalogType h3 && h3.Kind == CatalogTypeKind.Class && (constraint & ~ConstraintKinds.Object) == ConstraintKinds.None;
+						else
+							meets = constraint == ConstraintKinds.None;
+						// `ext<T : IShape>(T s)`: every type that is an IShape (and each type constraint met).
+						if (meets && generic is GenericParam gp && gp.Types.Length > 0)
+						{
+							if (hit is CatalogType h && !h.IsInterface)
+							{
+								loop (HirType c in gp.Types)
+								{
+									if (!(TypeOf(c) is CatalogType wanted && IsA(h, wanted, kinds)))
+									{
+										meets = false;
+										break;
+									}
+								}
+							}
+							else
+								meets = false;
+						}
+						if (meets)
+							found.Add(extension);
+						continue;
+					}
+					bool same;
+					if (extended is NamedType a && target is NamedType b)
+						same = a.Type == b.Type;
+					else
+						same = extended.Equals(target);
+					// `ext(IShape s)` or `ext(Animal a)`: also on the types that implement or derive from it.
+					if (same)
+						found.Add(extension);
+					else if (hit is CatalogType h && extended is NamedType && TypeOf(extended) is CatalogType on && on != h && IsA(h, on, kinds))
+						found.Add(extension);
+				}
+				return found;
+			}
+
+			/// The namespaces directly inside `ns` ("" for the top level).
+			NamespacesIn(str ns) : List<str>
+			{
+				List<str> found = new List<str>();
+				loop (str name in namespaces)
+					if (Parent(name) == ns)
+						found.Add(name);
+				return found;
+			}
+
+			IsNamespace(str name) : bool
+			{
+				i32 low = 0;
+				i32 high = namespaces.Count - 1;
+				loop (low <= high)
+				{
+					i32 middle = low + (high - low) / 2;
+					i32 c = Ordering.Compare(namespaces[middle], name);
+					if (c == 0)
+						return true;
+					if (c < 0)
+						low = middle + 1;
+					else
+						high = middle - 1;
+				}
+				return false;
+			}
+
+			Find(str assembly, str ns, str name, i32 arity) : CatalogType? => byIdentity.TryGet(Identity(assembly, ns, name, arity));
+
+			Find(str ns, str name, i32 arity) : CatalogType? => byName.TryGet(NameKey(ns, name, arity));
+
+			/// A type by full name (`System.Collections.List`, `System.Collections.List`1`, `List` when one namespace has it).
+			Find(str fullName) : CatalogType?
+			{
+				i32 arity = -1;
+				str name = fullName;
+				i32 tick = name.IndexOf('`');
+				if (tick > 0 && Ordering.Integer(name.Substring(tick + 1)) is i32 written)
+				{
+					arity = written;
+					name = name.Substring(0, tick);
+				}
+				i32 open = name.IndexOf('<');
+				if (open > 0)
+				{
+					arity = name.Count(',') + 1;
+					name = name.Substring(0, open);
+				}
+				i32 dot = name.LastIndexOf('.');
+				str ns = dot > 0 ? name.Substring(0, dot) : "";
+				str simple = dot > 0 ? name.Substring(dot + 1) : name;
+				CatalogType? best = null;
+				loop (CatalogType type in all)
+				{
+					if (type.IsHidden || type.Name != simple || (dot > 0 && type.Namespace != ns) || (arity >= 0 && type.Arity != arity))
+						continue;
+					if (best is CatalogType b)
+					{
+						if (type.Arity < b.Arity)
+							best = type;
+					}
+					else
+						best = type;
+				}
+				return best;
+			}
+
+			/// The value type that gives a primitive its members (`Int32` for `i32`).
+			PrimitiveTypeOf(Primitive primitive) : CatalogType? => primitives.TryGet((i32)primitive);
+
+			/// `type` (in `context`'s tokens) in the catalog's own numbering: every named type a definition token whose index
+			/// is the type's `Id`. Views and members speak these.
+			Globalize(HirType type, CatalogAssembly context) : HirType
+			{
+				switch (type)
+				{
+					NamedType n =>
+					{
+						TypeToken token = Unknown;
+						if (Resolve(n.Type, context) is CatalogType found)
+							token = TypeToken.Def(found.Id);
+						return new NamedType(token, GlobalizeAll(n.Arguments, context));
+					}
+					ArrayType a => return new ArrayType(Globalize(a.Element, context), a.Rank);
+					InlineArrayType i =>
+					{
+						HirType? size = null;
+						if (i.SizeOf is HirType s)
+							size = Globalize(s, context);
+						return new InlineArrayType(Globalize(i.Element, context), i.Count, size);
+					}
+					NullableType n => return new NullableType(Globalize(n.Inner, context));
+					ReferenceType r => return new ReferenceType(Globalize(r.Target, context), r.Mutable);
+					PointerType p => return new PointerType(Globalize(p.Target, context), p.Mutable);
+					FuncType f => return new FuncType(GlobalizeAll(f.Parameters, context), Globalize(f.Result, context));
+					NativeFuncType f => return new NativeFuncType(GlobalizeAll(f.Parameters, context), Globalize(f.Result, context));
+					PackExpansionType e => return new PackExpansionType(Globalize(e.Pattern, context));
+				}
+				return type;
+			}
+
+			GlobalizeAll(HirType[] types, CatalogAssembly context) : HirType[]
+			{
+				List<HirType> done = new List<HirType>();
+				loop (HirType t in types)
+					done.Add(Globalize(t, context));
+				return done.ToArray();
+			}
+
+			/// The type a global type (`Globalize`) names: a named type, a primitive's, a nullable's inner one.
+			TypeOf(HirType global) : CatalogType?
+			{
+				switch (global)
+				{
+					NamedType n when n.Type.IsDefinition && n.Type.Index < all.Count => return all[n.Type.Index];
+					PrimitiveType p => return PrimitiveTypeOf(p.Kind);
+					NullableType n => return TypeOf(n.Inner);
+				}
+				return null;
+			}
+
+			/// The type a HIR type names, seen from `context` (whose tokens it uses).
+			Resolve(HirType type, CatalogAssembly context) : CatalogType?
+			{
+				switch (type)
+				{
+					NamedType n => return Resolve(n.Type, context);
+					PrimitiveType p => return PrimitiveTypeOf(p.Kind);
+					NullableType n => return Resolve(n.Inner, context);
+				}
+				return null;
+			}
+
+			Resolve(TypeToken token, CatalogAssembly context) : CatalogType?
+			{
+				HirAssembly hir = context.Hir;
+				if (token.IsDefinition)
+					return token.Index < context.Types.Count ? context.Types[token.Index] : null;
+				if (token.Index >= hir.TypeRefs.Count)
+					return null;
+				TypeRef reference = hir.TypeRefs[token.Index];
+				str assembly = reference.Assembly < hir.References.Count ? hir.References[reference.Assembly].Name : "";
+				if (Find(assembly, reference.Namespace, reference.Name, reference.Arity) is CatalogType exact)
+					return exact;
+				return Find(reference.Namespace, reference.Name, reference.Arity);
+			}
+
+			/// The member a token names, seen from `context`: a definition, or a reference resolved by kind, name and
+			/// signature in the type it names.
+			Resolve(MemberToken token, MemberKind kind, CatalogAssembly context) : CatalogMember?
+			{
+				if (token.IsDefinition)
+					return token.Type < context.Types.Count ? context.Types[token.Type].Member(kind, token.Member) : null;
+				if (token.Member >= context.Hir.MemberRefs.Count)
+					return null;
+				MemberRef reference = context.Hir.MemberRefs[token.Member];
+				CatalogType? parent = Resolve(reference.Parent, context);
+				if (parent is not CatalogType type)
+					return null;
+				CatalogMember? fallback = null;
+				loop (CatalogMember member in type.Declared)
+				{
+					if (member.Name != reference.Name || member.HirKind != reference.Kind)
+						continue;
+					HirType[] parameters = member.RawParameters();
+					i32 arity = 0;
+					if (member.Method is MethodDef m)
+						arity = m.Generics.Count;
+					if (parameters.Length != reference.Parameters.Length || arity != reference.GenericArity)
+						continue;
+					if (fallback is null)
+						fallback = member;
+					bool same = true;
+					loop (i32 p = 0..parameters.Length)
+					{
+						if (!SameType(parameters[p], type.Assembly, reference.Parameters[p], context))
+						{
+							same = false;
+							break;
+						}
+					}
+					if (same)
+						return member;
+				}
+				return fallback;
+			}
+
+			/// Whether two HIR types (each in its assembly's tokens) are the same type.
+			SameType(HirType a, CatalogAssembly contextA, HirType b, CatalogAssembly contextB) : bool
+			{
+				if (a is NamedType x && b is NamedType y)
+				{
+					CatalogType? tx = Resolve(x.Type, contextA);
+					if (tx is not CatalogType found || Resolve(y.Type, contextB) != found || x.Arguments.Length != y.Arguments.Length)
+						return false;
+					loop (i32 i = 0..x.Arguments.Length)
+						if (!SameType(x.Arguments[i], contextA, y.Arguments[i], contextB))
+							return false;
+					return true;
+				}
+				if (a is ArrayType xa && b is ArrayType ya)
+					return xa.Rank == ya.Rank && SameType(xa.Element, contextA, ya.Element, contextB);
+				if (a is NullableType xn && b is NullableType yn)
+					return SameType(xn.Inner, contextA, yn.Inner, contextB);
+				if (a is ReferenceType xr && b is ReferenceType yr)
+					return xr.Mutable == yr.Mutable && SameType(xr.Target, contextA, yr.Target, contextB);
+				if (a is PointerType xp && b is PointerType yp)
+					return SameType(xp.Target, contextA, yp.Target, contextB);
+				if (a is FuncType xf && b is FuncType yf)
+				{
+					if (xf.Parameters.Length != yf.Parameters.Length || !SameType(xf.Result, contextA, yf.Result, contextB))
+						return false;
+					loop (i32 i = 0..xf.Parameters.Length)
+						if (!SameType(xf.Parameters[i], contextA, yf.Parameters[i], contextB))
+							return false;
+					return true;
+				}
+				return a.Equals(b);
+			}
+
+			/// The classes whose base is `type` (directly).
+			DerivedFrom(CatalogType type) : List<CatalogType>
+			{
+				List<CatalogType> found = new List<CatalogType>();
+				loop (CatalogType t in all)
+					if (!t.IsHidden && t.Base is CatalogType b && b == type)
+						found.Add(t);
+				return found;
+			}
+
+			/// The types that implement interface `type` (directly or through a base).
+			Implementers(CatalogType type) : List<CatalogType>
+			{
+				List<CatalogType> found = new List<CatalogType>();
+				loop (CatalogType t in all)
+				{
+					if (t.IsHidden || t == type)
+						continue;
+					loop (CatalogType i in t.AllInterfaces())
+					{
+						if (i == type)
+						{
+							found.Add(t);
+							break;
+						}
+					}
+				}
+				return found;
+			}
+
+			/// Types and members whose names match `query` (case does not matter): the exact name first, then names that
+			/// start with it, then those whose capitals spell it (`sb` finds `StringBuilder`), then those that contain it.
+			Search(str query, i32 limit, bool members, bool nonPublic) : List<SearchHit>
+			{
+				List<SearchHit> hits = new List<SearchHit>();
+				if (query.Length == 0)
+					return hits;
+				loop (CatalogType type in all)
+				{
+					if (type.IsHidden || !nonPublic && type.Access != System.Hir.Access.Public)
+						continue;
+					if (!type.IsModule && Score(type.Name, query) is i32 score)
+						hits.Add(new SearchHit(type, null, score));
+					if (!members)
+						continue;
+					loop (CatalogMember member in type.Declared)
+					{
+						if (!nonPublic && member.Access != System.Hir.Access.Public && member.Access != System.Hir.Access.Inherited)
+							continue;
+						if (Score(member.Name, query) is i32 memberScore)
+							hits.Add(new SearchHit(type, member, memberScore + 1));
+					}
+				}
+				Ordering.Sort(hits, (SearchHit a, SearchHit b) => SearchHit.Order(a, b));
+				return hits.Count > limit ? hits.GetRange(0, limit) : hits;
+			}
+
+			Search(str query, i32 limit) : List<SearchHit> => Search(query, limit, true, false);
+
+			/// How well `name` matches (lower is better; null: it does not).
+			static Score(str name, str query) : i32?
+			{
+				str upperName = Ordering.Upper(name);
+				str upperQuery = Ordering.Upper(query);
+				if (upperName == upperQuery)
+					return name == query ? 0 : 2;
+				if (upperName.StartsWith(upperQuery))
+					return name.StartsWith(query) ? 4 : 6;
+				if (Humps(name, query))
+					return 8;
+				if (upperName.Contains(upperQuery))
+					return 10;
+				return null;
+			}
+
+		private:
+			/// Whether a value of `type` is a `wanted`: the type, a base or an interface of it.
+			static IsA(CatalogType type, CatalogType wanted, KindSet kinds) : bool
+			{
+				if (type == wanted)
+					return true;
+				HashSet<i32> ids = new HashSet<i32>();
+				if (kinds.Ids is HashSet<i32> known)
+					ids = known;
+				else
+				{
+					loop (CatalogType b in type.BaseChain())
+						ids.Add(b.Id);
+					loop (CatalogType i in type.AllInterfaces())
+						ids.Add(i.Id);
+					kinds.Ids = ids;
+				}
+				return ids.Contains(wanted.Id);
+			}
+
+			/// Whether the query's letters are, in order, the starts of the name's words (`sB`, `SB`, `strb`).
+			static Humps(str name, str query) : bool
+			{
+				i32 q = 0;
+				loop (i32 i = 0..name.Length)
+				{
+					if (q >= query.Length)
+						break;
+					bool start = i == 0 || Ordering.IsUpper(name[i]) && !Ordering.IsUpper(name[i - 1]) || name[i - 1] == '_';
+					if (Ordering.Lower(name[i]) != Ordering.Lower(query[q]))
+						continue;
+					if (start || q > 0 && i > 0 && Ordering.Lower(name[i - 1]) == Ordering.Lower(query[q - 1]))
+						q++;
+				}
+				return q == query.Length && query.Length > 1;
+			}
+	}
+
+	/// A search result: a type, or a member of one.
+	public final class SearchHit
+	{
+		public:
+			CatalogType Type;
+			CatalogMember? Member;
+			i32 Score;
+			new(CatalogType type, CatalogMember? member, i32 score) { Type = type; Member = member; Score = score; }
+
+			str Name { get => Member is CatalogMember m ? m.Name : Type.Name; }
+			str FullName { get => Member is CatalogMember m ? Type.FullName + "." + m.Name : Type.FullName; }
+
+			/// The better first: the score, then the shorter name, then by full name.
+			static Order(SearchHit a, SearchHit b) : i32
+			{
+				if (a.Score != b.Score)
+					return a.Score < b.Score ? -1 : 1;
+				if (a.Name.Length != b.Name.Length)
+					return a.Name.Length < b.Name.Length ? -1 : 1;
+				return Ordering.Compare(a.FullName, b.FullName);
+			}
+	}
+
+	public enum CatalogTypeKind : u8 { Class, Struct, Interface, Enum, Bitflags, Func, Module }
+
+	/// A type of the catalog: its definition, where it is, and its members as languages show them.
+	public final class CatalogType
+	{
+		List<CatalogMember> declared = new List<CatalogMember>();
+		List<CatalogMember?> fieldMembers = new List<CatalogMember?>();
+		List<CatalogMember?> methodMembers = new List<CatalogMember?>();
+		List<CatalogMember?> propertyMembers = new List<CatalogMember?>();
+		List<CatalogMember?> eventMembers = new List<CatalogMember?>();
+		CatalogType? baseClass = null;
+		List<CatalogType> interfaces = new List<CatalogType>();
+
+		public:
+			CatalogAssembly Assembly;
+			i32 Index;
+
+			/// The type's number in the catalog: the token global types give it (`HirCatalog.Globalize`).
+			i32 Id;
+
+			TypeDef Definition;
+
+			new(CatalogAssembly assembly, i32 index, TypeDef definition, i32 id)
+			{
+				Assembly = assembly;
+				Index = index;
+				Definition = definition;
+				Id = id;
+			}
+
+			HirCatalog Catalog { get => Assembly.Catalog; }
+			str Namespace { get => Definition.Namespace; }
+			str Name { get => Definition.Name; }
+			str FullName { get => Definition.FullName; }
+			i32 Arity { get => Definition.Generics.Count; }
+			str? Doc { get => Definition.Doc; }
+			SourceSpot? Location { get => Assembly.Spot(Definition.Location); }
+			System.Hir.Access Access { get => Definition.Access; }
+			TypeToken Token { get => TypeToken.Def(Index); }
+
+			/// A module: the type a frontend puts a namespace's top-level functions and fields in (named `$Module`). Its
+			/// members are shown as the namespace's own.
+			bool IsModule { get => Name == "$Module"; }
+
+			/// Made by a frontend and not written in the source (closures, tables): not listed. A namespace's module is made
+			/// too, but its members are the namespace's own (its functions and constants): it stays.
+			bool IsHidden { get => !IsModule && (Definition.Flags.HasFlag(TypeFlags.Generated) || Name.StartsWith("$")); }
+
+			CatalogTypeKind Kind { get => IsModule ? CatalogTypeKind.Module : (CatalogTypeKind)(u8)Definition.Kind; }
+			bool IsClass { get => Definition.Kind == TypeKind.Class && !IsModule; }
+			bool IsInterface { get => Definition.Kind == TypeKind.Interface; }
+			bool IsValue { get => Definition.Kind == TypeKind.Struct; }
+			bool IsEnum { get => Definition.Kind == TypeKind.Enum || Definition.Kind == TypeKind.Bitflags; }
+			bool IsStatic { get => Definition.Flags.HasFlag(TypeFlags.Static); }
+			bool IsFinal { get => Definition.Flags.HasFlag(TypeFlags.Final); }
+			bool IsAbstract { get => Definition.Flags.HasFlag(TypeFlags.Abstract); }
+
+			/// Whether this type gives a primitive its members (`Int32` for `i32`); `Primitive` is which.
+			bool IsPrimitive { get => Definition.Flags.HasFlag(TypeFlags.Primitive) && Definition.Underlying is PrimitiveType; }
+
+			Primitive? PrimitiveKind
+			{
+				get
+				{
+					if (Definition.Flags.HasFlag(TypeFlags.Primitive) && Definition.Underlying is PrimitiveType p)
+						return p.Kind;
+					return null;
+				}
+			}
+
+			/// An `ext(…)` block (a frontend's holder of extension methods, hidden from the types): its methods extend `Extended`.
+			bool IsExtension { get => Definition.Flags.HasFlag(TypeFlags.Extension); }
+
+			/// The type an extension block extends (global; a type parameter for a generic `ext<T>`), or null.
+			HirType? Extended
+			{
+				get
+				{
+					if (IsExtension && Definition.Underlying is HirType extended)
+						return Global(extended);
+					return null;
+				}
+			}
+
+			/// The type as itself (global): its own parameters as arguments (`List<T>`).
+			HirType SelfType
+			{
+				get
+				{
+					if (Definition.Flags.HasFlag(TypeFlags.Primitive) && Definition.Underlying is PrimitiveType p)
+						return HirType.Of(p.Kind);
+					return new NamedType(TypeToken.Def(Id), OwnParameters());
+				}
+			}
+
+			/// Its type parameters as types (`T0`, `T1`…).
+			OwnParameters() : HirType[]
+			{
+				List<HirType> own = new List<HirType>();
+				loop (i32 i = 0..Arity)
+					own.Add(new GenericParamType(GenericOwner.Type, i));
+				return own.ToArray();
+			}
+
+			/// A HIR type of this type's assembly, global (`HirCatalog.Globalize`).
+			Global(HirType type) : HirType => Catalog.Globalize(type, Assembly);
+
+			/// The base class as written (global, with its type arguments), or null.
+			HirType? BaseType
+			{
+				get
+				{
+					if (Definition.Base is HirType b)
+						return Global(b);
+					return null;
+				}
+			}
+
+			/// The interfaces as written (global).
+			List<HirType> InterfaceTypes
+			{
+				get
+				{
+					List<HirType> types = new List<HirType>();
+					loop (HirType i in Definition.Interfaces)
+						types.Add(Global(i));
+					return types;
+				}
+			}
+
+			/// The base class (null for the root and for other kinds).
+			CatalogType? Base { get => baseClass; }
+
+			/// The interfaces it declares (not those of its base or of the interfaces it extends).
+			List<CatalogType> Interfaces { get => interfaces; }
+
+			/// Its own members (fields, constants, enum values, constructors, methods, properties, indexers, events), in order.
+			List<CatalogMember> Declared { get => declared; }
+
+			Seal()
+			{
+				if (Definition.Base is HirType b)
+					baseClass = Catalog.Resolve(b, Assembly);
+				loop (HirType i in Definition.Interfaces)
+					if (Catalog.Resolve(i, Assembly) is CatalogType found)
+						interfaces.Add(found);
+				loop (i32 f = 0..Definition.Fields.Count)
+				{
+					FieldDef field = Definition.Fields[f];
+					if (field.Flags.HasFlag(FieldFlags.Generated) || field.Name.StartsWith("$"))
+					{
+						fieldMembers.Add(null);
+						continue;
+					}
+					CatalogMemberKind kind = CatalogMemberKind.Field;
+					if (field.Flags.HasFlag(FieldFlags.Const))
+						kind = IsEnum ? CatalogMemberKind.EnumValue : CatalogMemberKind.Constant;
+					CatalogMember member = new CatalogMember(this, kind, f);
+					member.Field = field;
+					fieldMembers.Add(member);
+					declared.Add(member);
+				}
+				loop (i32 m = 0..Definition.Methods.Count)
+				{
+					MethodDef method = Definition.Methods[m];
+					bool special = method.Kind == MethodKind.Operator || method.Kind == MethodKind.Conversion;
+					CatalogMemberKind? kind = null;
+					if (!method.Flags.HasFlag(MethodFlags.Generated) && !(method.Name.StartsWith("$") && !special))
+					{
+						switch (method.Kind)
+						{
+							MethodKind.Normal => kind = CatalogMemberKind.Method;
+							MethodKind.Constructor => kind = CatalogMemberKind.Constructor;
+							MethodKind.Operator => kind = CatalogMemberKind.Operator;
+							MethodKind.Conversion => kind = CatalogMemberKind.Conversion;
+						}
+					}
+					if (kind is CatalogMemberKind k)
+					{
+						CatalogMember member = new CatalogMember(this, k, m);
+						member.Method = method;
+						methodMembers.Add(member);
+						declared.Add(member);
+					}
+					else
+						methodMembers.Add(null);
+				}
+				loop (i32 p = 0..Definition.Properties.Count)
+				{
+					PropertyDef property = Definition.Properties[p];
+					CatalogMember member = new CatalogMember(this, property.Indices.Length > 0 ? CatalogMemberKind.Indexer : CatalogMemberKind.Property, p);
+					member.Property = property;
+					propertyMembers.Add(member);
+					declared.Add(member);
+				}
+				loop (i32 e = 0..Definition.Events.Count)
+				{
+					CatalogMember member = new CatalogMember(this, CatalogMemberKind.Event, e);
+					member.Event = Definition.Events[e];
+					eventMembers.Add(member);
+					declared.Add(member);
+				}
+			}
+
+			/// The member that definition `index` of the kind is (null when it is not shown).
+			Member(MemberKind kind, i32 index) : CatalogMember?
+			{
+				List<CatalogMember?> table = eventMembers;
+				switch (kind)
+				{
+					MemberKind.Field => table = fieldMembers;
+					MemberKind.Method => table = methodMembers;
+					MemberKind.Property => table = propertyMembers;
+				}
+				if (index >= 0 && index < table.Count && table[index] is CatalogMember member)
+					return member;
+				// An accessor: the property it belongs to.
+				if (kind == MemberKind.Method)
+				{
+					loop (i32 p = 0..Definition.Properties.Count)
+						if (Definition.Properties[p].Getter == index || Definition.Properties[p].Setter == index)
+							return propertyMembers[p];
+				}
+				return null;
+			}
+
+			/// Its base classes, nearest first.
+			BaseChain() : List<CatalogType>
+			{
+				List<CatalogType> chain = new List<CatalogType>();
+				HashSet<i32> seen = new HashSet<i32>();
+				CatalogType? t = baseClass;
+				loop (t is CatalogType c && seen.Add(c.Id))
+				{
+					chain.Add(c);
+					t = c.baseClass;
+				}
+				return chain;
+			}
+
+			/// Every interface it has: its own, its bases', and those they extend.
+			AllInterfaces() : List<CatalogType>
+			{
+				List<CatalogType> found = new List<CatalogType>();
+				HashSet<i32> seen = new HashSet<i32>();
+				Stack<CatalogType> pending = new Stack<CatalogType>();
+				loop (CatalogType i in interfaces)
+					pending.Push(i);
+				loop (CatalogType t in BaseChain())
+					loop (CatalogType i in t.interfaces)
+						pending.Push(i);
+				loop (pending.Count > 0)
+				{
+					CatalogType i = pending.Pop();
+					if (!seen.Add(i.Id))
+						continue;
+					found.Add(i);
+					loop (CatalogType extended in i.interfaces)
+						pending.Push(extended);
+				}
+				return found;
+			}
+
+			/// The members of a value of this type with `arguments` (its own, then its bases' not overridden or hidden by
+			/// name and parameters), each with the type arguments of its declaring type seen from here.
+			Members(HirType[]? given, bool withBases) : List<MemberView>
+			{
+				HirType[] arguments = given is HirType[] a ? a : OwnParameters();
+				List<MemberView> result = new List<MemberView>();
+				HashSet<str> seen = new HashSet<str>();
+				CatalogType? type = this;
+				HirType[] current = arguments;
+				HashSet<i32> guard = new HashSet<i32>();
+				loop (type is CatalogType t && guard.Add(t.Id))
+				{
+					loop (CatalogMember member in t.declared)
+					{
+						if (member.Kind == CatalogMemberKind.Constructor && t != this)
+							continue;
+						if (seen.Add(member.Key))
+							result.Add(new MemberView(member, current, t != this));
+					}
+					if (!withBases || t.BaseType is not NamedType baseType)
+						break;
+					List<HirType> next = new List<HirType>();
+					loop (HirType b in baseType.Arguments)
+						next.Add(HirTypes.Substitute(b, current));
+					current = next.ToArray();
+					type = t.baseClass;
+				}
+				// An interface's members include those of the interfaces it extends.
+				if (withBases && IsInterface)
+				{
+					loop (CatalogType extended in AllInterfaces())
+						loop (CatalogMember member in extended.declared)
+							if (seen.Add(member.Key))
+								result.Add(new MemberView(member, [], true));
+				}
+				return result;
+			}
+
+			Members() : List<MemberView> => Members(null, true);
+
+			override ToString() : str => FullName;
+	}
+
+	public enum CatalogMemberKind : u8 { Field, Constant, EnumValue, Constructor, Method, Property, Indexer, Event, Operator, Conversion }
+
+	/// A member as a catalog shows it (accessors are part of their property; generated members are not shown).
+	public final class CatalogMember
+	{
+		HirType? valueType = null;
+		List<Parameter>? parameters = null;
+		List<GenericParam>? generics = null;
+
+		public:
+			CatalogType Type;
+			CatalogMemberKind Kind;
+
+			/// The index in the definition's list of its HIR kind (fields, methods, properties, events).
+			i32 Index;
+
+			FieldDef? Field = null;
+			MethodDef? Method = null;
+			PropertyDef? Property = null;
+			EventDef? Event = null;
+
+			new(CatalogType type, CatalogMemberKind kind, i32 index) { Type = type; Kind = kind; Index = index; }
+
+			MemberKind HirKind
+			{
+				get
+				{
+					switch (Kind)
+					{
+						CatalogMemberKind.Field => return MemberKind.Field;
+						CatalogMemberKind.Constant => return MemberKind.Field;
+						CatalogMemberKind.EnumValue => return MemberKind.Field;
+						CatalogMemberKind.Property => return MemberKind.Property;
+						CatalogMemberKind.Indexer => return MemberKind.Property;
+						CatalogMemberKind.Event => return MemberKind.Event;
+					}
+					return MemberKind.Method;
+				}
+			}
+
+			str Name
+			{
+				get
+				{
+					if (Field is FieldDef f)
+						return f.Name;
+					if (Method is MethodDef m)
+						return m.Name;
+					if (Property is PropertyDef p)
+						return p.Name;
+					if (Event is EventDef e)
+						return e.Name;
+					return "";
+				}
+			}
+
+			bool IsStatic
+			{
+				get
+				{
+					if (Field is FieldDef f)
+						return f.Flags.HasFlag(FieldFlags.Static) || f.Flags.HasFlag(FieldFlags.Const);
+					if (Method is MethodDef m)
+						return m.IsStatic;
+					if (Property is PropertyDef p)
+						return p.Flags.HasFlag(MemberFlags.Static);
+					if (Event is EventDef e)
+						return e.Flags.HasFlag(MemberFlags.Static);
+					return false;
+				}
+			}
+
+			System.Hir.Access Access
+			{
+				get
+				{
+					if (Field is FieldDef f)
+						return f.Access;
+					if (Method is MethodDef m)
+						return m.Access;
+					if (Property is PropertyDef p)
+						return p.Access;
+					if (Event is EventDef e)
+						return e.Access;
+					return System.Hir.Access.Public;
+				}
+			}
+
+			str? Doc
+			{
+				get
+				{
+					if (Field is FieldDef f)
+						return f.Doc;
+					if (Method is MethodDef m)
+						return m.Doc;
+					if (Property is PropertyDef p)
+					{
+						if (p.Doc is str doc)
+							return doc;
+						if (p.Getter >= 0)
+							return Type.Definition.Methods[p.Getter].Doc;
+					}
+					return null;
+				}
+			}
+
+			SourceSpot? Location
+			{
+				get
+				{
+					SourceLocation location = SourceLocation.None;
+					if (Field is FieldDef f)
+						location = f.Location;
+					else if (Method is MethodDef m)
+						location = m.Location;
+					else if (Property is PropertyDef p)
+						location = p.Location;
+					if (location.File < 0 && Property is PropertyDef q && q.Getter >= 0)
+						location = Type.Definition.Methods[q.Getter].Location;
+					return Type.Assembly.Spot(location);
+				}
+			}
+
+			/// A field's, property's or event's type; a method's result (global).
+			HirType ValueType
+			{
+				get
+				{
+					if (valueType is HirType known)
+						return known;
+					HirType raw = HirType.Void;
+					if (Field is FieldDef f)
+						raw = f.Type;
+					else if (Property is PropertyDef p)
+						raw = p.Type;
+					else if (Event is EventDef e)
+						raw = e.Type;
+					else if (Method is MethodDef m)
+						raw = m.Result;
+					HirType global = Type.Global(raw);
+					valueType = global;
+					return global;
+				}
+			}
+
+			/// The parameters (an indexer's indices), their types global.
+			List<Parameter> Parameters
+			{
+				get
+				{
+					if (parameters is List<Parameter> known)
+						return known;
+					List<Parameter> made = new List<Parameter>();
+					if (Method is MethodDef m)
+					{
+						loop (Parameter p in m.Parameters)
+							made.Add(Services.WithType(p, Type.Global(p.Type)));
+					}
+					else if (Property is PropertyDef p)
+					{
+						loop (i32 i = 0..p.Indices.Length)
+							made.Add(new Parameter(i == 0 ? "index" : "index" + i, Type.Global(p.Indices[i])));
+					}
+					parameters = made;
+					return made;
+				}
+			}
+
+			/// The parameter types as the definition has them (in its assembly's tokens): a method's, an indexer's indices.
+			RawParameters() : HirType[]
+			{
+				if (Kind == CatalogMemberKind.Indexer && Property is PropertyDef p)
+					return p.Indices;
+				List<HirType> types = new List<HirType>();
+				if (Method is MethodDef m)
+					loop (Parameter parameter in m.Parameters)
+						types.Add(parameter.Type);
+				return types.ToArray();
+			}
+
+			/// A generic method's type parameters (their constraints global).
+			List<GenericParam> Generics
+			{
+				get
+				{
+					if (generics is List<GenericParam> known)
+						return known;
+					List<GenericParam> made = new List<GenericParam>();
+					if (Method is MethodDef m)
+					{
+						loop (GenericParam g in m.Generics)
+						{
+							List<HirType> types = new List<HirType>();
+							loop (HirType t in g.Types)
+								types.Add(Type.Global(t));
+							List<HirType> oneOf = new List<HirType>();
+							loop (HirType t in g.OneOf)
+								oneOf.Add(Type.Global(t));
+							made.Add(Services.WithConstraints(g, types.ToArray(), oneOf.ToArray()));
+						}
+					}
+					generics = made;
+					return made;
+				}
+			}
+
+			bool CanRead { get => !(Property is PropertyDef p && p.Getter < 0); }
+
+			bool CanWrite
+			{
+				get
+				{
+					if (Property is PropertyDef p)
+						return p.Setter >= 0;
+					if (Field is FieldDef f)
+						return !f.Flags.HasFlag(FieldFlags.Readonly) && !f.Flags.HasFlag(FieldFlags.Const);
+					return false;
+				}
+			}
+
+			/// The member among its type's: its name, and a method's parameter types (overloads differ).
+			str Key
+			{
+				get
+				{
+					if (Method is null)
+						return Name;
+					List<str> types = new List<str>();
+					loop (Parameter p in Parameters)
+						types.Add(Services.KeyText(p.Type));
+					return Name + "(" + str.Join(",", types) + ")";
+				}
+			}
+
+			override ToString() : str => Type.FullName + "." + Name;
+	}
+
+	/// A member seen through a type: the type arguments its declaring type has there.
+	public final class MemberView
+	{
+		public:
+			CatalogMember Member;
+			HirType[] TypeArguments;
+			bool Inherited;
+			new(CatalogMember member, HirType[] typeArguments, bool fromBase) { Member = member; TypeArguments = typeArguments; Inherited = fromBase; }
+
+			str Name { get => Member.Name; }
+			HirType ValueType { get => HirTypes.Substitute(Member.ValueType, TypeArguments); }
+
+			List<Parameter> Parameters
+			{
+				get
+				{
+					List<Parameter> seen = new List<Parameter>();
+					loop (Parameter p in Member.Parameters)
+						seen.Add(Services.WithType(p, HirTypes.Substitute(p.Type, TypeArguments)));
+					return seen;
+				}
+			}
+	}
+
+	/// What the catalog's parts share: copies of definitions with a part changed, and a type's text as a member key.
+	static class Services
+	{
+		public:
+			/// `parameter` with another type (its flags, default and attributes kept).
+			WithType(Parameter parameter, HirType type) : Parameter
+			{
+				Parameter copy = new Parameter(parameter.Name, type);
+				copy.Flags = parameter.Flags;
+				copy.Default = parameter.Default;
+				copy.Attributes = parameter.Attributes;
+				return copy;
+			}
+
+			/// `generic` with other type constraints.
+			WithConstraints(GenericParam generic, HirType[] types, HirType[] oneOf) : GenericParam
+			{
+				GenericParam copy = new GenericParam(generic.Name, generic.Variadic);
+				copy.Kinds = generic.Kinds;
+				copy.Types = types;
+				copy.OneOf = oneOf;
+				copy.Operators = generic.Operators;
+				copy.ConvertsTo = generic.ConvertsTo;
+				copy.ConvertsFrom = generic.ConvertsFrom;
+				copy.Constructors = generic.Constructors;
+				copy.FixedSize = generic.FixedSize;
+				copy.Default = generic.Default;
+				return copy;
+			}
+
+			/// A type as a member key writes it: its kind and its parts, a named type's or a function's without its type
+			/// arguments (overloads that differ only there are one).
+			KeyText(HirType type) : str
+			{
+				switch (type)
+				{
+					PrimitiveType p => return "P(" + p.Kind.ToString() + ")";
+					NamedType n => return "N(" + (n.Type.IsDefinition ? "T" : "TR") + n.Type.Index + ")";
+					ArrayType a => return "A(" + KeyText(a.Element) + "," + a.Rank + ")";
+					InlineArrayType i =>
+					{
+						str size = "";
+						if (i.SizeOf is HirType s)
+							size = KeyText(s);
+						return "I(" + KeyText(i.Element) + "," + i.Count + "," + size + ")";
+					}
+					NullableType n => return "Q(" + KeyText(n.Inner) + ")";
+					ReferenceType r => return "R(" + KeyText(r.Target) + "," + r.Mutable + ")";
+					PointerType p => return "S(" + KeyText(p.Target) + "," + p.Mutable + ")";
+					FuncType f => return "F(" + KeyText(f.Result) + ")";
+					NativeFuncType f => return "C(" + KeyText(f.Result) + ")";
+					GenericParamType g => return "G(" + (i32)g.Owner + "," + g.Index + ")";
+					PackExpansionType e => return "E(" + KeyText(e.Pattern) + ")";
+				}
+				return "?";
+			}
+	}
+
+	/// Orders and texts compared as Larva's tools compare them: by code unit, case ignored where asked, and lists sorted
+	/// the same way everywhere (an introspective sort: insertion below 17 items, a heap past a depth), so that what two
+	/// tools list in the same order the same items keep.
+	public static class Ordering
+	{
+		public:
+			/// Two texts by their code units.
+			Compare(str a, str b) : i32
+			{
+				i32 n = a.Length < b.Length ? a.Length : b.Length;
+				loop (i32 i = 0..n)
+					if (a[i] != b[i])
+						return a[i] < b[i] ? -1 : 1;
+				return a.Length < b.Length ? -1 : a.Length > b.Length ? 1 : 0;
+			}
+
+			/// Two texts by their code units, letters as capitals.
+			CompareIgnoringCase(str a, str b) : i32
+			{
+				i32 n = a.Length < b.Length ? a.Length : b.Length;
+				loop (i32 i = 0..n)
+				{
+					u8 x = UpperUnit(a[i]);
+					u8 y = UpperUnit(b[i]);
+					if (x != y)
+						return x < y ? -1 : 1;
+				}
+				return a.Length < b.Length ? -1 : a.Length > b.Length ? 1 : 0;
+			}
+
+			/// The text with its letters a to z as capitals.
+			Upper(str text) : str
+			{
+				u8[] units = text.ToCharArray();
+				loop (i32 i = 0..units.Length)
+					units[i] = UpperUnit(units[i]);
+				return str.FromUnits(units);
+			}
+
+			UpperUnit(u8 unit) : u8 => unit >= 'a' && unit <= 'z' ? (u8)(unit - 32) : unit;
+
+			Lower(u8 unit) : u8 => unit >= 'A' && unit <= 'Z' ? (u8)(unit + 32) : unit;
+
+			IsUpper(u8 unit) : bool => unit >= 'A' && unit <= 'Z';
+
+			/// The integer a text is (digits, a sign first), or null.
+			Integer(str text) : i32?
+			{
+				str trimmed = text.Trim();
+				if (trimmed.Length == 0)
+					return null;
+				i32 at = 0;
+				bool negative = false;
+				if (trimmed[0] == '-' || trimmed[0] == '+')
+				{
+					negative = trimmed[0] == '-';
+					at = 1;
+				}
+				if (at == trimmed.Length)
+					return null;
+				i64 value = 0;
+				loop (i32 i = at..trimmed.Length)
+				{
+					u8 c = trimmed[i];
+					if (c < '0' || c > '9')
+						return null;
+					value = value * 10 + (c - '0');
+					if (value > 2147483648)
+						return null;
+				}
+				if (negative)
+					value = -value;
+				if (value > 2147483647)
+					return null;
+				return (i32)value;
+			}
+
+			/// Sorts `list` by `order` (not stable: equal items keep the order this sort gives them, the same every time).
+			Sort<T>(List<T> list, func<T, T> : i32 order)
+			{
+				if (list.Count < 2)
+					return;
+				T[] items = list.ToArray();
+				i32 log = 0;
+				i32 n = items.Length;
+				loop (n > 1)
+				{
+					n = n >> 1;
+					log++;
+				}
+				IntroSort(items, 0, items.Length, 2 * (log + 1), order);
+				loop (i32 i = 0..items.Length)
+					list[i] = items[i];
+			}
+
+			/// Sorts `list` by `order`, equal items in the order they were (stable).
+			StableSort<T>(List<T> list, func<T, T> : i32 order)
+			{
+				loop (i32 i = 1..list.Count)
+				{
+					T item = list[i];
+					i32 j = i - 1;
+					loop (j >= 0 && order(item, list[j]) < 0)
+					{
+						list[j + 1] = list[j];
+						j--;
+					}
+					list[j + 1] = item;
+				}
+			}
+
+		private:
+			IntroSort<T>(T[] keys, i32 start, i32 length, i32 depth, func<T, T> : i32 order)
+			{
+				i32 size = length;
+				i32 limit = depth;
+				loop (size > 1)
+				{
+					if (size <= 16)
+					{
+						if (size == 2)
+						{
+							SwapIfGreater(keys, start, start + 1, order);
+							return;
+						}
+						if (size == 3)
+						{
+							SwapIfGreater(keys, start, start + 1, order);
+							SwapIfGreater(keys, start, start + 2, order);
+							SwapIfGreater(keys, start + 1, start + 2, order);
+							return;
+						}
+						InsertionSort(keys, start, size, order);
+						return;
+					}
+					if (limit == 0)
+					{
+						HeapSort(keys, start, size, order);
+						return;
+					}
+					limit--;
+					i32 p = Partition(keys, start, size, order);
+					IntroSort(keys, start + p + 1, size - (p + 1), limit, order);
+					size = p;
+				}
+			}
+
+			SwapIfGreater<T>(T[] keys, i32 i, i32 j, func<T, T> : i32 order)
+			{
+				if (order(keys[i], keys[j]) > 0)
+				{
+					T t = keys[i];
+					keys[i] = keys[j];
+					keys[j] = t;
+				}
+			}
+
+			Swap<T>(T[] keys, i32 i, i32 j)
+			{
+				T t = keys[i];
+				keys[i] = keys[j];
+				keys[j] = t;
+			}
+
+			Partition<T>(T[] keys, i32 start, i32 length, func<T, T> : i32 order) : i32
+			{
+				i32 hi = length - 1;
+				i32 middle = hi >> 1;
+				SwapIfGreater(keys, start, start + middle, order);
+				SwapIfGreater(keys, start, start + hi, order);
+				SwapIfGreater(keys, start + middle, start + hi, order);
+				T pivot = keys[start + middle];
+				Swap(keys, start + middle, start + hi - 1);
+				i32 left = 0;
+				i32 right = hi - 1;
+				loop (left < right)
+				{
+					left++;
+					loop (order(keys[start + left], pivot) < 0)
+						left++;
+					right--;
+					loop (order(pivot, keys[start + right]) < 0)
+						right--;
+					if (left >= right)
+						break;
+					Swap(keys, start + left, start + right);
+				}
+				if (left != hi - 1)
+					Swap(keys, start + left, start + hi - 1);
+				return left;
+			}
+
+			InsertionSort<T>(T[] keys, i32 start, i32 length, func<T, T> : i32 order)
+			{
+				loop (i32 i = 0..length - 1)
+				{
+					T t = keys[start + i + 1];
+					i32 j = i;
+					loop (j >= 0 && order(t, keys[start + j]) < 0)
+					{
+						keys[start + j + 1] = keys[start + j];
+						j--;
+					}
+					keys[start + j + 1] = t;
+				}
+			}
+
+			HeapSort<T>(T[] keys, i32 start, i32 length, func<T, T> : i32 order)
+			{
+				i32 n = length;
+				i32 i = n >> 1;
+				loop (i >= 1)
+				{
+					DownHeap(keys, start, i, n, order);
+					i--;
+				}
+				i = n;
+				loop (i > 1)
+				{
+					Swap(keys, start, start + i - 1);
+					DownHeap(keys, start, 1, i - 1, order);
+					i--;
+				}
+			}
+
+			DownHeap<T>(T[] keys, i32 start, i32 from, i32 n, func<T, T> : i32 order)
+			{
+				i32 i = from;
+				T d = keys[start + i - 1];
+				loop (i <= n >> 1)
+				{
+					i32 child = 2 * i;
+					if (child < n && order(keys[start + child - 1], keys[start + child]) < 0)
+						child++;
+					if (!(order(d, keys[start + child - 1]) < 0))
+						break;
+					keys[start + i - 1] = keys[start + child - 1];
+					i = child;
+				}
+				keys[start + i - 1] = d;
+			}
+	}
+}

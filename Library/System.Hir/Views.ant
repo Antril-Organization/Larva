@@ -1,0 +1,320 @@
+// How a language writes what a catalog holds: type names, declarations, member signatures, and a type "decompiled" to
+// that language's source. Each language on Larva gives one; HirView is Larva HIR's own.
+
+import System;
+import System.Text;
+import System.Collections;
+import System.Threading;
+
+into namespace System.Hir.Services
+{
+	/// The names type parameters have where a type is written: the type's, then the method's.
+	public final class GenericNames
+	{
+		public:
+			List<str> Type;
+			List<str> Method;
+			new(List<str> type, List<str> method) { Type = type; Method = method; }
+
+			static GenericNames None { get => new GenericNames(new List<str>(), new List<str>()); }
+
+			static Of(CatalogType? type, CatalogMember? member) : GenericNames
+			{
+				List<str> types = new List<str>();
+				if (type is CatalogType t)
+					loop (GenericParam g in t.Definition.Generics)
+						types.Add(g.Name);
+				List<str> methods = new List<str>();
+				if (member is CatalogMember m)
+					loop (GenericParam g in m.Generics)
+						methods.Add(g.Name);
+				return new GenericNames(types, methods);
+			}
+
+			static Of(CatalogType? type) : GenericNames => Of(type, null);
+
+			Name(GenericParamType g) : str
+			{
+				List<str> list = g.Owner == GenericOwner.Type ? Type : Method;
+				if (g.Index < list.Count)
+					return list[g.Index];
+				return (g.Owner == GenericOwner.Type ? "T" : "M") + g.Index;
+			}
+	}
+
+	public final class DecompileOptions
+	{
+		public:
+			/// Method bodies (else declarations only, as a reference page).
+			bool Bodies = true;
+
+			/// Private and internal members too (else only what other code can use).
+			bool NonPublic = true;
+
+			/// The documentation comments.
+			bool Docs = true;
+
+			static DecompileOptions Default { get => new DecompileOptions(); }
+	}
+
+	/// How one language writes what a `HirCatalog` holds: type names, declarations, member signatures, and a type
+	/// "decompiled" to that language's source (from its HIR, whatever language it was written in). Tools (the command
+	/// line, editors, documentation) show catalogs through it.
+	public base class LanguageView
+	{
+		public:
+			/// The language's name (`hir`, or a language pack's id).
+			str Name;
+
+			/// Its source files' extension (`.ant`).
+			str Extension;
+
+			new(str name, str extension) { Name = name; Extension = extension; }
+
+			/// A global type (`HirCatalog.Globalize`) as the language writes it.
+			Type(HirType type, HirCatalog catalog, GenericNames names) : str;
+
+			/// A type's declaration line (`public final class String : IComparable<str>`).
+			Header(CatalogType type) : str;
+
+			/// A member's declaration in one line, seen through `view`'s type arguments when given.
+			Signature(CatalogMember member, MemberView? view) : str;
+
+			Signature(CatalogMember member) : str => Signature(member, null);
+
+			/// An extension method as the receiver sees it (without the receiver parameter and `static`).
+			virtual ExtensionSignature(CatalogMember member) : str => Signature(member, null);
+
+			/// The whole type as the language's source.
+			Decompile(CatalogType type, DecompileOptions options) : str;
+
+			/// A local or a parameter as its declaration writes it.
+			virtual Local(str name, HirType type, HirCatalog catalog, bool parameter) : str =>
+				(parameter ? "parameter" : "local") + " " + name + ": " + Type(type, catalog, GenericNames.None);
+
+			/// A parameter as a signature writes it (signature help highlights it there).
+			virtual Parameter(System.Hir.Parameter parameter, HirCatalog catalog, GenericNames names) : str =>
+				parameter.Name + ": " + Type(parameter.Type, catalog, names);
+
+			/// A local's, parameter's or type parameter's hover from what `Local` writes, with what it is (`kind`) when the
+			/// language's form does not say it.
+			virtual Hovered(str kind, str written) : str => written;
+
+			/// What a keyword does, in markdown (its hover), with a link to the language's documentation; null when it is
+			/// not one.
+			virtual Keyword(str word) : str? => null;
+
+			/// The language's keywords (what completion offers where a statement or an expression starts).
+			virtual Keywords() : List<str> => new List<str>();
+
+			/// A word for a type's kind (`class`, `interface`…).
+			virtual KindWord(CatalogType type) : str => type.Kind.ToString().ToLower();
+
+			/// A namespace's listing: its namespaces and types, each with its header.
+			virtual Listing(HirCatalog catalog, str ns) : str
+			{
+				StringBuilder text = new StringBuilder();
+				text.Append(ns.Length == 0 ? "(global)" : ns).Append("\n");
+				loop (str inner in catalog.NamespacesIn(ns))
+					text.Append("  namespace ").Append(inner).Append("\n");
+				loop (CatalogType type in catalog.TypesIn(ns))
+				{
+					if (type.IsModule)
+					{
+						loop (CatalogMember member in type.Declared)
+							text.Append("  ").Append(Signature(member, null)).Append("\n");
+						continue;
+					}
+					text.Append("  ").Append(Header(type)).Append("\n");
+				}
+				loop (CatalogType extension in catalog.ExtensionsIn(ns))
+					text.Append("  ").Append(Header(extension)).Append("\n");
+				return text.ToString();
+			}
+
+			/// The documentation of a type or member as plain text lines, prefixed for a source comment.
+			static Doc(StringBuilder text, str? doc, str indent, str prefix)
+			{
+				if (doc is not str written)
+					return;
+				loop (str line in written.Split('\n'))
+					text.Append(indent).Append(prefix).Append(line).Append("\n");
+			}
+	}
+
+	/// The views tools can show a catalog through, by name or by source extension.
+	public static class LanguageViews
+	{
+		List<LanguageView> views = Start();
+		Mutex guard = new Mutex();
+
+		Start() : List<LanguageView>
+		{
+			List<LanguageView> list = new List<LanguageView>();
+			list.Add(new HirView());
+			return list;
+		}
+
+		public:
+			All() : List<LanguageView>
+			{
+				guard.Lock();
+				List<LanguageView> copy = new List<LanguageView>();
+				copy.AddRange(views);
+				guard.Unlock();
+				return copy;
+			}
+
+			Register(LanguageView view)
+			{
+				guard.Lock();
+				views.RemoveAll((LanguageView v) => v.Name == view.Name);
+				views.Add(view);
+				guard.Unlock();
+			}
+
+			/// The view named `name` (or whose extension it is), or null.
+			Get(str name) : LanguageView?
+			{
+				str wanted = Ordering.Upper(name);
+				guard.Lock();
+				LanguageView? found = null;
+				loop (LanguageView v in views)
+				{
+					str extension = Ordering.Upper(v.Extension);
+					if (Ordering.Upper(v.Name) == wanted || extension == wanted || extension == "." + wanted)
+					{
+						found = v;
+						break;
+					}
+				}
+				guard.Unlock();
+				return found;
+			}
+	}
+
+	/// The language-neutral view: Larva HIR's own text syntax (what `HirPrinter` writes).
+	public final class HirView : LanguageView
+	{
+		public:
+			new() : base("hir", ".hir") { }
+
+			override Type(HirType type, HirCatalog catalog, GenericNames names) : str
+			{
+				switch (type)
+				{
+					PrimitiveType p => return Primitives.Keyword(p.Kind);
+					NamedType n =>
+					{
+						str name = "?";
+						if (catalog.TypeOf(n) is CatalogType t)
+							name = t.FullName;
+						if (n.Arguments.Length > 0)
+							name = name + "<" + TypeList(n.Arguments, catalog, names) + ">";
+						return name;
+					}
+					ArrayType a => return Type(a.Element, catalog, names) + "[" + ",".Repeat(a.Rank - 1) + "]";
+					InlineArrayType i =>
+					{
+						str count = "";
+						if (i.SizeOf is HirType size)
+							count = (i.Count == 1 ? "" : i.Count + " * ") + "sizeof(" + Type(size, catalog, names) + ")";
+						else
+							count = "" + i.Count;
+						return "fixed " + Type(i.Element, catalog, names) + "[" + count + "]";
+					}
+					NullableType n => return Type(n.Inner, catalog, names) + "?";
+					ReferenceType r => return (r.Mutable ? "&mut " : "&") + Type(r.Target, catalog, names);
+					PointerType p => return Type(p.Target, catalog, names) + (p.Mutable ? "*" : " const*");
+					FuncType f => return "func<" + TypeList(f.Parameters, catalog, names) + "> : " + Type(f.Result, catalog, names);
+					NativeFuncType f => return "func*<" + TypeList(f.Parameters, catalog, names) + "> : " + Type(f.Result, catalog, names);
+					GenericParamType g => return names.Name(g);
+					PackExpansionType e => return Type(e.Pattern, catalog, names) + "...";
+				}
+				return "?";
+			}
+
+			override Header(CatalogType type) : str
+			{
+				GenericNames names = GenericNames.Of(type);
+				StringBuilder text = new StringBuilder();
+				text.Append(type.Access.ToString().ToLower()).Append(" ").Append(type.Kind.ToString().ToLower()).Append(" ").Append(type.FullName);
+				if (type.Arity > 0)
+				{
+					List<str> generics = new List<str>();
+					loop (GenericParam g in type.Definition.Generics)
+						generics.Add(g.Name);
+					text.Append("<").Append(str.Join(", ", generics)).Append(">");
+				}
+				List<str> bases = new List<str>();
+				if (type.BaseType is HirType b)
+					bases.Add(Type(b, type.Catalog, names));
+				loop (HirType i in type.InterfaceTypes)
+					bases.Add(Type(i, type.Catalog, names));
+				if (bases.Count > 0)
+					text.Append(" : ").Append(str.Join(", ", bases));
+				return text.ToString();
+			}
+
+			override Signature(CatalogMember member, MemberView? view) : str
+			{
+				HirCatalog catalog = member.Type.Catalog;
+				GenericNames names = GenericNames.Of(member.Type, member);
+				HirType value = member.ValueType;
+				List<System.Hir.Parameter> parameters = member.Parameters;
+				if (view is MemberView seen)
+				{
+					value = seen.ValueType;
+					parameters = seen.Parameters;
+				}
+				List<str> written = new List<str>();
+				loop (System.Hir.Parameter p in parameters)
+					written.Add(p.Name + ": " + Type(p.Type, catalog, names));
+				str list = str.Join(", ", written);
+				str prefix = (member.IsStatic ? "static " : "") + member.Kind.ToString().ToLower() + " ";
+				switch (member.Kind)
+				{
+					CatalogMemberKind.Constructor => return prefix + member.Type.Name + "(" + list + ")";
+					CatalogMemberKind.Indexer => return prefix + "this[" + list + "]: " + Type(value, catalog, names);
+				}
+				if (member.Kind == CatalogMemberKind.Method || member.Kind == CatalogMemberKind.Operator || member.Kind == CatalogMemberKind.Conversion)
+				{
+					str generics = "";
+					if (member.Generics.Count > 0)
+					{
+						List<str> gs = new List<str>();
+						loop (GenericParam g in member.Generics)
+							gs.Add(g.Name);
+						generics = "<" + str.Join(", ", gs) + ">";
+					}
+					return prefix + member.Name + generics + "(" + list + ") -> " + Type(value, catalog, names);
+				}
+				return prefix + member.Name + ": " + Type(value, catalog, names);
+			}
+
+			override Decompile(CatalogType type, DecompileOptions options) : str
+			{
+				StringBuilder text = new StringBuilder();
+				Doc(text, options.Docs ? type.Doc : null, "", "// ");
+				text.Append(Header(type)).Append("\n{\n");
+				loop (CatalogMember member in type.Declared)
+				{
+					if (!options.NonPublic && member.Access != System.Hir.Access.Public)
+						continue;
+					Doc(text, options.Docs ? member.Doc : null, "    ", "// ");
+					text.Append("    ").Append(Signature(member, null)).Append("\n");
+				}
+				text.Append("}\n");
+				return text.ToString();
+			}
+
+		private:
+			TypeList(HirType[] types, HirCatalog catalog, GenericNames names) : str
+			{
+				List<str> written = new List<str>();
+				loop (HirType t in types)
+					written.Add(Type(t, catalog, names));
+				return str.Join(", ", written);
+			}
+	}
+}

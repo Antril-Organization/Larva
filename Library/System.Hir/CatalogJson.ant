@@ -1,0 +1,269 @@
+// A catalog as JSON (`larva types --json`), for what shows types somewhere else (a documentation site): every type with
+// its declaration as the view's language writes it, its documentation, what it derives from and its members.
+
+import System;
+import System.Text;
+import System.Collections;
+
+into namespace System.Hir.Services
+{
+	public static class CatalogJson
+	{
+		public:
+			/// `{language, assemblies, namespaces, types}`, of one namespace when `ns` is given. What other code cannot use
+			/// is left out unless `nonPublic`.
+			Write(HirCatalog catalog, LanguageView view, str? ns, bool nonPublic) : str
+			{
+				JsonText json = new JsonText();
+				json.Open('{');
+				json.Key("language").String(view.Name);
+				json.Key("assemblies").Open('[');
+				loop (CatalogAssembly a in catalog.Assemblies)
+					json.Item().String(a.Name);
+				json.Close(']');
+				json.Key("namespaces").Open('[');
+				loop (str n in catalog.Namespaces)
+					if (ns is null || ns is str only && n == only)
+						json.Item().String(n);
+				json.Close(']');
+				json.Key("types").Open('[');
+				loop (CatalogType type in catalog.AllTypes)
+				{
+					if (type.IsHidden || ns is str wanted && type.Namespace != wanted || !nonPublic && !type.IsModule && !Usable(type.Access))
+						continue;
+					json.Item();
+					Type(json, catalog, view, type, nonPublic);
+				}
+				json.Close(']');
+				json.Close('}');
+				return json.ToString();
+			}
+
+		private:
+			Usable(System.Hir.Access access) : bool => access == System.Hir.Access.Public || access == System.Hir.Access.Inherited;
+
+			Type(JsonText json, HirCatalog catalog, LanguageView view, CatalogType type, bool nonPublic)
+			{
+				GenericNames names = GenericNames.Of(type);
+				json.Open('{');
+				json.Key("name").String(type.Name);
+				json.Key("namespace").String(type.Namespace);
+				json.Key("fullName").String(type.FullName);
+				json.Key("assembly").String(type.Assembly.Name);
+				// A namespace's functions; an extension block.
+				json.Key("kind").String(type.IsModule ? "functions" : type.IsExtension ? "extension" : view.KindWord(type));
+				json.Key("access").String(type.Access.ToString().ToLower());
+				json.Key("modifiers").Open('[');
+				if (type.IsStatic)
+					json.Item().String("static");
+				if (type.IsAbstract && !type.IsInterface)
+					json.Item().String("abstract");
+				if (type.IsFinal && type.IsClass)
+					json.Item().String("final");
+				if (type.Definition.Flags.HasFlag(TypeFlags.Record))
+					json.Item().String("record");
+				json.Close(']');
+				json.Key("generics").Open('[');
+				loop (GenericParam g in type.Definition.Generics)
+					json.Item().String(g.Name);
+				json.Close(']');
+				json.Key("declaration").String(type.IsModule ? "" : view.Header(type));
+				json.Key("doc").Text(type.Doc);
+				json.Key("base");
+				if (type.BaseType is HirType baseType)
+					Reference(json, catalog, view, baseType, names);
+				else
+					json.Null();
+				json.Key("interfaces").Open('[');
+				loop (HirType i in type.InterfaceTypes)
+				{
+					json.Item();
+					Reference(json, catalog, view, i, names);
+				}
+				json.Close(']');
+				json.Key("extends");
+				if (type.Extended is HirType extended)
+					Reference(json, catalog, view, extended, names);
+				else
+					json.Null();
+				json.Key("members").Open('[');
+				loop (CatalogMember m in type.Declared)
+				{
+					if (!nonPublic && !Usable(m.Access))
+						continue;
+					json.Item();
+					Member(json, catalog, view, type, m);
+				}
+				json.Close(']');
+				json.Close('}');
+			}
+
+			Member(JsonText json, HirCatalog catalog, LanguageView view, CatalogType type, CatalogMember member)
+			{
+				GenericNames names = GenericNames.Of(type, member);
+				json.Open('{');
+				json.Key("name").String(member.Name);
+				json.Key("kind").String(member.Kind.ToString().ToLower());
+				json.Key("access").String(member.Access.ToString().ToLower());
+				json.Key("static").Bool(member.IsStatic);
+				json.Key("declaration").String(type.IsExtension ? view.ExtensionSignature(member) : view.Signature(member, null));
+				json.Key("type");
+				Reference(json, catalog, view, member.ValueType, names);
+				json.Key("parameters").Open('[');
+				loop (System.Hir.Parameter p in member.Parameters)
+				{
+					json.Item().Open('{');
+					json.Key("name").String(p.Name);
+					json.Key("type");
+					Reference(json, catalog, view, p.Type, names);
+					json.Close('}');
+				}
+				json.Close(']');
+				json.Key("doc").Text(member.Doc);
+				json.Close('}');
+			}
+
+			/// A type where it is used: as it is written, and the catalog's type it names (null for none: an array, a type
+			/// parameter).
+			Reference(JsonText json, HirCatalog catalog, LanguageView view, HirType type, GenericNames names)
+			{
+				CatalogType? named = catalog.TypeOf(type);
+				json.Open('{');
+				json.Key("text").String(view.Type(type, catalog, names));
+				json.Key("fullName");
+				if (named is CatalogType t)
+					json.String(t.FullName);
+				else
+					json.Null();
+				json.Key("arity").Number(named is CatalogType n ? n.Arity : 0);
+				json.Close('}');
+			}
+	}
+
+	/// JSON written as it goes, compact: quotes, backslashes, control characters, the spaces and separators past ASCII and
+	/// the characters past U+FFFF (as their two UTF-16 halves) escaped, other text kept as it is.
+	final class JsonText
+	{
+		StringBuilder text = new StringBuilder();
+		List<bool> first = new List<bool>();
+
+		Separate()
+		{
+			i32 last = first.Count - 1;
+			if (!first[last])
+				text.Append(",");
+			first[last] = false;
+		}
+
+		public:
+			Open(u8 bracket) : JsonText
+			{
+				text.Append(bracket == '{' ? "{" : "[");
+				first.Add(true);
+				return this;
+			}
+
+			Close(u8 bracket) : JsonText
+			{
+				text.Append(bracket == '}' ? "}" : "]");
+				first.RemoveAt(first.Count - 1);
+				return this;
+			}
+
+			Key(str name) : JsonText
+			{
+				Separate();
+				Quoted(name);
+				text.Append(":");
+				return this;
+			}
+
+			/// Before an array's item.
+			Item() : JsonText
+			{
+				Separate();
+				return this;
+			}
+
+			String(str value) : JsonText
+			{
+				Quoted(value);
+				return this;
+			}
+
+			/// A string, or null.
+			Text(str? value) : JsonText
+			{
+				if (value is str s)
+					Quoted(s);
+				else
+					text.Append("null");
+				return this;
+			}
+
+			Null() : JsonText
+			{
+				text.Append("null");
+				return this;
+			}
+
+			Bool(bool value) : JsonText
+			{
+				text.Append(value ? "true" : "false");
+				return this;
+			}
+
+			Number(i32 value) : JsonText
+			{
+				text.Append("" + value);
+				return this;
+			}
+
+			override ToString() : str => text.ToString();
+
+		private:
+			Quoted(str value)
+			{
+				text.Append("\"");
+				loop (u32 c in value.CodePoints())
+				{
+					if (c == '"')
+						text.Append("\\\"");
+					else if (c == '\\')
+						text.Append("\\\\");
+					else if (c == '\n')
+						text.Append("\\n");
+					else if (c == '\r')
+						text.Append("\\r");
+					else if (c == '\t')
+						text.Append("\\t");
+					else if (c == 8)
+						text.Append("\\b");
+					else if (c == 12)
+						text.Append("\\f");
+					else if (c < 32 || c == 127 || Spacing(c))
+						Escape(c);
+					else if (c > 65535)
+					{
+						u32 v = c - 65536;
+						Escape(55296 + (v >> 10));
+						Escape(56320 + (v & 1023));
+					}
+					else
+						text.AppendCodePoint(c);
+				}
+				text.Append("\"");
+			}
+
+			/// What is escaped past ASCII besides: the controls of Latin-1, the spaces that are not ASCII's, the line and
+			/// paragraph separators, the byte order mark and the private use characters.
+			static Spacing(u32 c) : bool => c >= 128 && c <= 160 || c == 5760 || c >= 8192 && c <= 8202 || c == 8232 || c == 8233
+				|| c == 8239 || c == 8287 || c == 12288 || c == 65279 || c >= 57344 && c <= 63743;
+
+			Escape(u32 unit)
+			{
+				str hex = Convert.ToHexString([(u8)(unit >> 8), (u8)(unit & 255)]);
+				text.Append("\\u").Append(hex);
+			}
+	}
+}

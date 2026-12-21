@@ -1,0 +1,843 @@
+// Editor features for any language on Larva: completion, hovers, definitions, signature help, outlines, colors and
+// problems. A language analyzes a document (it parses and binds its own syntax) and says what is at a position; the
+// LanguageService turns that into what an editor shows, with the shared catalog and the language's view.
+
+import System;
+import System.Text;
+import System.Collections;
+
+into namespace System.Hir.Services
+{
+	public enum CompletionKind : u8
+	{
+		Keyword, Namespace, Class, Struct, Interface, Enum, Field, Constant, EnumValue, Property, Method, Function, Constructor,
+		Event, Local, Parameter, TypeParameter, Snippet,
+	}
+
+	/// One completion: what the list shows, what it inserts, and its signature and documentation.
+	public final class CompletionItem
+	{
+		public:
+			str Label;
+			CompletionKind Kind;
+			str? Detail;
+			str? Doc;
+			str InsertText;
+
+			/// How many overloads the label stands for (methods).
+			i32 Overloads = 1;
+
+			/// Its place in the list (lower first): how well it matches, then its kind.
+			i32 Sort = 0;
+
+			/// The namespace to import when it is chosen (a type of a namespace the document does not import yet).
+			str? Import = null;
+
+			new(str label, CompletionKind kind, str? detail, str? doc)
+			{
+				Label = label;
+				Kind = kind;
+				Detail = detail;
+				Doc = doc;
+				InsertText = label;
+			}
+
+			new(str label, CompletionKind kind) : (label, kind, null, null) { }
+
+			/// A copy, to change a part of.
+			Copy() : CompletionItem
+			{
+				CompletionItem copy = new CompletionItem(Label, Kind, Detail, Doc);
+				copy.InsertText = InsertText;
+				copy.Overloads = Overloads;
+				copy.Sort = Sort;
+				copy.Import = Import;
+				return copy;
+			}
+	}
+
+	/// The list for one position, and the text it replaces (the word being written).
+	public final class CompletionList
+	{
+		public:
+			List<CompletionItem> Items;
+			i32 ReplaceStart;
+			i32 ReplaceLength;
+			new(List<CompletionItem> items, i32 replaceStart, i32 replaceLength) { Items = items; ReplaceStart = replaceStart; ReplaceLength = replaceLength; }
+	}
+
+	/// A name in scope at a position (a local, a parameter, a type parameter).
+	public final class ScopeSymbol
+	{
+		public:
+			str Name;
+			CompletionKind Kind;
+			HirType Type;
+			SourceSpot? Declared = null;
+			new(str name, CompletionKind kind, HirType type) { Name = name; Kind = kind; Type = type; }
+	}
+
+	/// What can be written at a position, as the language saw it.
+	public base class CompletionContext
+	{
+	}
+
+	/// After `value.`: the members of a value of `Type` (global), or of the type itself when `Static`.
+	public final class MembersContext : CompletionContext
+	{
+		public:
+			HirType Type;
+			bool Static;
+			new(HirType type, bool isStatic) { Type = type; Static = isStatic; }
+	}
+
+	/// After `Some.Namespace.`: its namespaces, types and top-level functions.
+	public final class NamespaceContext : CompletionContext
+	{
+		public:
+			str Name;
+			new(str name) { Name = name; }
+	}
+
+	/// A name on its own: the locals in scope, the members of the enclosing type, the types and functions of the visible
+	/// namespaces, keywords. `TypesOnly` where only a type can go.
+	public final class ScopeContext : CompletionContext
+	{
+		public:
+			List<ScopeSymbol> Locals;
+			List<str> Namespaces;
+			bool TypesOnly = false;
+			bool StaticOnly = false;
+			new(List<ScopeSymbol> locals, List<str> namespaces) { Locals = locals; Namespaces = namespaces; }
+	}
+
+	/// Nothing to complete here (inside a comment or a string, a name being declared).
+	public final class NothingContext : CompletionContext
+	{
+	}
+
+	/// A completion request: the context, the word written so far and where it is, the type it is written in.
+	public final class CompletionRequest
+	{
+		public:
+			CompletionContext Context;
+			str Prefix;
+			i32 ReplaceStart;
+			i32 ReplaceLength;
+
+			/// The type the code is in (what decides which private and internal members are visible).
+			CatalogType? From = null;
+
+			/// Items only the language knows (its own members of arrays, nullables…), added to the list.
+			List<CompletionItem> Extra = new List<CompletionItem>();
+
+			new(CompletionContext context, str prefix, i32 replaceStart, i32 replaceLength)
+			{
+				Context = context;
+				Prefix = prefix;
+				ReplaceStart = replaceStart;
+				ReplaceLength = replaceLength;
+			}
+	}
+
+	public enum SymbolKind : u8 { Local, Parameter, TypeParameter, Type, Member, Namespace }
+
+	/// What a name at a position is.
+	public final class SymbolInfo
+	{
+		public:
+			SymbolKind Kind;
+			str Name;
+
+			/// A local's or parameter's type, or a member's value type (global).
+			HirType? Type = null;
+			CatalogType? CatalogType = null;
+			CatalogMember? Member = null;
+
+			/// The member as seen through its receiver's type arguments.
+			MemberView? View = null;
+
+			/// Where a local or parameter is declared.
+			SourceSpot? Declared = null;
+
+			/// A type parameter's constraints as the language writes them after its name (` : snumber`).
+			str? Constraints = null;
+
+			new(SymbolKind kind, str name) { Kind = kind; Name = name; }
+	}
+
+	/// A value that is not a name (a literal, `this`, a lambda): what the language calls it (`literal`, `this`, `lambda`)
+	/// and its type (global).
+	public final class ValueInfo
+	{
+		public:
+			str Kind;
+			HirType Type;
+			new(str kind, HirType type) { Kind = kind; Type = type; }
+	}
+
+	/// A call being written: the methods it can call and which argument the position is in.
+	public final class CallSite
+	{
+		public:
+			List<MemberView> Candidates;
+			i32 ActiveParameter;
+			i32 ArgumentCount;
+			new(List<MemberView> candidates, i32 activeParameter, i32 argumentCount) { Candidates = candidates; ActiveParameter = activeParameter; ArgumentCount = argumentCount; }
+	}
+
+	/// A declaration of the document (its outline).
+	public final class DocumentSymbol
+	{
+		public:
+			str Name;
+			CompletionKind Kind;
+			str Detail;
+			i32 Line;
+			i32 Column;
+			List<DocumentSymbol> Children;
+			new(str name, CompletionKind kind, str detail, i32 line, i32 column, List<DocumentSymbol> children)
+			{
+				Name = name;
+				Kind = kind;
+				Detail = detail;
+				Line = line;
+				Column = column;
+				Children = children;
+			}
+	}
+
+	/// What a name is, for coloring it: the standard token types of the Language Server Protocol, and four of Larva's own
+	/// that editors declare with a standard one as their parent (a theme that knows only the standard colors them as
+	/// that): `Field` (property), `Exception` and `Attribute` (class), `Bitflags` (enum). A constant is the standard
+	/// `Variable`, `readonly` and `static`.
+	public enum SemanticKind : u8
+	{
+		Namespace, Type, Class, Enum, Interface, Struct, TypeParameter, Parameter, Variable, Property, EnumMember, Function, Method,
+		/// A field (properties are `Property`).
+		Field,
+		/// A word with a meaning the grammar cannot see: the type groups of generic constraints (`T : copy`).
+		Keyword,
+		Event,
+		/// A class derived from System.Exception (`exception NotFound`).
+		Exception,
+		/// A class derived from System.Attribute (`attribute Tag`), where it is named and where it is applied.
+		Attribute,
+		/// An enum of flags (`bitflag enum`).
+		Bitflags,
+	}
+
+	public bitflag enum SemanticModifiers : u8
+	{
+		None = 0,
+		Declaration = 1,
+		Static = 2,
+		Readonly = 4,
+		/// From a library (another assembly of the catalog), not the program.
+		DefaultLibrary = 8,
+	}
+
+	/// A name in the document and what it is (offsets in the text; one line each).
+	public final class SemanticToken
+	{
+		public:
+			i32 Offset;
+			i32 Length;
+			SemanticKind Kind;
+			SemanticModifiers Modifiers;
+			new(i32 offset, i32 length, SemanticKind kind, SemanticModifiers modifiers) { Offset = offset; Length = length; Kind = kind; Modifiers = modifiers; }
+	}
+
+	/// The semantic kinds of catalog types and members, shared by every language's analysis.
+	public static class Semantic
+	{
+		public:
+			Of(CatalogType type) : SemanticKind
+			{
+				switch (type.Kind)
+				{
+					// A value (`value`, `record value`) is a struct; a primitive's own type (Int32) reads as the type it gives.
+					CatalogTypeKind.Struct => return type.IsPrimitive ? SemanticKind.Type : SemanticKind.Struct;
+					CatalogTypeKind.Interface => return SemanticKind.Interface;
+					CatalogTypeKind.Enum => return SemanticKind.Enum;
+					CatalogTypeKind.Bitflags => return SemanticKind.Bitflags;
+					CatalogTypeKind.Module => return SemanticKind.Namespace;
+				}
+				if (Derives(type, "System.Exception"))
+					return SemanticKind.Exception;
+				if (Derives(type, "System.Attribute"))
+					return SemanticKind.Attribute;
+				return SemanticKind.Class;
+			}
+
+			Of(CatalogMember member) : SemanticKind
+			{
+				switch (member.Kind)
+				{
+					CatalogMemberKind.EnumValue => return SemanticKind.EnumMember;
+					CatalogMemberKind.Constant => return SemanticKind.Variable;
+					// A namespace's field is a variable, as where it is declared.
+					CatalogMemberKind.Field => return member.Type.IsModule ? SemanticKind.Variable : SemanticKind.Field;
+					CatalogMemberKind.Event => return SemanticKind.Event;
+					CatalogMemberKind.Property => return SemanticKind.Property;
+					CatalogMemberKind.Indexer => return SemanticKind.Property;
+					CatalogMemberKind.Constructor => return Of(member.Type);
+				}
+				return member.Type.IsModule ? SemanticKind.Function : SemanticKind.Method;
+			}
+
+			/// The modifiers of a member where it is used, as its declaration reads: an extension's method is called on its
+			/// receiver (static only in the compiled code; a `static ext` block's are static), a namespace's functions and
+			/// fields are not marked static.
+			Modifiers(CatalogMember member, CatalogAssembly program) : SemanticModifiers
+			{
+				SemanticModifiers modifiers = SemanticModifiers.None;
+				if (member.IsStatic && member.Kind != CatalogMemberKind.EnumValue && !member.Type.IsModule && !(member.Type.IsExtension && !member.Type.IsStatic)
+					|| member.Kind == CatalogMemberKind.Constant)
+					modifiers = modifiers | SemanticModifiers.Static;
+				bool readOnly = member.Kind == CatalogMemberKind.Constant || member.Kind == CatalogMemberKind.EnumValue;
+				if (member.Field is FieldDef f && f.Flags.HasFlag(FieldFlags.Readonly))
+					readOnly = true;
+				if (member.Property is PropertyDef p && p.Setter < 0)
+					readOnly = true;
+				if (readOnly)
+					modifiers = modifiers | SemanticModifiers.Readonly;
+				if (member.Type.Assembly != program)
+					modifiers = modifiers | SemanticModifiers.DefaultLibrary;
+				return modifiers;
+			}
+
+		private:
+			/// Whether a class is `root` or derives from it.
+			Derives(CatalogType type, str root) : bool
+			{
+				if (type.FullName == root)
+					return true;
+				loop (CatalogType b in type.BaseChain())
+					if (b.FullName == root)
+						return true;
+				return false;
+			}
+	}
+
+	public enum ProblemSeverity : u8 { Error, Warning }
+
+	/// A diagnostic of the document (lines and columns from 1).
+	public final class Problem
+	{
+		public:
+			ProblemSeverity Severity;
+			str Code;
+			str Message;
+			i32 Line;
+			i32 Column;
+			i32 EndLine;
+			i32 EndColumn;
+
+			/// Other places the problem is about (1-based, as the problem's own), in the document or in another file.
+			List<ProblemPlace> Related = new List<ProblemPlace>();
+
+			/// Edits that fix it (an editor's quick fixes), the likeliest first.
+			List<ProblemFix> Fixes = new List<ProblemFix>();
+
+			new(ProblemSeverity severity, str code, str message, i32 line, i32 column, i32 endLine, i32 endColumn)
+			{
+				Severity = severity;
+				Code = code;
+				Message = message;
+				Line = line;
+				Column = column;
+				EndLine = endLine;
+				EndColumn = endColumn;
+			}
+	}
+
+	public final class ProblemPlace
+	{
+		public:
+			i32 Line;
+			i32 Column;
+			i32 EndLine;
+			i32 EndColumn;
+			str Message;
+
+			/// The file it is in, or null for the document itself.
+			str? Path = null;
+
+			new(i32 line, i32 column, i32 endLine, i32 endColumn, str message) { Line = line; Column = column; EndLine = endLine; EndColumn = endColumn; Message = message; }
+	}
+
+	/// `Text` in place of the range (empty: inserted there).
+	public final class ProblemFix
+	{
+		public:
+			str Title;
+			i32 Line;
+			i32 Column;
+			i32 EndLine;
+			i32 EndColumn;
+			str Text;
+			new(str title, i32 line, i32 column, i32 endLine, i32 endColumn, str text) { Title = title; Line = line; Column = column; EndLine = endLine; EndColumn = endColumn; Text = text; }
+	}
+
+	/// What a language knows about one document once analyzed: what is at a position. The language derives from it (it
+	/// parses and binds its own syntax); `LanguageService` turns it into completion lists, hovers, definitions and
+	/// signature help with the shared catalog and the language's view.
+	public base class DocumentAnalysis
+	{
+		public:
+			HirCatalog Catalog;
+
+			new(HirCatalog catalog) { Catalog = catalog; }
+
+			CompletionAt(i32 offset) : CompletionRequest?;
+
+			SymbolAt(i32 offset) : SymbolInfo?;
+
+			CallAt(i32 offset) : CallSite?;
+
+			Outline() : List<DocumentSymbol>;
+
+			Problems() : List<Problem>;
+
+			/// Every name of the document with what it is, in order, none overlapping.
+			Tokens() : List<SemanticToken>;
+
+			/// The word of the source at `offset` (a keyword's hover), when the language knows it.
+			virtual WordAt(i32 offset) : str? => null;
+
+			/// The value at `offset` that is not a name (a literal, `this`, a lambda), or null.
+			virtual ValueAt(i32 offset) : ValueInfo? => null;
+	}
+
+	public final class HoverInfo
+	{
+		public:
+			str Signature;
+			str? Doc;
+			SourceSpot? Definition;
+			new(str signature, str? doc, SourceSpot? definition) { Signature = signature; Doc = doc; Definition = definition; }
+	}
+
+	/// Where a parameter is in a signature's label.
+	public record value LabelRange
+	{
+		public:
+			i32 Start;
+			i32 Length;
+			new(i32 Start, i32 Length);
+	}
+
+	public final class SignatureItem
+	{
+		public:
+			str Label;
+			str? Doc;
+			List<LabelRange> Parameters;
+			new(str label, str? doc, List<LabelRange> parameters) { Label = label; Doc = doc; Parameters = parameters; }
+	}
+
+	public final class SignatureHelp
+	{
+		public:
+			List<SignatureItem> Signatures;
+			i32 ActiveSignature;
+			i32 ActiveParameter;
+			new(List<SignatureItem> signatures, i32 activeSignature, i32 activeParameter) { Signatures = signatures; ActiveSignature = activeSignature; ActiveParameter = activeParameter; }
+	}
+
+	/// The items of a completion list as they come, one per label (the overloads of a method counted on the first).
+	final class CompletionSet
+	{
+		Dictionary<str, CompletionItem> items = new Dictionary<str, CompletionItem>();
+		List<str> order = new List<str>();
+		str prefix;
+
+		public:
+			new(str prefix) { this.prefix = prefix; }
+
+			Add(CompletionItem item)
+			{
+				if (prefix.Length > 0 && HirCatalog.Score(item.Label, prefix) is null)
+					return;
+				if (items.TryGet(item.Label) is CompletionItem existing)
+				{
+					if ((existing.Kind == CompletionKind.Method || existing.Kind == CompletionKind.Function) && item.Kind == existing.Kind)
+					{
+						CompletionItem more = existing.Copy();
+						more.Overloads = existing.Overloads + 1;
+						items.Set(item.Label, more);
+					}
+					return;
+				}
+				items.Set(item.Label, item);
+				order.Add(item.Label);
+			}
+
+			Contains(str label) : bool => items.ContainsKey(label);
+
+			/// The items in the order they came.
+			Items() : List<CompletionItem>
+			{
+				List<CompletionItem> all = new List<CompletionItem>();
+				loop (str label in order)
+					all.Add(items.Get(label));
+				return all;
+			}
+	}
+
+	/// Editor features for any language on Larva: its view writes the text, its analysis says what is where.
+	public final class LanguageService
+	{
+		public:
+			LanguageView View;
+
+			new(LanguageView view) { View = view; }
+
+			// ── Completion ─────────────────────────────────────
+
+			Complete(DocumentAnalysis document, i32 offset) : CompletionList
+			{
+				CompletionRequest? asked = document.CompletionAt(offset);
+				if (asked is not CompletionRequest request)
+					return new CompletionList(new List<CompletionItem>(), offset, 0);
+				HirCatalog catalog = document.Catalog;
+				CompletionSet items = new CompletionSet(request.Prefix);
+				switch (request.Context)
+				{
+					MembersContext members => MembersOf(catalog, members.Type, members.Static, request.From, items, false);
+					NamespaceContext ns => NamespaceContents(catalog, ns.Name, request.From, items, false, true);
+					ScopeContext scope =>
+					{
+						loop (ScopeSymbol local in scope.Locals)
+							items.Add(new CompletionItem(local.Name, local.Kind, View.Local(local.Name, local.Type, catalog, local.Kind == CompletionKind.Parameter), null));
+						if (!scope.TypesOnly && request.From is CatalogType owner && !owner.IsModule)
+							MembersOf(catalog, owner.SelfType, scope.StaticOnly, owner, items, true);
+						List<str> namespaces = new List<str>();
+						namespaces.Add("");
+						loop (str n in scope.Namespaces)
+							if (!namespaces.Contains(n))
+								namespaces.Add(n);
+						loop (str n in namespaces)
+							NamespaceContents(catalog, n, request.From, items, scope.TypesOnly, n.Length == 0);
+						// The types of every other namespace, of the program and all its libraries: chosen, the namespace is
+						// imported.
+						loop (CatalogType type in catalog.AllTypes)
+						{
+							if (type.IsModule || type.IsHidden || type.Namespace.Length == 0 || namespaces.Contains(type.Namespace) || type.Name.Contains(".")
+								|| items.Contains(type.Name) || !Visible(type, request.From))
+								continue;
+							CompletionItem item = new CompletionItem(type.Name, Kind(type), View.Header(type) + "   (import " + type.Namespace + ")", type.Doc);
+							item.Import = type.Namespace;
+							items.Add(item);
+						}
+						loop (str keyword in View.Keywords())
+							items.Add(new CompletionItem(keyword, CompletionKind.Keyword));
+					}
+				}
+				loop (CompletionItem extra in request.Extra)
+					items.Add(extra);
+				// By kind first (what is closest first, keywords last; a type to import after those the document sees), then
+				// by how well the written prefix matches, then by name.
+				List<CompletionItem> sorted = new List<CompletionItem>();
+				loop (CompletionItem i in items.Items())
+				{
+					CompletionItem placed = i.Copy();
+					i32 fit = 0;
+					if (request.Prefix.Length > 0)
+					{
+						fit = 999;
+						if (HirCatalog.Score(i.Label, request.Prefix) is i32 score && score < 999)
+							fit = score;
+					}
+					placed.Sort = (i.Import is null ? Rank(i.Kind) : ImportRank) * 1000 + fit;
+					sorted.Add(placed);
+				}
+				Ordering.StableSort(sorted, (CompletionItem a, CompletionItem b) => a.Sort != b.Sort ? (a.Sort < b.Sort ? -1 : 1) : Ordering.CompareIgnoringCase(a.Label, b.Label));
+				return new CompletionList(sorted, request.ReplaceStart, request.ReplaceLength);
+			}
+
+			/// Whether code in `from` can use `member`.
+			static Visible(CatalogMember member, CatalogType? from) : bool
+			{
+				// What an interface asks for is what every user of it calls.
+				if (member.Type.IsInterface && !member.IsStatic)
+					return true;
+				switch (member.Access)
+				{
+					System.Hir.Access.Public => return true;
+					System.Hir.Access.Internal => return from is null || from is CatalogType f1 && f1.Assembly == member.Type.Assembly;
+					System.Hir.Access.Friendly => return from is null || from is CatalogType f2 && f2.Assembly == member.Type.Assembly;
+					System.Hir.Access.Inherited =>
+					{
+						if (from is not CatalogType f3)
+							return false;
+						if (f3 == member.Type)
+							return true;
+						loop (CatalogType b in f3.BaseChain())
+							if (b == member.Type)
+								return true;
+						return false;
+					}
+				}
+				return from is CatalogType f && (f == member.Type || f.Assembly == member.Type.Assembly && member.Type.IsModule && f.Namespace == member.Type.Namespace);
+			}
+
+			static Visible(CatalogType type, CatalogType? from) : bool =>
+				type.Access == System.Hir.Access.Public || from is null || from is CatalogType f && f.Assembly == type.Assembly;
+
+			static Kind(CatalogType type) : CompletionKind
+			{
+				switch (type.Kind)
+				{
+					CatalogTypeKind.Struct => return CompletionKind.Struct;
+					CatalogTypeKind.Interface => return CompletionKind.Interface;
+					CatalogTypeKind.Enum => return CompletionKind.Enum;
+					CatalogTypeKind.Bitflags => return CompletionKind.Enum;
+				}
+				return CompletionKind.Class;
+			}
+
+			static Kind(CatalogMember member) : CompletionKind
+			{
+				switch (member.Kind)
+				{
+					CatalogMemberKind.Field => return CompletionKind.Field;
+					CatalogMemberKind.Constant => return CompletionKind.Constant;
+					CatalogMemberKind.EnumValue => return CompletionKind.EnumValue;
+					CatalogMemberKind.Property => return CompletionKind.Property;
+					CatalogMemberKind.Indexer => return CompletionKind.Property;
+					CatalogMemberKind.Constructor => return CompletionKind.Constructor;
+					CatalogMemberKind.Event => return CompletionKind.Event;
+				}
+				return member.Type.IsModule ? CompletionKind.Function : CompletionKind.Method;
+			}
+
+			// ── Hover, definition, signatures ──────────────────
+
+			Hover(DocumentAnalysis document, i32 offset) : HoverInfo?
+			{
+				SymbolInfo? found = document.SymbolAt(offset);
+				if (found is not SymbolInfo symbol)
+				{
+					// Not a name: a value says its type (a keyword among them, `this` or `true`, also what it does); a keyword
+					// says what it does, with a link to where the documentation says more.
+					str? word = document.WordAt(offset);
+					str? keyword = null;
+					if (word is str w)
+						keyword = View.Keyword(w);
+					if (document.ValueAt(offset) is ValueInfo value)
+						return new HoverInfo(View.Hovered(value.Kind, View.Type(value.Type, document.Catalog, GenericNames.None)), keyword, null);
+					if (keyword is str k && word is str written)
+						return new HoverInfo(written, k, null);
+					return null;
+				}
+				HirCatalog catalog = document.Catalog;
+				switch (symbol.Kind)
+				{
+					SymbolKind.Local => return new HoverInfo(View.Hovered("local", View.Local(symbol.Name, TypeOrVoid(symbol), catalog, false)), null, symbol.Declared);
+					SymbolKind.Parameter => return new HoverInfo(View.Hovered("parameter", View.Local(symbol.Name, TypeOrVoid(symbol), catalog, true)), null, symbol.Declared);
+					SymbolKind.TypeParameter => return new HoverInfo(View.Hovered("type parameter", symbol.Name + (symbol.Constraints is str c ? c : "")), null, symbol.Declared);
+					SymbolKind.Type =>
+					{
+						if (symbol.CatalogType is CatalogType type)
+							return new HoverInfo(View.Header(type), type.Doc, type.Location);
+						return null;
+					}
+					SymbolKind.Member =>
+					{
+						if (symbol.Member is CatalogMember member)
+						{
+							// A member of an extension block as it is called (no `static`, no receiver among its parameters).
+							str signature = member.Type.IsExtension ? View.ExtensionSignature(member) : View.Signature(member, symbol.View);
+							return new HoverInfo(signature, Joined(Owner(member.Type), member.Doc), member.Location);
+						}
+						return null;
+					}
+					SymbolKind.Namespace => return new HoverInfo("namespace " + symbol.Name, null, null);
+				}
+				return null;
+			}
+
+			/// Where the symbol at `offset` is declared (null: nowhere a source file says).
+			Definition(DocumentAnalysis document, i32 offset) : SourceSpot?
+			{
+				if (document.SymbolAt(offset) is not SymbolInfo symbol)
+					return null;
+				if (symbol.Declared is SourceSpot spot)
+					return spot;
+				if (symbol.Member is CatalogMember member)
+					return member.Location;
+				if (symbol.CatalogType is CatalogType type)
+					return type.Location;
+				return null;
+			}
+
+			Signatures(DocumentAnalysis document, i32 offset) : SignatureHelp?
+			{
+				CallSite? site = document.CallAt(offset);
+				if (site is not CallSite call || call.Candidates.Count == 0)
+					return null;
+				HirCatalog catalog = document.Catalog;
+				List<SignatureItem> items = new List<SignatureItem>();
+				loop (MemberView view in call.Candidates)
+				{
+					str label = View.Signature(view.Member, view);
+					GenericNames names = GenericNames.Of(view.Member.Type, view.Member);
+					List<LabelRange> ranges = new List<LabelRange>();
+					i32 from = label.IndexOf('(');
+					if (from < 0)
+						from = 0;
+					loop (System.Hir.Parameter parameter in view.Parameters)
+					{
+						str text = View.Parameter(parameter, catalog, names);
+						i32 at = label.IndexOf(text, from);
+						if (at < 0)
+							continue;
+						ranges.Add(new LabelRange(at, text.Length));
+						from = at + text.Length;
+					}
+					items.Add(new SignatureItem(label, view.Member.Doc, ranges));
+				}
+				// The overload the arguments so far fit best: as many parameters, else the fewest more.
+				i32 active = 0;
+				i32 best = 2147483647;
+				loop (i32 c = 0..call.Candidates.Count)
+				{
+					i32 extra = call.Candidates[c].Parameters.Count - call.ArgumentCount;
+					if (extra >= 0 && extra < best)
+					{
+						best = extra;
+						active = c;
+					}
+				}
+				return new SignatureHelp(items, active, call.ActiveParameter);
+			}
+
+		private:
+			/// The order of the kinds in a list: locals, members, functions, constants, types, namespaces, keywords last.
+			static Rank(CompletionKind kind) : i32
+			{
+				switch (kind)
+				{
+					CompletionKind.Local => return 0;
+					CompletionKind.Parameter => return 0;
+					CompletionKind.Field => return 1;
+					CompletionKind.Property => return 1;
+					CompletionKind.Event => return 1;
+					CompletionKind.Method => return 2;
+					CompletionKind.Function => return 3;
+					CompletionKind.Constant => return 4;
+					CompletionKind.EnumValue => return 4;
+					CompletionKind.TypeParameter => return 5;
+					CompletionKind.Class => return 6;
+					CompletionKind.Struct => return 7;
+					CompletionKind.Interface => return 8;
+					CompletionKind.Enum => return 9;
+					CompletionKind.Constructor => return 10;
+					CompletionKind.Namespace => return 12;
+					CompletionKind.Snippet => return 13;
+					CompletionKind.Keyword => return 14;
+				}
+				return 13;
+			}
+
+			/// A type of a namespace not imported yet: after the document's own types, before namespaces.
+			const i32 ImportRank = 11;
+
+			static TypeOrVoid(SymbolInfo symbol) : HirType => symbol.Type is HirType t ? t : HirType.Void;
+
+			static Joined(str? first, str? second) : str?
+			{
+				if (first is str a)
+					return second is str b ? a + "\n\n" + b : a;
+				return second;
+			}
+
+			/// The type a member belongs to, in words: "In class `Shop`." (a namespace's function: its namespace).
+			Owner(CatalogType owner) : str?
+			{
+				if (owner.IsModule)
+					return owner.Namespace.Length == 0 ? null : "In namespace `" + owner.Namespace + "`.";
+				if (owner.IsExtension)
+				{
+					if (owner.Extended is HirType extended)
+						return "Extends `" + View.Type(extended, owner.Catalog, GenericNames.None) + "`.";
+					return null;
+				}
+				str name = owner.Name;
+				i32 tick = name.IndexOf('`');
+				return "In " + View.KindWord(owner) + " `" + (tick < 0 ? name : name.Substring(0, tick)) + "`.";
+			}
+
+			MembersOf(HirCatalog catalog, HirType type, bool isStatic, CatalogType? from, CompletionSet add, bool includeStatic)
+			{
+				HirType inner = type is NullableType n ? n.Inner : type;
+				if (catalog.TypeOf(inner) is not CatalogType target)
+					return;
+				HirType[] arguments = [];
+				if (type is NamedType named)
+					arguments = named.Arguments;
+				else if (type is NullableType nullable && nullable.Inner is NamedType namedInner)
+					arguments = namedInner.Arguments;
+				loop (MemberView view in target.Members(arguments, true))
+				{
+					CatalogMember member = view.Member;
+					if (member.Kind == CatalogMemberKind.Constructor || member.Kind == CatalogMemberKind.Operator || member.Kind == CatalogMemberKind.Conversion
+						|| member.Kind == CatalogMemberKind.Indexer)
+						continue;
+					if (!includeStatic && member.IsStatic != isStatic || !Visible(member, from))
+						continue;
+					add.Add(Item(member, view));
+				}
+				// Extension methods: `ext(i32 n) { Twice() … }` gives an i32 `Twice()`; `static ext(i32)` gives `i32.F()`.
+				loop (CatalogType extension in catalog.ExtensionsOf(type))
+				{
+					if (extension.IsStatic != isStatic && !includeStatic)
+						continue;
+					loop (CatalogMember member in extension.Declared)
+					{
+						if (member.Kind != CatalogMemberKind.Method || !Visible(member, from))
+							continue;
+						add.Add(new CompletionItem(member.Name, CompletionKind.Method, View.ExtensionSignature(member), member.Doc));
+					}
+				}
+			}
+
+			NamespaceContents(HirCatalog catalog, str ns, CatalogType? from, CompletionSet add, bool typesOnly, bool nested)
+			{
+				if (nested || ns.Length > 0)
+				{
+					loop (str inner in catalog.NamespacesIn(ns))
+					{
+						str last = inner.Substring(inner.LastIndexOf('.') + 1);
+						add.Add(new CompletionItem(last, CompletionKind.Namespace, "namespace " + inner, null));
+					}
+				}
+				loop (CatalogType type in catalog.TypesIn(ns))
+				{
+					if (!Visible(type, from))
+						continue;
+					if (type.IsModule)
+					{
+						if (typesOnly)
+							continue;
+						loop (CatalogMember member in type.Declared)
+						{
+							if (Visible(member, from) && member.Kind != CatalogMemberKind.Constructor)
+							{
+								CompletionItem item = Item(member, null);
+								item.Kind = member.Kind == CatalogMemberKind.Method ? CompletionKind.Function : Kind(member);
+								add.Add(item);
+							}
+						}
+						continue;
+					}
+					add.Add(new CompletionItem(type.Name, Kind(type), View.Header(type), type.Doc));
+				}
+			}
+
+			Item(CatalogMember member, MemberView? view) : CompletionItem =>
+				new CompletionItem(member.Name, Kind(member), View.Signature(member, view), member.Doc);
+	}
+}
