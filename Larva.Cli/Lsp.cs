@@ -1189,8 +1189,8 @@ internal sealed class LspServer
             var (line, column) = read!.LineColumn(problem.Offset);
             diagnostics.Add((JsonNode)new JsonObject
             {
-                ["range"] = Range(line - 1, column - 1, line - 1, column),
-                ["severity"] = 1,
+                ["range"] = Range(line - 1, column - 1, line - 1, column - 1 + problem.Length),
+                ["severity"] = problem.Warning ? 2 : 1,
                 ["code"] = problem.Code,
                 ["source"] = "weave",
                 ["message"] = problem.Message,

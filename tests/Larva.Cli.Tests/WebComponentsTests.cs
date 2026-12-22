@@ -554,6 +554,21 @@ into namespace Tareas
     }
 
     [Fact]
+    public void HTML_that_is_not_HTMLs_is_a_warning_and_the_view_is_built()
+    {
+        if (!PackWritesViews())
+            return;
+        var (_, larva) = Folder("view-warnings", ("Card.weave", "@language antril\n<main>\n  <buton type=\"x\">a</buton>\n</main>\n"));
+        var (code, output) = larva.Run("build", "--check", "Card.weave");
+        Assert.True(code == 0, output);
+        Assert.Contains("Card.weave(3,4): warning WV0101: HTML has no element `<buton>`: is it `<button>`?", output);
+        var (_, quiet) = Folder("view-nowarn", ("Card.weave", "@language antril\n@nowarn WV0101\n<main>\n  <buton>a</buton>\n</main>\n"));
+        var (built, said) = quiet.Run("build", "--check", "Card.weave");
+        Assert.True(built == 0, said);
+        Assert.DoesNotContain("WV0", said);
+    }
+
+    [Fact]
     public void A_view_without_sources_beside_it_says_its_language()
     {
         var (_, larva) = Folder("view-language", ("Card.weave", "<p>hola</p>\n"));

@@ -32,6 +32,15 @@ namespace Larva.Views
         /// <summary>Each interface's parent (HTMLAnchorElement → HTMLElement → Element → Node → EventTarget).</summary>
         public required IReadOnlyDictionary<string, string> Interfaces { get; init; }
 
+        /// <summary>The ARIA roles there are (DPub's <c>doc-</c> ones aside).</summary>
+        public required IReadOnlySet<string> Roles { get; init; }
+
+        /// <summary><c>aria-label</c> and the others.</summary>
+        public required IReadOnlySet<string> AriaAttributes { get; init; }
+
+        /// <summary>The elements of SVG and MathML, as they are written (<c>linearGradient</c>).</summary>
+        public required IReadOnlySet<string> Foreign { get; init; }
+
         /// <summary>An element by its name (in any case), or null when HTML has none of that name.</summary>
         public HtmlElement? Element(string name) =>
             Elements.TryGetValue(name, out var element) || Elements.TryGetValue(name.ToLowerInvariant(), out element) ? element : null;
@@ -79,6 +88,9 @@ namespace Larva.Views
                     e => (IReadOnlyList<HtmlEvent>)e.Value.EnumerateArray().Select(v => new HtmlEvent(
                         Text(v, "interface")!, Texts(v, "targets"), Flag(v, "bubbles"))).ToList(), StringComparer.Ordinal),
                 Interfaces = root.GetProperty("interfaces").EnumerateObject().ToDictionary(i => i.Name, i => i.Value.GetString()!, StringComparer.Ordinal),
+                Roles = Texts(root, "roles").ToHashSet(StringComparer.Ordinal),
+                AriaAttributes = Texts(root, "ariaAttributes").ToHashSet(StringComparer.Ordinal),
+                Foreign = Texts(root, "foreign").ToHashSet(StringComparer.OrdinalIgnoreCase),
             };
         }
 
@@ -98,7 +110,7 @@ namespace Larva.Views
                 : new Dictionary<string, HtmlCompat>(),
             e.TryGetProperty("aria", out var aria)
                 ? aria.EnumerateArray().Select(a => new HtmlAria(Text(a, "when"), Text(a, "role"),
-                    a.TryGetProperty("roles", out _) ? Texts(a, "roles") : null, Flag(a, "anyRole"), Text(a, "allowed") ?? "")).ToList()
+                    a.TryGetProperty("roles", out _) ? Texts(a, "roles") : null, Flag(a, "anyRole"), Text(a, "allowed") ?? "", Text(a, "semantics"))).ToList()
                 : []);
 
         private static HtmlValue ValueOf(JsonElement v) => new(
@@ -172,9 +184,10 @@ namespace Larva.Views
 
     /// <summary>
     /// ARIA in HTML on an element (<see cref="When"/>: on which, as "with href"): its implicit role, and the roles
-    /// allowed (<see cref="Roles"/>, or any with <see cref="AnyRole"/>; neither when it depends on more), in its words too.
+    /// allowed (<see cref="Roles"/>, or any with <see cref="AnyRole"/>; neither when it depends on more), in its words too
+    /// (<see cref="Allowed"/>; <see cref="Semantics"/> of the implicit role, when it is not only a role).
     /// </summary>
-    internal sealed record HtmlAria(string? When, string? Role, IReadOnlyList<string>? Roles, bool AnyRole, string Allowed);
+    internal sealed record HtmlAria(string? When, string? Role, IReadOnlyList<string>? Roles, bool AnyRole, string Allowed, string? Semantics);
 
     internal sealed record HtmlEvent(string Interface, IReadOnlyList<string> Targets, bool Bubbles);
 }

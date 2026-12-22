@@ -29,6 +29,9 @@ html.json (keys sorted; one element, attribute or event per line, so the weekly 
     handlers       name -> {elements, description}  (onclick and the others)
     categories     name -> {elements, exceptions}
     events         type -> [{interface, targets: [interfaces], bubbles?}]
+    roles          [names]: the ARIA roles there are (ARIA in HTML's table)
+    ariaAttributes [names]: aria-label and the others (what webref's IDL reflects)
+    foreign        [names]: the elements of SVG and MathML, as written (linearGradient)
     interfaces     name -> parent  (HTMLAnchorElement -> HTMLElement -> Element -> Node -> EventTarget)
     value          {kind, text, values?, open?, empty?, min?, max?}: kind is enum, tokens, boolean, url, urls,
                    integer, number, idref, idrefs, hashref, language, mime, media, color, text or other; text is
@@ -229,7 +232,7 @@ def value_of(text, input_types):
         value["kind"] = "idref"
     elif "hash-name reference" in lower:
         value["kind"] = "hashref"
-    elif "integer" in lower:
+    elif re.match(r"valid (non-negative )?integer", lower):  # not "a valid date string… or valid non-negative integer"
         value["kind"] = "integer"
         if "non-negative" in lower:
             value["min"] = 0
@@ -299,6 +302,9 @@ def aria_of(rows, known, valid):
         name, _, when = subject.partition(" ")
         if name not in known:
             continue
+        names = [name]
+        if (last := re.fullmatch(r"to h(\d)", when)):  # h1 to h6
+            names, when = [f"h{i}" for i in range(int(name[1:]), int(last.group(1)) + 1)], ""
         entry = {"allowed": allowed}
         roles = roles_of(allowed, valid)
         if roles == "any":
@@ -313,7 +319,8 @@ def aria_of(rows, known, valid):
                 entry["semantics"] = implicit
         elif implicit and not implicit.lower().startswith("no corresponding role"):
             entry["semantics"] = implicit
-        aria.setdefault(name, []).append(entry)
+        for each in names:
+            aria.setdefault(each, []).append(entry)
     return aria
 
 
@@ -469,8 +476,18 @@ def build(folder, out):
             interfaces[name] = parents[name]
 
     aria_tables = tables(os.path.join(folder, PAGES["ARIA in HTML"]))
-    roles = {row[0] for row in table(aria_tables, "Role", "Kind of content")} | {"none", "presentation", "generic"}
+    # "img or image" is two roles.
+    roles = {role for row in table(aria_tables, "Role", "Kind of content") for role in row[0].split(" or ")}
+    roles |= {"none", "presentation", "generic"}
     aria = aria_of(table(aria_tables, "HTML element"), elements, roles)
+    with open(os.path.join(idl, "wai-aria.idl"), encoding="utf-8") as text:
+        aria_attributes = sorted(set(re.findall(r'Reflect="(aria-[a-z]+)"', text.read())))
+    if not aria_attributes:
+        raise SystemExit("no aria-* attributes in wai-aria.idl: the file changed")
+    foreign = set()
+    for spec in os.listdir(package(folder, "@webref/elements")):
+        if re.match(r"(SVG|svg-|mathml|filter-effects|css-masking)", spec):
+            foreign.update(e["name"] for e in load(package(folder, "@webref/elements", spec)).get("elements", []))
     for name, entries in aria.items():
         elements[name]["aria"] = entries
 
@@ -484,6 +501,9 @@ def build(folder, out):
         "categories": categories,
         "events": events,
         "interfaces": interfaces,
+        "roles": sorted(roles | {a["role"] for entries in aria.values() for a in entries if "role" in a}),
+        "ariaAttributes": aria_attributes,
+        "foreign": sorted(foreign),
     }
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "html.json"), "w", encoding="utf-8", newline="\n") as file:
@@ -555,9 +575,9 @@ def changes(old, new):
     def compared(kind, before, after, describe):
         out = []
         for name in sorted(set(after) - set(before)):
-            out.append(f"{kind} `{name}` added" + (f" ({describe(after[name])})" if describe(after[name]) else ""))
+            out.append(f"{kind} `{name}` added".lstrip() + (f" ({describe(after[name])})" if describe(after[name]) else ""))
         for name in sorted(set(before) - set(after)):
-            out.append(f"{kind} `{name}` removed")
+            out.append(f"{kind} `{name}` removed".lstrip())
         return out
 
     versions = [f"{s['name']}: {b.get(s['name'], '—')} → {s['version']}" for s in new["sources"]
@@ -601,6 +621,9 @@ def changes(old, new):
     items += compared("handler", old["handlers"], new["handlers"], lambda h: "")
     section("Attributes", items)
 
+    for title, table_name in (("ARIA roles", "roles"), ("ARIA attributes", "ariaAttributes"), ("SVG and MathML elements", "foreign")):
+        before, after = (dict.fromkeys(data.get(table_name, []), {}) for data in (old, new))
+        section(title, compared("", before, after, lambda _: ""))
     section("Events", compared("event", old["events"], new["events"], lambda e: ", ".join(sorted({x["interface"] for x in e}))))
     return lines
 

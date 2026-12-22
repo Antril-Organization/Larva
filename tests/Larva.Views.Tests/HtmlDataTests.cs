@@ -69,6 +69,9 @@ public sealed class HtmlDataTests
         Assert.Equal(HtmlValueKind.Integer, colspan.Kind);
         Assert.Equal(1, colspan.Min);
 
+        // A date, or a year alone: not an integer.
+        Assert.Equal(HtmlValueKind.Other, Data.Attribute("time", "datetime")!.Value.Kind);
+
         // An element's own attribute first, then the global one.
         Assert.Equal(["*"], Data.Attribute("div", "class")!.Elements);
         Assert.Equal(["*"], Data.Attribute("SPAN", "HIDDEN")!.Elements);
@@ -96,6 +99,18 @@ public sealed class HtmlDataTests
         Assert.Equal(["PointerEvent", "MouseEvent", "UIEvent", "Event"], Data.Ancestry("PointerEvent"));
         Assert.Equal(["HTMLAnchorElement", "HTMLElement", "Element", "Node", "EventTarget"], Data.Ancestry("HTMLAnchorElement"));
         Assert.Equal(["*"], Data.Handlers["onclick"]);
+    }
+
+    [Fact]
+    public void The_names_of_ARIA_SVG_and_MathML_are_known()
+    {
+        Assert.Contains("img", Data.Roles);
+        Assert.Contains("tabpanel", Data.Roles);
+        Assert.All(Data.Roles, role => Assert.Matches("^[a-z]+$", role));
+        Assert.Contains("aria-label", Data.AriaAttributes);
+        Assert.Contains("linearGradient", Data.Foreign);
+        Assert.Contains("mfrac", Data.Foreign);
+        Assert.All("h1 h2 h3 h4 h5 h6".Split(' '), h => Assert.Equal("heading", Data.Element(h)!.Aria.Single().Role));
     }
 
     [Fact]

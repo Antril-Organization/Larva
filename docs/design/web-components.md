@@ -46,7 +46,7 @@ Cada `.weave` **es una clase**: `Counter.weave` produce la clase `Counter`, que 
 
 Las directivas van al principio de una línea, fuera de los elementos. Hay dos clases:
 
-- **Las de Weave**, iguales en cualquier lenguaje: `@language`, `@namespace`, `@code`, `@prelude`, `@style` y `@page`.
+- **Las de Weave**, iguales en cualquier lenguaje: `@language`, `@namespace`, `@code`, `@prelude`, `@style`, `@nowarn` y `@page`.
 - **Las del lenguaje**, que declara su pack (§13.1). En Antril: `@import`, `@using` (lo mismo), `@inherits`, `@implements`, `@attribute` y `@typeparam`. Su texto es código del lenguaje y lo escribe el pack.
 
 Una `@palabra` al principio de una línea que no es ninguna de ellas es un error (`WV0012`), no texto. Una @ en el texto se escribe `@@`.
@@ -60,6 +60,7 @@ Una `@palabra` al principio de una línea que no es ninguna de ellas es un error
 | `@prelude { ... }` | Código del lenguaje que va al principio del archivo generado, fuera de la clase: imports, alias. |
 | `@code { ... }` | Miembros de la clase en el lenguaje: campos, propiedades, métodos, constructores. Puede haber varios, arriba o abajo del marcado. |
 | `@style { ... }` | CSS del componente. Se limita a él con un atributo generado (`data-v-<hash>`). |
+| `@nowarn WV0103 WV0105` | Las advertencias sobre el HTML que este archivo no quiere (§3.1.1). |
 | `@page "/ruta/{Id}"` | Registra el componente como página del router (§9). |
 
 Lo demás es HTML, leído como dice el estándar de WHATWG, simplificado:
@@ -70,6 +71,22 @@ Lo demás es HTML, leído como dice el estándar de WHATWG, simplificado:
 - **Solo texto**: `script` y `style` van tal cual. En `textarea` y `title` se leen las referencias a caracteres, y en `title` también `{...}` y los bloques. `</scripts>` no cierra un `script`. El salto de línea que sigue a `<pre>` o `<textarea>` no cuenta.
 - **Referencias a caracteres**: `&nbsp;`, `&copy;`, `&#233;`, `&#xE9;`, con los 2231 nombres del estándar (`Larva.Views/Data/entities.txt`). Un `&` que no empieza una es texto, y `?a=1&copy=2` en un atributo queda como está.
 - **Comentarios**, `<!DOCTYPE>` y `<?...?>` no se dibujan. Sin cerrar son un error (`WV0013`).
+
+#### 3.1.1 Advertencias sobre el HTML
+
+Larva compara el HTML de la vista con los datos de HTML (`Larva.Views/Data/html.json`, generados de WHATWG, ARIA in HTML, webref y MDN). Lo que no coincide es una advertencia, no un error: la vista se compila igual. `@nowarn` con los códigos las calla en ese archivo.
+
+| Código | Qué avisa |
+| --- | --- |
+| WV0101 | Un elemento que HTML no tiene (`<buton>`). |
+| WV0102 | Un atributo que el elemento no tiene. |
+| WV0103 | Un valor que no es del tipo del atributo: una palabra de una lista, un booleano con valor (`disabled="false"` deshabilita), un número, una URL, un idioma. |
+| WV0104 | Un elemento o un atributo obsoleto (`<center>`, `align`). |
+| WV0105 | Un elemento adentro de otro que no lo admite: un `<div>` en un `<p>`, un `<button>` en un enlace. |
+| WV0106 | Un rol o un atributo `aria-*` que no existe, o un rol que el elemento no puede tener. |
+| WV0107 | Un `for`, un `list` o un `aria-labelledby` que nombra un `id` que no está. |
+
+Solo se dice lo que el archivo muestra. No se revisan los valores escritos en `{código}`, los componentes, los elementos con guion ni lo que hay dentro de `<svg>` y `<math>`. Tampoco se supone qué hay alrededor de un componente, ni qué contiene un `<template>`. WV0107 aparece solo en una página entera sin componentes, o cuando el archivo tiene un `id` casi igual. WV0105 aparece solo si el archivo no tiene errores.
 
 ### 3.2 Código embebido
 
@@ -375,6 +392,8 @@ Los valores de los `@each` llegan en `locals`: el ítem en `2d` y el índice en 
 | WV0011 | Lo que no va en un componente: `class:`, `bind:`, `ref`, texto con `{...}`. |
 | WV0012 | Una `@palabra` al principio de una línea que no es una directiva de Weave ni del lenguaje, o una directiva dentro de un elemento. |
 | WV0013 | Un comentario, un `<!DOCTYPE>` o un `<?...?>` sin terminar. |
+
+Las advertencias sobre el HTML (`WV0101` a `WV0107`) están en §3.1.1.
 
 ### 12.3 El template se interpreta; no se genera HIR por vista
 
