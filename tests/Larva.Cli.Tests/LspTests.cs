@@ -323,6 +323,20 @@ public sealed class LspTests
         Assert.DoesNotContain("@namespace", directives);
         Assert.Contains("namespace of the component", At("textDocument/hover", 0, 3)?["contents"]?["value"]?.GetValue<string>() ?? "");
 
+        // HTML that is not HTML's: a warning, on the word.
+        server.Notify("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(page), ["version"] = 3 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = "@namespace Store\n<p>{Total()}</p>\n<buton>x</buton>\n" }),
+        });
+        JsonArray? checkedPage;
+        do
+            checkedPage = server.Diagnostics(Uri(page)); // those of the texts before may still be there to read
+        while (checkedPage is not null && !checkedPage.Any(d => (string?)d!["code"] == "WV0101"));
+        var warning = Assert.Single(checkedPage ?? [])!;
+        Assert.Equal(("WV0101", 2), ((string?)warning["code"], (int)warning["severity"]!));
+        Assert.Equal((2, 1, 6), ((int)warning["range"]!["start"]!["line"]!, (int)warning["range"]!["start"]!["character"]!, (int)warning["range"]!["end"]!["character"]!));
+
         // The class's file: what is wrong in the page is not said here.
         server.Notify("textDocument/didOpen", new JsonObject
         {

@@ -3,8 +3,11 @@ using System.Text.Json.Nodes;
 
 namespace Larva.Views
 {
-    /// <summary>A problem in a view: its code (WV....), what is wrong and where (an offset in the file).</summary>
-    public sealed record ViewDiagnostic(string Code, string Message, int Offset);
+    /// <summary>
+    /// A problem in a view: its code (WV....), what is wrong and where (an offset in the file, and how much of it). A
+    /// <paramref name="Warning"/> (<see cref="HtmlValidator"/>'s) does not stop the build; <c>@nowarn</c> silences it.
+    /// </summary>
+    public sealed record ViewDiagnostic(string Code, string Message, int Offset, int Length = 1, bool Warning = false);
 
     /// <summary>
     /// A .weave file read: its directives, its markup as a template (JSON, what System.Web.Components draws) and its code
@@ -30,7 +33,16 @@ namespace Larva.Views
         public JsonArray Fragments { get; } = [];
         public List<ViewDiagnostic> Diagnostics { get; } = [];
 
-        public bool HasErrors => Diagnostics.Count > 0;
+        /// <summary>The warnings this file silences (<c>@nowarn WV0103</c>).</summary>
+        public HashSet<string> Silenced { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The elements and components as they are written, each after the one that holds it.</summary>
+        internal List<MarkupElement> Elements { get; } = [];
+
+        /// <summary>Whether the file writes HTML that is not in it (<c>@html</c>).</summary>
+        internal bool WritesHtml { get; set; }
+
+        public bool HasErrors => Diagnostics.Any(d => !d.Warning);
 
         /// <summary>1-based line and column of <paramref name="offset"/>.</summary>
         public (int Line, int Column) LineColumn(int offset)
@@ -49,11 +61,11 @@ namespace Larva.Views
             return (line, column);
         }
 
-        /// <summary>Each diagnostic as larva prints it: <c>path(line,column): error WV0001: message</c>.</summary>
+        /// <summary>Each diagnostic as larva prints it: <c>path(line,column): error WV0001: message</c> (or <c>warning</c>).</summary>
         public IEnumerable<string> Messages() => Diagnostics.Select(d =>
         {
             var (line, column) = LineColumn(d.Offset);
-            return $"{Path}({line},{column}): error {d.Code}: {d.Message}";
+            return $"{Path}({line},{column}): {(d.Warning ? "warning" : "error")} {d.Code}: {d.Message}";
         });
 
         /// <summary>What the pack is given for this view (in <c>compile</c>'s <c>views</c>).</summary>
@@ -99,6 +111,7 @@ namespace Larva.Views
             new("code", "The class's members, in the file's language (at the top or the bottom, as many as needed)", "@code { ... }"),
             new("prelude", "Code in the file's language before the class (outside it)", "@prelude { ... }"),
             new("style", "The component's CSS", "@style { ... }"),
+            new("nowarn", "The warnings about its HTML this file does not want (all their codes, in one line or several)", "@nowarn WV0103"),
             new("page", "The page's route (for the router; accepted, not used yet)", "@page \"/\""),
         ];
 
@@ -128,6 +141,9 @@ namespace Larva.Views
         /// <summary>Whether a <c>p</c> was just ended by the tag that opens after it (its <c>&lt;/p&gt;</c> may still come).</summary>
         private bool endedParagraph;
 
+        /// <summary>The element being read, and the last one read whole.</summary>
+        private MarkupElement? current, last;
+
         /// <summary>Inside a <c>title</c>: only text, code and blocks.</summary>
         private bool textOnly;
 
@@ -147,6 +163,7 @@ namespace Larva.Views
             if (!IsName(parser.document.ClassName))
                 parser.Error("WV0010", $"a view's file name is its class's name: `{parser.document.ClassName}` is not a name (letters, digits, _)", 0);
             parser.document.Template = parser.Nodes(null, top: true);
+            HtmlValidator.Check(parser.document);
             return parser.document;
         }
 
@@ -336,6 +353,8 @@ namespace Larva.Views
             var nodes = new JsonArray();
             var pending = new StringBuilder();
             int paragraph = -1; // the `p` among these nodes that a tag ended
+            MarkupElement? paragraphElement = null;
+            int afterParagraph = 0; // how many elements there were when it ended
             void Flush()
             {
                 string written = pending.ToString();
@@ -429,6 +448,8 @@ namespace Larva.Views
                             nodes.RemoveAt(paragraph + 1);
                             inside.Add(moved);
                         }
+                        foreach (var element in document.Elements.Skip(afterParagraph).Where(e => e.Parent == paragraphElement!.Parent))
+                            element.Parent = paragraphElement;
                         paragraph = -1;
                         continue;
                     }
@@ -454,7 +475,11 @@ namespace Larva.Views
                         return nodes;
                     staying = int.MaxValue;
                     if (endedParagraph && paragraph < 0)
+                    {
                         paragraph = nodes.Count - 1;
+                        paragraphElement = last;
+                        afterParagraph = document.Elements.Count;
+                    }
                     endedParagraph = false;
                     continue;
                 }
@@ -685,6 +710,7 @@ namespace Larva.Views
                     SkipSpace();
                     if (Braced("`@html`'s value", parentheses: true) is not var (code, at))
                         return null;
+                    document.WritesHtml = true;
                     return new JsonObject { ["t"] = "html", ["f"] = Fragment("expression", code, at) };
                 }
                 case "switch":
@@ -704,6 +730,14 @@ namespace Larva.Views
                         document.Namespace = value;
                         document.NamespaceStart = at;
                     }
+                    return null;
+                }
+                case "nowarn":
+                {
+                    string[] codes = DirectiveValue()?.Text.Split([' ', ',', '\t'], StringSplitOptions.RemoveEmptyEntries) ?? [];
+                    if (codes.Length == 0 || codes.Any(c => !HtmlValidator.Codes.Contains(c, StringComparer.OrdinalIgnoreCase)))
+                        Error("WV0008", $"`@nowarn` names the warnings to silence: `@nowarn WV0103` (there are {HtmlValidator.Codes[0]} to {HtmlValidator.Codes[^1]})", start);
+                    document.Silenced.UnionWith(codes);
                     return null;
                 }
                 case "code" or "prelude":
@@ -732,6 +766,18 @@ namespace Larva.Views
             pos++;
             int tagStart = pos;
             string tag = TagName();
+            var outer = current;
+            var element = new MarkupElement(tag, tagStart) { Parent = outer };
+            document.Elements.Add(element);
+            current = element;
+            var node = Element(start, tagStart, tag);
+            current = outer;
+            last = element;
+            return node;
+        }
+
+        private JsonObject Element(int start, int tagStart, string tag)
+        {
             bool component = char.IsUpper(tag[0]);
             var attrs = new JsonArray();
             var props = new JsonArray();
@@ -988,16 +1034,21 @@ namespace Larva.Views
             }
             if (!valued)
             {
+                current!.Attributes.Add(new MarkupAttribute(name, nameStart, "", nameStart, name.Length, Valued: false));
                 attrs.Add((JsonNode)new JsonObject { ["k"] = "static", ["n"] = name, ["v"] = "" });
                 return;
             }
             if (Current == '{')
             {
+                current!.Attributes.Add(new MarkupAttribute(name, nameStart, null, pos, 1, Valued: true));
                 if (Braced("a value") is var (code, at))
                     attrs.Add((JsonNode)new JsonObject { ["k"] = "attr", ["n"] = name, ["parts"] = new JsonArray(new JsonObject { ["f"] = Fragment("expression", code, at) }) });
                 return;
             }
+            int valueStart = pos;
             var (plain, pieces) = TextValue();
+            bool computed = pieces.Any(p => p!["f"] is not null);
+            current!.Attributes.Add(new MarkupAttribute(name, nameStart, computed ? null : plain, valueStart, pos - valueStart, Valued: true));
             if (pieces.All(p => p!["f"] is null))
                 attrs.Add((JsonNode)new JsonObject { ["k"] = "static", ["n"] = name, ["v"] = plain });
             else
